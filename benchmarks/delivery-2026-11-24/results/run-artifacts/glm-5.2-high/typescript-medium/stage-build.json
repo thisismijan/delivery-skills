@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": ".review/local-1-search-tasks-with-a-query-string", "branch": "local-1-search-tasks-with-a-query-string", "reason": "Tests written and red-gated, implementation committed, green gate, typecheck, and plan-drift all pass; holdout review inputs built and a separate reviewer will run the review."}

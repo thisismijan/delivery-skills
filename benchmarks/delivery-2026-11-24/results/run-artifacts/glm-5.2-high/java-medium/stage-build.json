@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/glm-5.2-high/java-medium/repo/.review/local-1-fairer-overdue-fines-grace-period-cap",
+  "branch": "local-1-fairer-overdue-fines-grace-period-cap",
+  "reason": "Tests written and proven red, implementation committed and green gate, lint, and typecheck all pass with no plan drift, so the holdout reviewer's inputs (diff.patch and review-packet.md) are ready for the separate reviewer."
+}

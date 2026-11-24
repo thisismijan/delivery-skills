@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/python-very-hard/repo/.review/local-1-recurring-invoices-for-retainer-clients",
+  "branch": "local-1-recurring-invoices-for-retainer-clients",
+  "reason": "Holdout fix applied and green gates passed; review packet rebuilt for re-review."
+}

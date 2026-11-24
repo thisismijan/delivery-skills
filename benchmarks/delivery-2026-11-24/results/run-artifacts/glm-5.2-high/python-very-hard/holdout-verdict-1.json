@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The spec captures every ticket rule (month arithmetic, full-period BillingPeriod, periods/period validation, amount changes, idempotent generation keyed on schedule_id+period_start) and maps each to a public seam. Tests exercise real behaviour through RecurringSchedule, RecurringBiller, and the existing Ledger/Invoice surfaces; expected prices use the spec's amount x part_days / period_days formula with independently specified inputs, sharing only the general round_half_up money utility rather than the logic under test. The diff adds exactly dates.py, recurring.py, the ScheduleError class, and __init__ exports; plan-drift.json's unplanned entries are a path-prefix false positive (plan names ledgerlite/*.py, files live under src/ledgerlite/*.py). Green gate shows 73 passed, typecheck and lint logs are empty."
+}

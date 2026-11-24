@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/java-easy/repo/.review/local-1-find-books-by-author-in-the",
+  "branch": "local-1-find-books-by-author-in-the",
+  "reason": "Tests, implementation, and green, lint, and typecheck gates passed; holdout review packet is ready."
+}

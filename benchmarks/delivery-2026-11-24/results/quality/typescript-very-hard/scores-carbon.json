@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 7,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Concise, well-scoped implementation that reuses a single cycle-checking helper for both live mutations and board loading, but it omits blockers from Board.snapshot(), fails to clone version 2 documents in migrateDocument, and leaves several specified persistence and finished-task edge cases untested."
+    },
+    {
+      "label": "B",
+      "design": 7,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 5,
+      "overall": 7,
+      "note": "Well-organized, readable code and behavior-driven tests that match the repository's style, but cyclePath omits a visited set—risking exponential blowup on diamond DAGs—and migrateDocument clones via JSON round-tripping, which silently coerces NaN or Infinity to null during fromDocument validation."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 10,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Idiomatic, cohesive design backed by an exhaustive test suite that verifies every rule and edge case including prototype-safe keys and non-validating migrations, with only minor edge-case gaps in Board.fromSnapshot ignoring unknown keys on snapshot.blockedBy and nextActionable relying on non-empty reduce."
+    },
+    {
+      "label": "D",
+      "design": 8,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Thorough edge-case handling—including prototype-named task IDs and deep immutability checks—paired with clean Board internals, but its tests retain red-phase type-erasure casts instead of direct imports and instanceof assertions while persistence relies on a custom recursive cloner."
+    },
+    {
+      "label": "E",
+      "design": 6,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 6,
+      "overall": 6,
+      "note": "Straightforward Board dependency methods and broad test structure, but migrateDocument only shallow-copies version 2 tasks, Board.fromSnapshot skips blocker validation while making BoardSnapshot.blockers required, and two tests fail to exercise the sorting and duplicate-blocker logic they claim to check."
+    },
+    {
+      "label": "F",
+      "design": 4,
+      "tests": 5,
+      "scope": 8,
+      "robustness": 3,
+      "overall": 4,
+      "note": "Covers the core blocker and work-order happy paths with BFS cycle detection, but removing structural array and nextNumber checks in fromDocument causes malformed version 2 inputs to throw TypeError or skip validation while migrateDocument strips extra fields on version 1 documents."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Strong algorithmic choices—shortest-path BFS cycle detection, Kahn's work-order topological pass, and 3-color snapshot validation—paired with thorough tests, but it introduces out-of-scope churn via an unrelated test file exercising pre-existing package exports."
+    },
+    {
+      "label": "H",
+      "design": 9,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Clean, prototype-safe link-list snapshot design and comprehensive, readable tests across dependencies, work order, and persistence, tempered slightly by unrequested README edits, deleting an existing schema-version test instead of updating it, and not defensively copying arrays in error constructors."
+    }
+  ]
+}

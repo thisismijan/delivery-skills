@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 1,
+      "tests": 2,
+      "scope": 2,
+      "robustness": 1,
+      "overall": 1,
+      "note": "Concise FX unit test cases are outweighed by omitting all production code and shipping broken report tests that omit importing pytest and violate invoice currency, balance, and issue-date rules."
+    },
+    {
+      "label": "B",
+      "design": 8,
+      "tests": 8,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Clean, tightly scoped production code that validates currencies in lookups and guards against non-finite rates is slightly marred by leftover deferred-import wrappers in the tests and not using to_decimal to reject float or boolean rates cleanly."
+    },
+    {
+      "label": "C",
+      "design": 7,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 6,
+      "overall": 7,
+      "note": "Focused scope with a read-only base_currency property and clean test organization is held back by a RateTable that re-sorts rate lists only to scan them linearly, while skipping currency validation in rate_for and non-finite or float rate checks in add_rate."
+    },
+    {
+      "label": "D",
+      "design": 6,
+      "tests": 5,
+      "scope": 6,
+      "robustness": 6,
+      "overall": 6,
+      "note": "Straightforward report aggregation and currency validation in rate lookups are undermined by awkward dataclass misuse on RateTable, an unrelated test_errors module, and rounding tests whose exact cent products never actually exercise rounding."
+    },
+    {
+      "label": "E",
+      "design": 1,
+      "tests": 7,
+      "scope": 2,
+      "robustness": 1,
+      "overall": 2,
+      "note": "Well-structured FX and monthly revenue tests covering leap-year boundaries and per-payment half-up rounding are negated by omitting the entire production implementation and adding an unrelated test file for pre-existing errors."
+    },
+    {
+      "label": "F",
+      "design": 9,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Thorough input validation—reusing to_decimal, enforcing a read-only base_currency, and rejecting boolean months—paired with deep edge-case tests is tempered by an unrelated test_errors file pinning package internals and repetitive in-function test imports."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 9,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 9,
+      "note": "Idiomatic integration with ledgerlite—reusing to_decimal, sum_money, and payments_between alongside clear, comprehensive tests—is missing only currency validation in rate_for and a guard against boolean month values."
+    },
+    {
+      "label": "H",
+      "design": 8,
+      "tests": 7,
+      "scope": 7,
+      "robustness": 8,
+      "overall": 7,
+      "note": "Clean production code that reuses to_decimal, Money rounding, and payments_between is diluted by an unrelated test_errors file that never tests MissingRateError, repetitive local imports in tests, and missing currency validation in rate_for."
+    }
+  ]
+}

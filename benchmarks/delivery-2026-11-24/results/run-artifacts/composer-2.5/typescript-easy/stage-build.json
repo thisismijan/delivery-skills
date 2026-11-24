@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/composer-2.5/typescript-easy/repo/.review/local-1-report-how-many-tasks-each-column", "branch": "local-1-report-how-many-tasks-each-column", "reason": "Red and green gates, typecheck, and plan drift are persisted; the holdout reviewer's diff and review packet are built for the separate reviewer."}

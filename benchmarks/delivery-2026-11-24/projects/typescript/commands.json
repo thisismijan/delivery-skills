@@ -1,0 +1,5 @@
+{
+  "suite": {"argv": ["bun", "test"]},
+  "lint": null,
+  "typecheck": {"argv": ["./node_modules/.bin/tsc", "--noEmit"]}
+}

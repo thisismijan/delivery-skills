@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/java-very-hard/repo/.review/local-1-loan-limits-renewals-and-a-history",
+  "branch": "local-1-loan-limits-renewals-and-a-history",
+  "reason": "Holdout fix added overdue renewal and concurrent checkoutAny tests; green gate, lint, and typecheck passed on commit 4850938."
+}

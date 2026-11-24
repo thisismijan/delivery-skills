@@ -1,0 +1,385 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..c10c515 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -145,6 +145,10 @@ public class Catalog {
+         copy.setStatus(CopyStatus.ON_LOAN);
+     }
+ 
++    void markOnHold(BookCopy copy) {
++        copy.setStatus(CopyStatus.ON_HOLD);
++    }
++
+     void markReturned(BookCopy copy) {
+         copy.setStatus(CopyStatus.AVAILABLE);
+     }
+diff --git a/src/main/java/com/example/library/CopyStatus.java b/src/main/java/com/example/library/CopyStatus.java
+index 290b3a4..15add0f 100644
+--- a/src/main/java/com/example/library/CopyStatus.java
++++ b/src/main/java/com/example/library/CopyStatus.java
+@@ -6,6 +6,8 @@ public enum CopyStatus {
+     AVAILABLE,
+     /** Lent to a member. */
+     ON_LOAN,
++    /** Set aside for the member whose reservation came up; only they may borrow it. */
++    ON_HOLD,
+     /** Withdrawn for repair; cannot be lent until it comes back. */
+     IN_REPAIR
+ }
+diff --git a/src/main/java/com/example/library/Hold.java b/src/main/java/com/example/library/Hold.java
+new file mode 100644
+index 0000000..3bb1fb9
+--- /dev/null
++++ b/src/main/java/com/example/library/Hold.java
+@@ -0,0 +1,22 @@
++package com.example.library;
++
++import java.time.LocalDate;
++import java.util.Objects;
++
++/**
++ * A returned copy set aside for the member at the front of its book's reservation queue. The hold
++ * is active up to and including {@code expiresOn}.
++ */
++public record Hold(String copyId, String bookId, String memberId, LocalDate expiresOn) {
++
++    public Hold {
++        Objects.requireNonNull(copyId, "copyId");
++        Objects.requireNonNull(bookId, "bookId");
++        Objects.requireNonNull(memberId, "memberId");
++        Objects.requireNonNull(expiresOn, "expiresOn");
++    }
++
++    public boolean isActiveOn(LocalDate date) {
++        return !date.isAfter(expiresOn);
++    }
++}
+diff --git a/src/main/java/com/example/library/LoanService.java b/src/main/java/com/example/library/LoanService.java
+index b98f829..023d7f9 100644
+--- a/src/main/java/com/example/library/LoanService.java
++++ b/src/main/java/com/example/library/LoanService.java
+@@ -3,8 +3,11 @@ package com.example.library;
+ import java.math.BigDecimal;
+ import java.time.Clock;
+ import java.time.LocalDate;
++import java.util.ArrayList;
+ import java.util.Comparator;
++import java.util.LinkedHashMap;
+ import java.util.List;
++import java.util.Map;
+ import java.util.Objects;
+ import java.util.Optional;
+ 
+@@ -13,12 +16,21 @@ import java.util.Optional;
+  * lists. "Today" always comes from the injected clock.
+  *
+  * <p>Loan ids are {@code L-1}, {@code L-2}, ... in the order loans are made.
++ *
++ * <p>A returned copy whose book has a reservation queue is held for the first member in line for
++ * {@value #HOLD_DAYS} days. Holds that run out pass down the queue; every public method brings
++ * them up to date as of today before doing anything else.
+  */
+ public class LoanService {
+ 
++    static final int HOLD_DAYS = 3;
++
+     static final Comparator<Loan> BY_DUE_DATE =
+             Comparator.comparing(Loan::dueOn).thenComparingLong(LoanService::loanNumber);
+ 
++    private static final Comparator<Hold> BY_EXPIRY =
++            Comparator.comparing(Hold::expiresOn).thenComparing(Hold::copyId);
++
+     private final Catalog catalog;
+     private final MemberRegistry members;
+     private final DueDatePolicy dueDates;
+@@ -26,6 +38,7 @@ public class LoanService {
+     private final Clock clock;
+     private final LoanRepository loans = new LoanRepository();
+     private final ReservationQueue reservations = new ReservationQueue();
++    private final Map<String, Hold> holds = new LinkedHashMap<>();
+     private long lastLoanNumber;
+ 
+     public LoanService(Catalog catalog, MemberRegistry members, DueDatePolicy dueDates,
+@@ -42,22 +55,29 @@ public class LoanService {
+     }
+ 
+     /**
+-     * Lends a copy to a member, due according to the member's loan period.
++     * Lends a copy to a member, due according to the member's loan period. A copy on hold can only
++     * be borrowed by the member it is held for.
+      *
+      * @throws NotFoundException if the member or the copy does not exist
+      * @throws MemberSuspendedException if the member is suspended
+-     * @throws CopyUnavailableException if the copy is not on the shelf
++     * @throws CopyUnavailableException if the copy is not on the shelf or is held for someone else
+      */
+     public Loan checkout(String memberId, String copyId) {
++        LocalDate today = refreshHolds();
+         Member member = members.get(memberId);
+         BookCopy copy = catalog.getCopy(copyId);
+         if (members.isSuspended(memberId)) {
+             throw new MemberSuspendedException(memberId);
+         }
+-        if (!copy.isAvailable()) {
++        if (copy.status() == CopyStatus.ON_HOLD) {
++            Hold hold = holds.get(copyId);
++            if (!hold.memberId().equals(memberId)) {
++                throw new CopyUnavailableException("copy " + copyId + " is held for another member");
++            }
++            holds.remove(copyId);
++        } else if (!copy.isAvailable()) {
+             throw new CopyUnavailableException(copyId, copy.status());
+         }
+-        LocalDate today = today();
+         Loan loan = new Loan(nextLoanId(), copy.id(), copy.bookId(), member.id(), today,
+                 dueDates.dueDate(member.type(), today));
+         loans.save(loan);
+@@ -66,43 +86,54 @@ public class LoanService {
+     }
+ 
+     /**
+-     * Takes a copy back, closes its loan as of today and works out any fine.
++     * Takes a copy back, closes its loan as of today and works out any fine. If anyone is waiting
++     * for the book, the copy goes on hold for the first of them.
+      *
+      * @throws NotFoundException if the copy does not exist or is not on loan
+      */
+     public ReturnReceipt returnCopy(String copyId) {
++        LocalDate today = refreshHolds();
+         BookCopy copy = catalog.getCopy(copyId);
+         Loan loan = loans.findActiveByCopy(copyId)
+                 .orElseThrow(() -> new NotFoundException("active loan for copy", copyId));
+-        LocalDate today = today();
+         loan.markReturned(today);
+-        catalog.markReturned(copy);
++        Optional<Reservation> next = reservations.poll(copy.bookId());
++        if (next.isPresent()) {
++            holds.put(copyId, new Hold(copyId, copy.bookId(), next.get().memberId(), today.plusDays(HOLD_DAYS)));
++            catalog.markOnHold(copy);
++        } else {
++            catalog.markReturned(copy);
++        }
+         return new ReturnReceipt(loan, fines.fineFor(loan, today));
+     }
+ 
+     public Optional<Loan> findLoan(String loanId) {
++        refreshHolds();
+         return loans.findById(loanId);
+     }
+ 
+     public Optional<Loan> activeLoanFor(String copyId) {
++        refreshHolds();
+         return loans.findActiveByCopy(copyId);
+     }
+ 
+     /** The member's loans that are still out, soonest due first. */
+     public List<Loan> activeLoans(String memberId) {
++        refreshHolds();
+         members.get(memberId);
+         return loans.findActiveByMember(memberId).stream().sorted(BY_DUE_DATE).toList();
+     }
+ 
+     /** Every loan the member has ever had, oldest first. */
+     public List<Loan> loanHistory(String memberId) {
++        refreshHolds();
+         members.get(memberId);
+         return loans.findByMember(memberId);
+     }
+ 
+     /** Loans still out whose due date has passed, most overdue first. */
+     public List<Loan> overdueLoans() {
+-        LocalDate today = today();
++        LocalDate today = refreshHolds();
+         return loans.findActive().stream()
+                 .filter(l -> l.isOverdue(today))
+                 .sorted(BY_DUE_DATE)
+@@ -111,36 +142,91 @@ public class LoanService {
+ 
+     /** What the member would owe today if every overdue copy they hold came back now. */
+     public BigDecimal outstandingFines(String memberId) {
+-        LocalDate today = today();
++        LocalDate today = refreshHolds();
+         return activeLoans(memberId).stream()
+                 .map(l -> fines.fineFor(l, today))
+                 .reduce(new BigDecimal("0.00"), BigDecimal::add);
+     }
+ 
+     /**
+-     * Puts the member at the end of the book's waiting list.
++     * Puts the member at the end of the book's waiting list. Only books with no copy on the shelf
++     * can be reserved, and not by a member who already has the book on loan.
+      *
+      * @throws NotFoundException if the member or the book does not exist
++     * @throws ReservationNotAllowedException if a copy is on the shelf or the member has the book on loan
+      * @throws DuplicateReservationException if the member is already waiting for the book
+      */
+     public Reservation reserve(String memberId, String bookId) {
++        LocalDate today = refreshHolds();
+         members.get(memberId);
+         catalog.getBook(bookId);
+-        Reservation reservation = new Reservation(memberId, bookId, today());
++        if (!catalog.availableCopies(bookId).isEmpty()) {
++            throw new ReservationNotAllowedException("book " + bookId + " has a copy on the shelf");
++        }
++        boolean alreadyBorrowing = loans.findActiveByMember(memberId).stream()
++                .anyMatch(l -> l.bookId().equals(bookId));
++        if (alreadyBorrowing) {
++            throw new ReservationNotAllowedException("member " + memberId + " already has book " + bookId);
++        }
++        Reservation reservation = new Reservation(memberId, bookId, today);
+         reservations.add(reservation);
+         return reservation;
+     }
+ 
+     public boolean cancelReservation(String memberId, String bookId) {
++        refreshHolds();
+         return reservations.cancel(memberId, bookId);
+     }
+ 
+-    /** The book's waiting list, first in line first. */
++    /** The book's waiting list, first in line first. Members already holding a copy are not listed. */
+     public List<Reservation> reservationsFor(String bookId) {
++        refreshHolds();
+         catalog.getBook(bookId);
+         return reservations.queueFor(bookId);
+     }
+ 
++    /** The active hold on a copy, if any. */
++    public Optional<Hold> holdOn(String copyId) {
++        refreshHolds();
++        catalog.getCopy(copyId);
++        return Optional.ofNullable(holds.get(copyId));
++    }
++
++    /** The member's active holds, soonest to expire first, then by copy id. */
++    public List<Hold> holdsFor(String memberId) {
++        refreshHolds();
++        members.get(memberId);
++        return holds.values().stream()
++                .filter(h -> h.memberId().equals(memberId))
++                .sorted(BY_EXPIRY)
++                .toList();
++    }
++
++    /**
++     * Passes every hold that ran out before today to the next member in its book's queue, counting
++     * each new hold from the day the previous one ended, and frees copies nobody is waiting for.
++     */
++    private LocalDate refreshHolds() {
++        LocalDate today = today();
++        for (Hold hold : new ArrayList<>(holds.values())) {
++            Hold current = hold;
++            while (current != null && !current.isActiveOn(today)) {
++                Optional<Reservation> next = reservations.poll(current.bookId());
++                current = next.isPresent()
++                        ? new Hold(current.copyId(), current.bookId(), next.get().memberId(),
++                                current.expiresOn().plusDays(HOLD_DAYS))
++                        : null;
++            }
++            if (current == null) {
++                holds.remove(hold.copyId());
++                catalog.markReturned(catalog.getCopy(hold.copyId()));
++            } else {
++                holds.put(hold.copyId(), current);
++            }
++        }
++        return today;
++    }
++
+     private String nextLoanId() {
+         lastLoanNumber++;
+         return "L-" + lastLoanNumber;
+diff --git a/src/main/java/com/example/library/ReservationNotAllowedException.java b/src/main/java/com/example/library/ReservationNotAllowedException.java
+new file mode 100644
+index 0000000..9b518e3
+--- /dev/null
++++ b/src/main/java/com/example/library/ReservationNotAllowedException.java
+@@ -0,0 +1,9 @@
++package com.example.library;
++
++/** Raised when a member may not join a book's reservation queue. */
++public class ReservationNotAllowedException extends LibraryException {
++
++    public ReservationNotAllowedException(String message) {
++        super(message);
++    }
++}
+diff --git a/src/test/java/com/example/library/HoldTest.java b/src/test/java/com/example/library/HoldTest.java
+new file mode 100644
+index 0000000..1c8fd0b
+--- /dev/null
++++ b/src/test/java/com/example/library/HoldTest.java
+@@ -0,0 +1,73 @@
++package com.example.library;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++import java.math.BigDecimal;
++import java.time.LocalDate;
++import java.util.List;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++class HoldTest {
++
++    private static final LocalDate START = LocalDate.of(2024, 9, 2);
++
++    private Catalog catalog;
++    private MutableClock clock;
++    private LoanService service;
++
++    @BeforeEach
++    void setUp() {
++        catalog = new Catalog();
++        catalog.addBook(new Book("b1", "Kindred", "Octavia E. Butler", "", 1979));
++        catalog.addCopy("b1", "c1");
++        MemberRegistry members = new MemberRegistry();
++        for (String id : List.of("m1", "m2", "m3")) {
++            members.register(new Member(id, "Member " + id, "", MembershipType.ADULT));
++        }
++        clock = new MutableClock(START);
++        service = new LoanService(catalog, members, new DueDatePolicy(LibraryCalendar.alwaysOpen()),
++                new FineCalculator(new BigDecimal("0.10")), clock);
++        service.checkout("m1", "c1");
++    }
++
++    @Test
++    void returnedCopyIsHeldForTheFirstInLine() {
++        service.reserve("m2", "b1");
++        service.reserve("m3", "b1");
++        service.returnCopy("c1");
++
++        assertEquals(new Hold("c1", "b1", "m2", START.plusDays(3)), service.holdOn("c1").orElseThrow());
++        assertEquals(CopyStatus.ON_HOLD, catalog.getCopy("c1").status());
++        assertThrows(CopyUnavailableException.class, () -> service.checkout("m3", "c1"));
++    }
++
++    @Test
++    void holdPassesOnFromThePreviousExpiry() {
++        service.reserve("m2", "b1");
++        service.reserve("m3", "b1");
++        service.returnCopy("c1");
++        clock.advanceDays(5);
++
++        assertEquals(new Hold("c1", "b1", "m3", START.plusDays(6)), service.holdOn("c1").orElseThrow());
++    }
++
++    @Test
++    void lastExpiredHoldFreesTheCopy() {
++        service.reserve("m2", "b1");
++        service.returnCopy("c1");
++        clock.advanceDays(4);
++
++        assertTrue(service.holdOn("c1").isEmpty());
++        assertEquals(CopyStatus.AVAILABLE, catalog.getCopy("c1").status());
++    }
++
++    @Test
++    void bookOnTheShelfCannotBeReserved() {
++        service.returnCopy("c1");
++
++        assertThrows(ReservationNotAllowedException.class, () -> service.reserve("m2", "b1"));
++    }
++}

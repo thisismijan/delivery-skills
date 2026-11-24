@@ -1,0 +1,176 @@
+diff --git a/src/index.ts b/src/index.ts
+index 29f66ec..3e01171 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -4,4 +4,5 @@ export * from "./errors";
+ export * from "./events";
+ export * from "./filter";
+ export * from "./persistence";
++export * from "./query";
+ export * from "./task";
+diff --git a/src/query.ts b/src/query.ts
+new file mode 100644
+index 0000000..254966d
+--- /dev/null
++++ b/src/query.ts
+@@ -0,0 +1,160 @@
++import { TaskboardError } from "./errors";
++import { isPriority, type Task } from "./task";
++
++export type QueryFieldKey = "status" | "assignee" | "tag" | "priority";
++
++export type QueryTerm =
++  | { kind: "field"; key: QueryFieldKey; value: string; negated: boolean }
++  | { kind: "text"; value: string; negated: boolean };
++
++export interface Query {
++  terms: QueryTerm[];
++}
++
++export class QuerySyntaxError extends TaskboardError {}
++
++const FIELD_KEYS: readonly QueryFieldKey[] = ["status", "assignee", "tag", "priority"];
++const WHITESPACE = /\s/;
++
++function isFieldKey(value: string): value is QueryFieldKey {
++  return (FIELD_KEYS as readonly string[]).includes(value);
++}
++
++class Scanner {
++  index = 0;
++
++  constructor(readonly input: string) {}
++
++  get done(): boolean {
++    return this.index >= this.input.length;
++  }
++
++  peek(): string {
++    return this.input.charAt(this.index);
++  }
++
++  atBoundary(): boolean {
++    return this.done || WHITESPACE.test(this.peek());
++  }
++
++  skipWhitespace(): void {
++    while (!this.done && WHITESPACE.test(this.peek())) this.index += 1;
++  }
++
++  readWord(): string {
++    const start = this.index;
++    while (!this.atBoundary()) this.index += 1;
++    return this.input.slice(start, this.index);
++  }
++
++  /** Reads from an opening quote through its closing quote and returns the contents. */
++  readQuoted(): string {
++    const close = this.input.indexOf('"', this.index + 1);
++    if (close === -1) {
++      throw new QuerySyntaxError(`unterminated quote at position ${this.index}`);
++    }
++    const contents = this.input.slice(this.index + 1, close);
++    this.index = close + 1;
++    if (!this.atBoundary()) {
++      throw new QuerySyntaxError(`unexpected character after closing quote at position ${this.index}`);
++    }
++    return contents;
++  }
++}
++
++function fieldTerm(key: QueryFieldKey, raw: string, negated: boolean): QueryTerm {
++  let value = raw.toLowerCase();
++  if (key === "assignee") value = value.replace(/^@/, "");
++  if (key === "tag") value = value.replace(/^#/, "");
++  if (value.length === 0) {
++    throw new QuerySyntaxError(`empty value for ${key}`);
++  }
++  if (key === "priority" && !isPriority(value)) {
++    throw new QuerySyntaxError(`unknown priority: ${raw}`);
++  }
++  return { kind: "field", key, value, negated };
++}
++
++function readTerm(scanner: Scanner): QueryTerm {
++  let negated = false;
++  if (scanner.peek() === "-") {
++    negated = true;
++    scanner.index += 1;
++    if (scanner.atBoundary()) {
++      throw new QuerySyntaxError(`"-" must be followed by a term at position ${scanner.index - 1}`);
++    }
++  }
++
++  if (scanner.peek() === '"') {
++    const phrase = scanner.readQuoted();
++    if (phrase.length === 0) {
++      throw new QuerySyntaxError("empty quoted phrase");
++    }
++    return { kind: "text", value: phrase, negated };
++  }
++
++  const start = scanner.index;
++  while (!scanner.atBoundary() && scanner.peek() !== ":") scanner.index += 1;
++  const key = scanner.input.slice(start, scanner.index).toLowerCase();
++  if (scanner.peek() === ":" && isFieldKey(key)) {
++    scanner.index += 1;
++    const value = scanner.peek() === '"' ? scanner.readQuoted() : scanner.readWord();
++    return fieldTerm(key, value, negated);
++  }
++
++  scanner.index = start;
++  return { kind: "text", value: scanner.readWord(), negated };
++}
++
++export function parseQuery(input: string): Query {
++  const scanner = new Scanner(input);
++  const terms: QueryTerm[] = [];
++  scanner.skipWhitespace();
++  while (!scanner.done) {
++    terms.push(readTerm(scanner));
++    scanner.skipWhitespace();
++  }
++  return { terms };
++}
++
++function termMatches(task: Task, term: QueryTerm): boolean {
++  if (term.kind === "text") {
++    const needle = term.value.toLowerCase();
++    return task.title.toLowerCase().includes(needle) || task.description.toLowerCase().includes(needle);
++  }
++  switch (term.key) {
++    case "status":
++      return task.columnId.toLowerCase() === term.value;
++    case "assignee":
++      return task.assignees.some((assignee) => assignee.toLowerCase() === term.value);
++    case "tag":
++      return task.tags.some((tag) => tag.toLowerCase() === term.value);
++    case "priority":
++      return task.priority === term.value;
++  }
++}
++
++/**
++ * Positive field terms with the same key are alternatives; every other term,
++ * and every group of alternatives, must hold.
++ */
++export function matchesQuery(task: Task, query: Query): boolean {
++  const alternatives = new Map<QueryFieldKey, boolean>();
++  for (const term of query.terms) {
++    const matched = termMatches(task, term);
++    if (term.negated) {
++      if (matched) return false;
++    } else if (term.kind === "text") {
++      if (!matched) return false;
++    } else {
++      alternatives.set(term.key, (alternatives.get(term.key) ?? false) || matched);
++    }
++  }
++  return [...alternatives.values()].every(Boolean);
++}
++
++/** Returns matching tasks in their given order. */
++export function searchTasks(tasks: readonly Task[], input: string): Task[] {
++  const query = parseQuery(input);
++  return tasks.filter((task) => matchesQuery(task, query));
++}

@@ -1,0 +1,14 @@
+{
+  "satisfied": "changes_requested",
+  "specFaithful": true,
+  "testsMeaningful": false,
+  "codeMatchesSpec": false,
+  "readyForMain": false,
+  "findings": [
+    "`PercentageDiscount` lets `to_decimal` propagate `ValueError` for a non-finite Decimal such as `Decimal(\"NaN\")` or `Decimal(\"Infinity\")`, although the constructor contract requires `DiscountError` whenever the percent is not greater than 0 and at most 100. Translate invalid/non-finite percentage conversion into `DiscountError` and cover it through the public constructor.",
+    "The percentage tests do not exercise the inclusive 100% boundary, so an implementation that incorrectly rejects 100 would still pass. Add a public-constructor assertion that 100 is accepted.",
+    "`test_discounted_tax_and_total_use_the_discounted_share` produces an exact-cent tax result, so it does not prove the specified half-up rounding of scaled tax. Add a public invoice case whose scaled line-tax sum lands on a half cent and assert that it rounds up."
+  ],
+  "shouldEscalate": false,
+  "reasoning": "The spec faithfully captures the ticket and most implementation paths match it, but `PercentageDiscount.__post_init__` leaks the wrong public error for non-finite Decimal values. The tests also miss the inclusive percentage boundary and do not distinguish half-up tax rounding from an unrounded or differently rounded implementation."
+}

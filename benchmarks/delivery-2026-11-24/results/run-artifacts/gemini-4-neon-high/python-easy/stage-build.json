@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/python-easy/repo/.review/local-1-an-invoice-can-tell-whether-it",
+  "branch": "local-1-an-invoice-can-tell-whether-it",
+  "reason": "Completed steps 1 through 9 and assembled diff.patch and review-packet.md for holdout review with passing red, green, lint, typecheck, plan-drift, and risk-zone gates (board status sync skipped: no confirmed board map)."
+}

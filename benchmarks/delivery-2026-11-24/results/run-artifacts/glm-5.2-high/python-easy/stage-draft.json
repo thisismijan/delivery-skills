@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/python-easy/repo/openspec/changes/local-1-an-invoice-can-tell-whether-it",
+  "branch": "local-1-an-invoice-can-tell-whether-it",
+  "reason": "The LOCAL-1 change is authored, verified, validated, and committed on its branch with a spec-ready provider note; the board sync was skipped because the repository has no confirmed board map."
+}

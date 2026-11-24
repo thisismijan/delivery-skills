@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "repo/openspec/changes/local-1-task-dependencies-a-work-order-and",
+  "branch": "local-1-task-dependencies-a-work-order-and",
+  "reason": "OpenSpec change validated, committed on its branch, and linked from LOCAL-1 with a spec-ready note."
+}

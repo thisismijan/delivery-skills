@@ -1,0 +1,114 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..3acd3c1 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -85,6 +85,23 @@ public class Catalog {
+                 .toList();
+     }
+ 
++    /**
++     * Books whose author equals the name, ignoring case and surrounding spaces, sorted by title
++     * (ignoring case) then id. A part of a name does not match.
++     *
++     * @throws IllegalArgumentException if the name is null, empty or only whitespace
++     */
++    public List<Book> findByAuthor(String author) {
++        if (author == null || author.isBlank()) {
++            throw new IllegalArgumentException("author must not be blank");
++        }
++        String wanted = author.trim().toLowerCase(Locale.ROOT);
++        return books.values().stream()
++                .filter(b -> b.author().toLowerCase(Locale.ROOT).equals(wanted))
++                .sorted(BY_TITLE)
++                .toList();
++    }
++
+     /** Every catalogued book, sorted by title (ignoring case) then id. */
+     public List<Book> allBooks() {
+         return books.values().stream().sorted(BY_TITLE).toList();
+diff --git a/src/test/java/com/example/library/CatalogTest.java b/src/test/java/com/example/library/CatalogTest.java
+index e453b5c..b1bb996 100644
+--- a/src/test/java/com/example/library/CatalogTest.java
++++ b/src/test/java/com/example/library/CatalogTest.java
+@@ -55,6 +55,81 @@ class CatalogTest {
+         assertTrue(catalog.searchByTitle(" ").isEmpty());
+     }
+ 
++    @Test
++    void authorLookupWithWholeNameInAnyCapitalisationFindsEveryBookByThatAuthor() {
++        List<Book> found = catalog.findByAuthor("URSULA k. le GUIN");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void authorLookupIgnoresSpacesAroundTheGivenName() {
++        List<Book> found = catalog.findByAuthor("   C. S. Lewis \t");
++
++        assertEquals(List.of("b3"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void authorLookupWithPartOfANameFindsNothing() {
++        assertTrue(catalog.findByAuthor("Le Guin").isEmpty());
++        assertTrue(catalog.findByAuthor("Ursula").isEmpty());
++        assertTrue(catalog.findByAuthor("C. S.").isEmpty());
++    }
++
++    @Test
++    void authorLookupResultsAreSortedByTitleIgnoringCase() {
++        catalog.addBook(new Book("p1", "Small Gods", "Terry Pratchett", "", 1992));
++        catalog.addBook(new Book("p2", "Guards! Guards!", "Terry Pratchett", "", 1989));
++        catalog.addBook(new Book("p3", "equal rites", "Terry Pratchett", "", 1987));
++        catalog.addBook(new Book("p4", "Mort", "Terry Pratchett", "", 1987));
++
++        List<Book> found = catalog.findByAuthor("Terry Pratchett");
++
++        assertEquals(List.of("p3", "p2", "p4", "p1"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void authorLookupOrdersBooksWithEqualTitlesByBookId() {
++        catalog.addBook(new Book("p9", "Mort", "Terry Pratchett", "", 1987));
++        catalog.addBook(new Book("p10", "MORT", "Terry Pratchett", "", 1988));
++        catalog.addBook(new Book("p100", "mort", "Terry Pratchett", "", 1989));
++
++        List<Book> found = catalog.findByAuthor("Terry Pratchett");
++
++        assertEquals(List.of("p10", "p100", "p9"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void authorLookupForUnknownAuthorGivesEmptyList() {
++        assertEquals(List.of(), catalog.findByAuthor("Terry Pratchett"));
++    }
++
++    @Test
++    void authorLookupLeavesTheCatalogUnchanged() {
++        List<Book> before = catalog.allBooks();
++
++        catalog.findByAuthor("Ursula K. Le Guin");
++        catalog.findByAuthor("Terry Pratchett");
++
++        assertEquals(before, catalog.allBooks());
++        assertEquals(3, catalog.allBooks().size());
++    }
++
++    @Test
++    void authorLookupWithMissingNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(null));
++    }
++
++    @Test
++    void authorLookupWithEmptyNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(""));
++    }
++
++    @Test
++    void authorLookupWithAllWhitespaceNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(" \t  "));
++    }
++
+     @Test
+     void availableCopiesExcludeLentAndRepairedCopies() {
+         catalog.addCopy("b1", "c1");

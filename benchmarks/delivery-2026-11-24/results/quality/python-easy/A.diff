@@ -1,0 +1,56 @@
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..6a35b81 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -149,6 +149,9 @@ class Invoice:
+     def is_paid(self) -> bool:
+         return self.status is InvoiceStatus.PAID
+ 
++    def is_overdue(self, on: date) -> bool:
++        return not self._voided and on > self.due_date and self.balance_due().is_positive()
++
+     @property
+     def status(self) -> InvoiceStatus:
+         if self._voided:
+diff --git a/tests/test_invoice.py b/tests/test_invoice.py
+index d424925..a15be81 100644
+--- a/tests/test_invoice.py
++++ b/tests/test_invoice.py
+@@ -27,6 +27,37 @@ def test_due_date_comes_from_customer_terms(issued):
+     assert issued.due_date == date(2025, 3, 31)
+ 
+ 
++def test_overdue_status_changes_after_the_due_date(issued):
++    assert not issued.is_overdue(date(2025, 3, 31))
++    assert issued.is_overdue(date(2025, 4, 1))
++
++
++def test_fully_paid_invoice_is_not_overdue(ledger, issued):
++    ledger.record_payment(issued.number, issued.balance_due(), date(2025, 3, 20))
++
++    assert not issued.is_overdue(date(2025, 4, 1))
++
++
++def test_zero_total_invoice_is_not_overdue(ledger):
++    invoice = ledger.create_invoice("acme", date(2025, 3, 1))
++
++    assert not invoice.is_overdue(date(2025, 4, 1))
++
++
++def test_void_invoice_is_not_overdue(issued):
++    issued.void()
++
++    assert not issued.is_overdue(date(2025, 4, 1))
++
++
++def test_partially_paid_invoice_remains_overdue_without_mutating(ledger, issued):
++    ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 20))
++    before = (issued.lines, issued.payments, issued.voided)
++
++    assert issued.is_overdue(date(2025, 4, 1))
++    assert (issued.lines, issued.payments, issued.voided) == before
++
++
+ def test_status_moves_from_open_to_paid(ledger, issued):
+     assert issued.status is InvoiceStatus.OPEN
+     ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 10))

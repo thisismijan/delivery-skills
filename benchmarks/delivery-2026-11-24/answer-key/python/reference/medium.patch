@@ -1,0 +1,195 @@
+diff --git a/src/ledgerlite/errors.py b/src/ledgerlite/errors.py
+index c0b8b54..7dd6741 100644
+--- a/src/ledgerlite/errors.py
++++ b/src/ledgerlite/errors.py
+@@ -52,6 +52,10 @@ class PaymentError(LedgerError):
+     """A payment could not be recorded against an invoice."""
+ 
+ 
++class DiscountError(LedgerError):
++    """A discount code is invalid or cannot be applied to the invoice."""
++
++
+ class CsvImportError(LedgerError):
+     """A CSV file of line items could not be read.
+ 
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..40b4024 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -5,6 +5,11 @@ price rounded half-up to cents, and its tax is that net amount times the
+ line's tax rate, again rounded half-up to cents. Invoice subtotals and tax
+ totals are sums of those rounded figures, so the invoice always adds up to
+ what is printed on it.
++
++Discount codes come off the subtotal before tax. The percentage part is
++taken from the full subtotal and rounded half-up to cents; fixed amounts are
++added to it, and the whole discount is capped at the subtotal. The tax total
++is then scaled by the share of the subtotal still charged, rounded half-up.
+ """
+ 
+ from __future__ import annotations
+@@ -15,8 +20,13 @@ from decimal import Decimal
+ from enum import Enum
+ from typing import Iterable
+ 
+-from ledgerlite.errors import CurrencyMismatchError, InvoiceStateError, PaymentError
+-from ledgerlite.money import Money, sum_money, to_decimal, validate_currency
++from ledgerlite.errors import (
++    CurrencyMismatchError,
++    DiscountError,
++    InvoiceStateError,
++    PaymentError,
++)
++from ledgerlite.money import Money, round_half_up, sum_money, to_decimal, validate_currency
+ from ledgerlite.payment import Payment
+ 
+ 
+@@ -58,6 +68,42 @@ class LineItem:
+         return self.net() + self.tax()
+ 
+ 
++def _check_code(code: str) -> None:
++    if not isinstance(code, str) or not code.strip():
++        raise DiscountError("a discount needs a code")
++
++
++@dataclass(frozen=True)
++class PercentageDiscount:
++    """A percentage off the subtotal; ``percent`` is in (0, 100]."""
++
++    code: str
++    percent: Decimal
++
++    def __post_init__(self) -> None:
++        _check_code(self.code)
++        percent = to_decimal(self.percent)
++        if not Decimal("0") < percent <= Decimal("100"):
++            raise DiscountError(f"a percentage discount must be above 0 and at most 100, got {percent}")
++        object.__setattr__(self, "percent", percent)
++
++
++@dataclass(frozen=True)
++class FixedDiscount:
++    """A fixed amount off the subtotal."""
++
++    code: str
++    amount: Money
++
++    def __post_init__(self) -> None:
++        _check_code(self.code)
++        if not self.amount.is_positive():
++            raise DiscountError("a fixed discount must be greater than zero")
++
++
++Discount = PercentageDiscount | FixedDiscount
++
++
+ class InvoiceStatus(str, Enum):
+     OPEN = "open"
+     PARTIALLY_PAID = "partially_paid"
+@@ -91,6 +137,7 @@ class Invoice:
+         self.due_date = due_date
+         self._lines: list[LineItem] = []
+         self._payments: list[Payment] = []
++        self._discounts: list[Discount] = []
+         self._voided = False
+         for line in lines:
+             self.add_line(line)
+@@ -110,6 +157,10 @@ class Invoice:
+     def voided(self) -> bool:
+         return self._voided
+ 
++    @property
++    def discounts(self) -> tuple[Discount, ...]:
++        return tuple(self._discounts)
++
+     def _require_editable(self) -> None:
+         if self._voided:
+             raise InvoiceStateError(f"invoice {self.number} is void")
+@@ -131,14 +182,50 @@ class Invoice:
+         except IndexError:
+             raise IndexError(f"invoice {self.number} has no line {index}") from None
+ 
++    def apply_discount(self, discount: Discount) -> None:
++        self._require_editable()
++        key = discount.code.casefold()
++        if any(existing.code.casefold() == key for existing in self._discounts):
++            raise DiscountError(f"discount {discount.code!r} is already on invoice {self.number}")
++        if isinstance(discount, PercentageDiscount):
++            if any(isinstance(existing, PercentageDiscount) for existing in self._discounts):
++                raise DiscountError("an invoice can carry only one percentage discount")
++        elif discount.amount.currency != self.currency:
++            raise CurrencyMismatchError(self.currency, discount.amount.currency)
++        self._discounts.append(discount)
++
++    def remove_discount(self, code: str) -> None:
++        self._require_editable()
++        key = code.casefold()
++        for index, existing in enumerate(self._discounts):
++            if existing.code.casefold() == key:
++                del self._discounts[index]
++                return
++        raise DiscountError(f"invoice {self.number} has no discount {code!r}")
++
+     def subtotal(self) -> Money:
+         return sum_money((line.net() for line in self._lines), self.currency)
+ 
++    def discount_total(self) -> Money:
++        subtotal = self.subtotal()
++        discount = Money.zero(self.currency)
++        for item in self._discounts:
++            if isinstance(item, PercentageDiscount):
++                discount = discount + (subtotal * item.percent * Decimal("0.01")).rounded()
++            else:
++                discount = discount + item.amount
++        return min(discount, subtotal)
++
+     def tax_total(self) -> Money:
+-        return sum_money((line.tax() for line in self._lines), self.currency)
++        tax = sum_money((line.tax() for line in self._lines), self.currency)
++        subtotal = self.subtotal()
++        if subtotal.is_zero():
++            return Money.zero(self.currency)
++        charged = subtotal - self.discount_total()
++        return Money(round_half_up(tax.amount * charged.amount / subtotal.amount), self.currency)
+ 
+     def total(self) -> Money:
+-        return self.subtotal() + self.tax_total()
++        return self.subtotal() - self.discount_total() + self.tax_total()
+ 
+     def amount_paid(self) -> Money:
+         return sum_money((payment.amount for payment in self._payments), self.currency)
+diff --git a/tests/test_discounts.py b/tests/test_discounts.py
+new file mode 100644
+index 0000000..13d9b34
+--- /dev/null
++++ b/tests/test_discounts.py
+@@ -0,0 +1,27 @@
++from decimal import Decimal
++
++import pytest
++
++from ledgerlite.errors import DiscountError
++from ledgerlite.invoice import FixedDiscount, PercentageDiscount
++
++from support import usd
++
++
++def test_percentage_and_fixed_discounts_come_off_before_tax(issued):
++    issued.apply_discount(PercentageDiscount("SPRING", Decimal("10")))
++    issued.apply_discount(FixedDiscount("REFERRAL", usd("15.00")))
++    assert issued.discount_total() == usd("100.00")
++    assert issued.tax_total() == usd("150.00")
++    assert issued.total() == usd("900.00")
++
++
++def test_only_one_percentage_discount(issued):
++    issued.apply_discount(PercentageDiscount("SPRING", Decimal("10")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(PercentageDiscount("SUMMER", Decimal("5")))
++
++
++def test_discount_is_capped_at_the_subtotal(issued):
++    issued.apply_discount(FixedDiscount("WRITE-OFF", usd("5000.00")))
++    assert issued.total() == usd("0.00")

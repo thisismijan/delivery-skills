@@ -1,0 +1,1 @@
+{"argv": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_hidden_medium_discounts.py", "--junitxml=.bench/medium.xml"], "cwd": "."}

@@ -1,0 +1,1 @@
+{"argv": ["mvn", "-q", "-B", "-o", "clean", "test", "-Dtest=LoanLimitsAndRenewalsAcceptanceTest,ConcurrentLendingAcceptanceTest,LoanHistoryExportAcceptanceTest", "-Dsurefire.failIfNoSpecifiedTests=false"], "cwd": "."}

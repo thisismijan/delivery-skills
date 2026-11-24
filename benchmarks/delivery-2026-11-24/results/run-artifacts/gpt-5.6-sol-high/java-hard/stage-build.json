@@ -1,0 +1,1 @@
+{"outcome":"stopped","reviewDir":"/tmp/dbench/runs/gpt-5.6-sol-high/java-hard/repo/.review/local-1-reservations-that-actually-hold-the-returned","branch":"local-1-reservations-that-actually-hold-the-returned","reason":"The enforced red gate failed because the new test file did not compile and therefore did not execute."}

@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/java-hard/repo/.review/local-1-reservations-that-actually-hold-the-returned",
+  "branch": "local-1-reservations-that-actually-hold-the-returned",
+  "reason": "Hold tests failed on red, implementation is green, and the holdout review packet is ready."
+}

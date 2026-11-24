@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/composer-2.5/python-medium/repo/openspec/changes/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "OpenSpec change validated and committed; work item linked with spec-ready note for /execute LOCAL-1."
+}

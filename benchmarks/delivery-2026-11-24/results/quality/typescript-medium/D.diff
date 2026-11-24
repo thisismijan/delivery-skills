@@ -1,0 +1,478 @@
+diff --git a/src/index.ts b/src/index.ts
+index 29f66ec..3e01171 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -4,4 +4,5 @@ export * from "./errors";
+ export * from "./events";
+ export * from "./filter";
+ export * from "./persistence";
++export * from "./query";
+ export * from "./task";
+diff --git a/src/query.ts b/src/query.ts
+new file mode 100644
+index 0000000..47446ab
+--- /dev/null
++++ b/src/query.ts
+@@ -0,0 +1,153 @@
++import { TaskboardError } from "./errors";
++import { isPriority, type Task } from "./task";
++
++export type QueryFieldKey = "status" | "assignee" | "tag" | "priority";
++
++export type QueryTerm =
++  | { kind: "field"; key: QueryFieldKey; value: string; negated: boolean }
++  | { kind: "text"; value: string; negated: boolean };
++
++export interface Query {
++  terms: QueryTerm[];
++}
++
++export class QuerySyntaxError extends TaskboardError {}
++
++const WHITESPACE = /\s/;
++
++function fieldKeyOf(raw: string): QueryFieldKey | null {
++  switch (raw) {
++    case "status":
++    case "assignee":
++    case "tag":
++    case "priority":
++      return raw;
++    default:
++      return null;
++  }
++}
++
++function finalizeWord(word: string, negated: boolean): QueryTerm {
++  const colon = word.indexOf(":");
++  if (colon === -1) {
++    return { kind: "text", value: word, negated };
++  }
++  const key = fieldKeyOf(word.slice(0, colon).toLowerCase());
++  if (key === null) {
++    return { kind: "text", value: word, negated };
++  }
++  let value = word.slice(colon + 1);
++  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
++    value = value.slice(1, -1);
++  }
++  if (key === "assignee" && value.startsWith("@")) {
++    value = value.slice(1);
++  }
++  if (key === "tag" && value.startsWith("#")) {
++    value = value.slice(1);
++  }
++  value = value.toLowerCase();
++  if (value.length === 0) {
++    throw new QuerySyntaxError(`field "${key}" needs a value`);
++  }
++  if (key === "priority" && !isPriority(value)) {
++    throw new QuerySyntaxError(`unknown priority: ${JSON.stringify(value)}`);
++  }
++  return { kind: "field", key, value, negated };
++}
++
++export function parseQuery(input: string): Query {
++  const terms: QueryTerm[] = [];
++  let at = 0;
++  while (at < input.length) {
++    while (at < input.length && WHITESPACE.test(input.charAt(at))) {
++      at++;
++    }
++    if (at >= input.length) {
++      break;
++    }
++    let negated = false;
++    if (input.charAt(at) === "-") {
++      negated = true;
++      at++;
++      if (at >= input.length || WHITESPACE.test(input.charAt(at))) {
++        throw new QuerySyntaxError('a query term cannot be only "-"');
++      }
++    }
++    if (input.charAt(at) === '"') {
++      at++;
++      const start = at;
++      while (at < input.length && input.charAt(at) !== '"') {
++        at++;
++      }
++      if (at >= input.length) {
++        throw new QuerySyntaxError("a quoted phrase is never closed");
++      }
++      const phrase = input.slice(start, at);
++      if (phrase.length === 0) {
++        throw new QuerySyntaxError("a quoted phrase must not be empty");
++      }
++      at++;
++      if (at < input.length && !WHITESPACE.test(input.charAt(at))) {
++        throw new QuerySyntaxError("a closing quote must be followed by whitespace");
++      }
++      terms.push({ kind: "text", value: phrase, negated });
++    } else {
++      const start = at;
++      while (at < input.length && !WHITESPACE.test(input.charAt(at))) {
++        at++;
++      }
++      terms.push(finalizeWord(input.slice(start, at), negated));
++    }
++  }
++  return { terms };
++}
++
++function matchesField(task: Task, key: QueryFieldKey, value: string): boolean {
++  switch (key) {
++    case "status":
++      return task.columnId === value;
++    case "assignee":
++      return task.assignees.includes(value);
++    case "tag":
++      return task.tags.includes(value);
++    case "priority":
++      return task.priority === value;
++  }
++}
++
++function matchesTerm(task: Task, term: QueryTerm): boolean {
++  if (term.kind === "field") {
++    return matchesField(task, term.key, term.value);
++  }
++  const needle = term.value.toLowerCase();
++  return task.title.toLowerCase().includes(needle) || task.description.toLowerCase().includes(needle);
++}
++
++export function matchesQuery(task: Task, query: Query): boolean {
++  const fieldGroups = new Map<QueryFieldKey, QueryTerm[]>();
++  for (const term of query.terms) {
++    if (term.kind === "field" && !term.negated) {
++      const group = fieldGroups.get(term.key) ?? [];
++      group.push(term);
++      fieldGroups.set(term.key, group);
++      continue;
++    }
++    const matches = matchesTerm(task, term);
++    if (term.negated ? matches : !matches) {
++      return false;
++    }
++  }
++  for (const group of fieldGroups.values()) {
++    if (!group.some((term) => matchesTerm(task, term))) {
++      return false;
++    }
++  }
++  return true;
++}
++
++/** Throws QuerySyntaxError on a malformed query, before any task is examined. */
++export function searchTasks(tasks: readonly Task[], input: string): Task[] {
++  const query = parseQuery(input);
++  return tasks.filter((task) => matchesQuery(task, query));
++}
+diff --git a/test/index.test.ts b/test/index.test.ts
+new file mode 100644
+index 0000000..fe7e48a
+--- /dev/null
++++ b/test/index.test.ts
+@@ -0,0 +1,79 @@
++import { describe, expect, test } from "bun:test";
++import * as barrel from "../src/index";
++import { Board } from "../src/board";
++import { manualClock, systemClock } from "../src/clock";
++import {
++  ColumnNotEmptyError,
++  DuplicateIdError,
++  NotFoundError,
++  PersistenceError,
++  TaskboardError,
++  UnsupportedSchemaVersionError,
++  ValidationError,
++  WipLimitError,
++} from "../src/errors";
++import { EventLog } from "../src/events";
++import { filterTasks, groupByAssignee, matchesCriteria, sortTasks } from "../src/filter";
++import { SCHEMA_VERSION, fromDocument, parseBoard, serializeBoard, toDocument } from "../src/persistence";
++import {
++  PRIORITIES,
++  applyPatch,
++  cloneTask,
++  isPriority,
++  normalizeAssignee,
++  normalizeAssignees,
++  normalizeTag,
++  normalizeTags,
++  normalizeTitle,
++  priorityRank,
++  validatePriority,
++} from "../src/task";
++
++describe("the barrel re-exports each module's own symbols", () => {
++  test("board, clock, events, filter, and persistence come through unchanged", () => {
++    expect(barrel.Board).toBe(Board);
++    expect(barrel.manualClock).toBe(manualClock);
++    expect(barrel.systemClock).toBe(systemClock);
++    expect(barrel.EventLog).toBe(EventLog);
++    expect(barrel.matchesCriteria).toBe(matchesCriteria);
++    expect(barrel.filterTasks).toBe(filterTasks);
++    expect(barrel.sortTasks).toBe(sortTasks);
++    expect(barrel.groupByAssignee).toBe(groupByAssignee);
++    expect(barrel.SCHEMA_VERSION).toBe(SCHEMA_VERSION);
++    expect(barrel.toDocument).toBe(toDocument);
++    expect(barrel.serializeBoard).toBe(serializeBoard);
++    expect(barrel.parseBoard).toBe(parseBoard);
++    expect(barrel.fromDocument).toBe(fromDocument);
++  });
++
++  test("errors and task helpers come through unchanged", () => {
++    expect(barrel.TaskboardError).toBe(TaskboardError);
++    expect(barrel.ValidationError).toBe(ValidationError);
++    expect(barrel.NotFoundError).toBe(NotFoundError);
++    expect(barrel.DuplicateIdError).toBe(DuplicateIdError);
++    expect(barrel.WipLimitError).toBe(WipLimitError);
++    expect(barrel.ColumnNotEmptyError).toBe(ColumnNotEmptyError);
++    expect(barrel.PersistenceError).toBe(PersistenceError);
++    expect(barrel.UnsupportedSchemaVersionError).toBe(UnsupportedSchemaVersionError);
++    expect(barrel.PRIORITIES).toBe(PRIORITIES);
++    expect(barrel.isPriority).toBe(isPriority);
++    expect(barrel.priorityRank).toBe(priorityRank);
++    expect(barrel.normalizeTitle).toBe(normalizeTitle);
++    expect(barrel.normalizeTag).toBe(normalizeTag);
++    expect(barrel.normalizeAssignee).toBe(normalizeAssignee);
++    expect(barrel.normalizeTags).toBe(normalizeTags);
++    expect(barrel.normalizeAssignees).toBe(normalizeAssignees);
++    expect(barrel.validatePriority).toBe(validatePriority);
++    expect(barrel.cloneTask).toBe(cloneTask);
++    expect(barrel.applyPatch).toBe(applyPatch);
++  });
++
++  test("a board built and filtered through the barrel behaves as it does today", () => {
++    const board = new barrel.Board(undefined, { clock: barrel.manualClock("2024-03-01T09:00:00.000Z") });
++    const first = board.createTask({ title: "Fix login", assignees: ["alice"], tags: ["bug"], priority: "high" });
++    const second = board.createTask({ title: "Write docs" });
++    const tasks = board.allTasks();
++    expect(barrel.filterTasks(tasks, { assignee: "alice" })).toEqual([first]);
++    expect(barrel.filterTasks(tasks, { text: "docs" })).toEqual([second]);
++  });
++});
+diff --git a/test/query.test.ts b/test/query.test.ts
+new file mode 100644
+index 0000000..c3b22dc
+--- /dev/null
++++ b/test/query.test.ts
+@@ -0,0 +1,218 @@
++import { describe, expect, test } from "bun:test";
++import { TaskboardError } from "../src/errors";
++import { QuerySyntaxError, parseQuery, searchTasks } from "../src/query";
++import { ids, makeBoard } from "./helpers";
++
++function twoTasks() {
++  const board = makeBoard();
++  board.createTask({ title: "Fix login", tags: ["bug"] });
++  board.createTask({ title: "Write docs" });
++  return board.allTasks();
++}
++
++describe("parseQuery", () => {
++  test("a mixed query parses in order", () => {
++    expect(parseQuery('status:done assignee:alice tag:urgent -tag:blocked "exact phrase" follow-up').terms).toEqual([
++      { kind: "field", key: "status", value: "done", negated: false },
++      { kind: "field", key: "assignee", value: "alice", negated: false },
++      { kind: "field", key: "tag", value: "urgent", negated: false },
++      { kind: "field", key: "tag", value: "blocked", negated: true },
++      { kind: "text", value: "exact phrase", negated: false },
++      { kind: "text", value: "follow-up", negated: false },
++    ]);
++  });
++
++  test("whitespace separates terms and is ignored at the edges", () => {
++    expect(parseQuery(" \tstatus:done\n\t tag:urgent \n").terms).toEqual([
++      { kind: "field", key: "status", value: "done", negated: false },
++      { kind: "field", key: "tag", value: "urgent", negated: false },
++    ]);
++  });
++
++  test("a leading dash negates without leaking into the value", () => {
++    expect(parseQuery("-tag:blocked").terms).toEqual([
++      { kind: "field", key: "tag", value: "blocked", negated: true },
++    ]);
++  });
++
++  test("a dash inside a word is an ordinary character", () => {
++    expect(parseQuery("follow-up").terms).toEqual([{ kind: "text", value: "follow-up", negated: false }]);
++  });
++
++  test("field keys ignore case and split on the first colon", () => {
++    expect(parseQuery("STATUS:Done").terms).toEqual([
++      { kind: "field", key: "status", value: "done", negated: false },
++    ]);
++  });
++
++  test("an unknown key stays a whole text term", () => {
++    expect(parseQuery("due:friday 3:1").terms).toEqual([
++      { kind: "text", value: "due:friday", negated: false },
++      { kind: "text", value: "3:1", negated: false },
++    ]);
++  });
++
++  test("a quoted phrase keeps its inner whitespace as one text term", () => {
++    expect(parseQuery('"exact phrase"').terms).toEqual([{ kind: "text", value: "exact phrase", negated: false }]);
++  });
++
++  test("a quoted field-like word is still text", () => {
++    expect(parseQuery('"status:done"').terms).toEqual([{ kind: "text", value: "status:done", negated: false }]);
++  });
++
++  test("a quoted field value loses its quotes", () => {
++    expect(parseQuery('tag:"urgent"').terms).toEqual([
++      { kind: "field", key: "tag", value: "urgent", negated: false },
++    ]);
++  });
++
++  test("a negated quoted phrase is one negated text term", () => {
++    expect(parseQuery('-"exact phrase"').terms).toEqual([{ kind: "text", value: "exact phrase", negated: true }]);
++  });
++
++  test("a quote inside a word is an ordinary character", () => {
++    expect(parseQuery('ab"cd').terms).toEqual([{ kind: "text", value: 'ab"cd', negated: false }]);
++  });
++
++  test("sigils do not change the stored value", () => {
++    expect(parseQuery("assignee:@alice tag:#urgent").terms).toEqual([
++      { kind: "field", key: "assignee", value: "alice", negated: false },
++      { kind: "field", key: "tag", value: "urgent", negated: false },
++    ]);
++  });
++
++  test("text terms keep their typed case", () => {
++    expect(parseQuery("Login PAGE").terms).toEqual([
++      { kind: "text", value: "Login", negated: false },
++      { kind: "text", value: "PAGE", negated: false },
++    ]);
++  });
++});
++
++describe("searchTasks", () => {
++  test("field terms match their task attributes", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", columnId: "done", assignees: ["alice"], tags: ["urgent"], priority: "high" });
++    board.createTask({ title: "Two", columnId: "doing", assignees: ["alice"], tags: ["urgent"], priority: "high" });
++    board.createTask({ title: "Three", columnId: "done", assignees: ["bob"], tags: ["urgent"], priority: "high" });
++    board.createTask({ title: "Four", columnId: "done", assignees: ["alice"], tags: ["bug"], priority: "high" });
++    board.createTask({ title: "Five", columnId: "done", assignees: ["alice"], tags: ["urgent"], priority: "low" });
++    expect(ids(searchTasks(board.allTasks(), "status:done assignee:alice tag:urgent priority:high"))).toEqual(["T-1"]);
++  });
++
++  test("a partial assignee does not match", () => {
++    const board = makeBoard();
++    board.createTask({ title: "Fix login", assignees: ["alice"] });
++    const tasks = board.allTasks();
++    expect(searchTasks(tasks, "assignee:ali")).toEqual([]);
++    expect(ids(searchTasks(tasks, "assignee:alice"))).toEqual(["T-1"]);
++  });
++
++  test("text matches either field ignoring case", () => {
++    const board = makeBoard();
++    board.createTask({ title: "Fix login" });
++    board.createTask({ title: "Write docs", description: "Login page too" });
++    board.createTask({ title: "Plan sprint" });
++    expect(ids(searchTasks(board.allTasks(), "LOGIN"))).toEqual(["T-1", "T-2"]);
++  });
++
++  test("a phrase cannot span the title-description boundary", () => {
++    const board = makeBoard();
++    board.createTask({ title: "Ship the alpha", description: "beta testers wanted" });
++    const tasks = board.allTasks();
++    expect(searchTasks(tasks, '"alpha beta"')).toEqual([]);
++    expect(ids(searchTasks(tasks, '"alpha"'))).toEqual(["T-1"]);
++  });
++
++  test("a negated tag excludes matching tasks", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", tags: ["blocked"] });
++    board.createTask({ title: "Two", tags: ["bug"] });
++    board.createTask({ title: "Three" });
++    expect(ids(searchTasks(board.allTasks(), "-tag:blocked"))).toEqual(["T-2", "T-3"]);
++  });
++
++  test("same-key field terms are alternatives", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", tags: ["bug"] });
++    board.createTask({ title: "Two", tags: ["ux"] });
++    board.createTask({ title: "Three" });
++    expect(ids(searchTasks(board.allTasks(), "tag:bug tag:ux"))).toEqual(["T-1", "T-2"]);
++  });
++
++  test("different keys must all hold", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", assignees: ["alice"], tags: ["bug"] });
++    board.createTask({ title: "Two", assignees: ["alice"] });
++    board.createTask({ title: "Three", tags: ["bug"] });
++    expect(ids(searchTasks(board.allTasks(), "assignee:alice tag:bug"))).toEqual(["T-1"]);
++  });
++
++  test("every positive text term must match", () => {
++    const board = makeBoard();
++    board.createTask({ title: "Fix login" });
++    board.createTask({ title: "Login page" });
++    board.createTask({ title: "Fix the build" });
++    expect(ids(searchTasks(board.allTasks(), "login fix"))).toEqual(["T-1"]);
++  });
++
++  test("negated terms are never grouped as alternatives", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", tags: ["bug"] });
++    board.createTask({ title: "Two", tags: ["ux"] });
++    board.createTask({ title: "Three" });
++    expect(ids(searchTasks(board.allTasks(), "-tag:bug -tag:ux"))).toEqual(["T-3"]);
++  });
++
++  test("the empty query returns everything", () => {
++    const tasks = twoTasks();
++    expect(ids(searchTasks(tasks, ""))).toEqual(["T-1", "T-2"]);
++    expect(ids(searchTasks(tasks, " \t\n "))).toEqual(["T-1", "T-2"]);
++  });
++
++  test("matching preserves the given order", () => {
++    const board = makeBoard();
++    board.createTask({ title: "One", tags: ["bug"] });
++    board.createTask({ title: "Two" });
++    board.createTask({ title: "Three", tags: ["bug"] });
++    board.createTask({ title: "Four" });
++    expect(ids(searchTasks(board.allTasks(), "tag:bug"))).toEqual(["T-1", "T-3"]);
++  });
++});
++
++describe("malformed queries", () => {
++  test("an unclosed quote throws", () => {
++    expect(() => parseQuery('"never closed')).toThrow(QuerySyntaxError);
++    expect(() => parseQuery('"never closed')).toThrow(TaskboardError);
++    expect(() => searchTasks(twoTasks(), '"never closed')).toThrow(QuerySyntaxError);
++  });
++
++  test("a closing quote glued to more text throws", () => {
++    expect(() => parseQuery('"abc"def')).toThrow(QuerySyntaxError);
++    expect(() => searchTasks(twoTasks(), '"abc"def')).toThrow(QuerySyntaxError);
++  });
++
++  test("an empty quoted phrase throws", () => {
++    expect(() => parseQuery('""')).toThrow(QuerySyntaxError);
++    expect(() => searchTasks(twoTasks(), '""')).toThrow(QuerySyntaxError);
++  });
++
++  test("a field term with an empty value throws", () => {
++    for (const input of ["tag:", 'tag:""', "tag:#", "assignee:@"]) {
++      expect(() => parseQuery(input)).toThrow(QuerySyntaxError);
++      expect(() => searchTasks(twoTasks(), input)).toThrow(QuerySyntaxError);
++    }
++  });
++
++  test("a lone dash throws", () => {
++    for (const input of ["-", "a - b"]) {
++      expect(() => parseQuery(input)).toThrow(QuerySyntaxError);
++      expect(() => searchTasks(twoTasks(), input)).toThrow(QuerySyntaxError);
++    }
++  });
++
++  test("an unknown priority value throws", () => {
++    expect(() => parseQuery("priority:soon")).toThrow(QuerySyntaxError);
++    expect(() => searchTasks(twoTasks(), "priority:soon")).toThrow(QuerySyntaxError);
++  });
++});

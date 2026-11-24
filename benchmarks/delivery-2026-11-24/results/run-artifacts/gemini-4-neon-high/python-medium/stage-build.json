@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/python-medium/repo/.review/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "Characterized uncovered files, verified failing discount tests at the red gate, implemented percentage and fixed invoice discount codes with passing green, lint, and typecheck gates and zero plan drift, and assembled diff.patch and review-packet.md for holdout review."
+}

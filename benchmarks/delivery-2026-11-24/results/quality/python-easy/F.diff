@@ -1,0 +1,65 @@
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..47cf0b9 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -149,6 +149,9 @@ class Invoice:
+     def is_paid(self) -> bool:
+         return self.status is InvoiceStatus.PAID
+ 
++    def is_overdue(self, on: date) -> bool:
++        return on > self.due_date and not self._voided and self.balance_due().is_positive()
++
+     @property
+     def status(self) -> InvoiceStatus:
+         if self._voided:
+diff --git a/tests/test_invoice.py b/tests/test_invoice.py
+index d424925..68ee753 100644
+--- a/tests/test_invoice.py
++++ b/tests/test_invoice.py
+@@ -58,3 +58,46 @@ def test_void_invoice(issued):
+ def test_tax_rate_must_be_a_fraction():
+     with pytest.raises(ValueError):
+         LineItem("Hours", Decimal("1"), usd("10"), Decimal("20"))
++
++
++def test_overdue_status_changes_after_due_date(issued):
++    assert issued.is_overdue(date(2025, 3, 31)) is False
++    assert issued.is_overdue(date(2025, 4, 1)) is True
++
++
++def test_invoice_is_not_overdue_before_due_date(issued):
++    assert issued.is_overdue(date(2025, 3, 30)) is False
++
++
++def test_invoices_without_a_balance_are_never_overdue(ledger, issued):
++    ledger.record_payment(issued.number, issued.total(), date(2025, 3, 20))
++    zero_total = ledger.create_invoice("acme", date(2025, 4, 1))
++
++    assert issued.is_overdue(date(2025, 4, 1)) is False
++    assert zero_total.is_overdue(date(2025, 5, 2)) is False
++
++
++def test_void_invoice_is_never_overdue(issued):
++    issued.void()
++
++    assert issued.is_overdue(date(2025, 4, 1)) is False
++
++
++def test_part_paid_invoice_is_overdue_without_changing_state(ledger, issued):
++    ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 20))
++    before = (
++        issued.lines,
++        issued.payments,
++        issued.status,
++        issued.balance_due(),
++        issued.voided,
++    )
++
++    assert issued.is_overdue(date(2025, 4, 1)) is True
++    assert (
++        issued.lines,
++        issued.payments,
++        issued.status,
++        issued.balance_due(),
++        issued.voided,
++    ) == before

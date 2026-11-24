@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/java-easy/repo/.review/local-1-find-books-by-author-in-the",
+  "branch": "local-1-find-books-by-author-in-the",
+  "reason": "Implemented Catalog.findByAuthor test-first on branch local-1-find-books-by-author-in-the with passing red, green, lint, typecheck, plan-drift, and risk-zone gates, reconciled tasks.md, and built diff.patch and review-packet.md for holdout review."
+}

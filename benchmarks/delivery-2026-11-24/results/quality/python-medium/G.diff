@@ -1,0 +1,420 @@
+diff --git a/tests/test_discounts.py b/tests/test_discounts.py
+new file mode 100644
+index 0000000..e094b0b
+--- /dev/null
++++ b/tests/test_discounts.py
+@@ -0,0 +1,321 @@
++from datetime import date
++from decimal import Decimal
++
++import pytest
++
++from ledgerlite import (
++    CurrencyMismatchError,
++    DiscountError,
++    FixedDiscount,
++    InvoiceStateError,
++    InvoiceStatus,
++    LedgerError,
++    LineItem,
++    PaymentError,
++    PercentageDiscount,
++)
++
++from support import eur, usd
++
++SPRING = PercentageDiscount("SPRING", Decimal("10"))
++REFERRAL = FixedDiscount("REFERRAL", usd("50.00"))
++LOYAL = FixedDiscount("LOYAL", usd("25.00"))
++BIG = FixedDiscount("BIG", usd("900.00"))
++LATE = FixedDiscount("LATE", usd("5.00"))
++
++
++def snapshot(invoice):
++    return (
++        invoice.discounts,
++        invoice.lines,
++        invoice.discount_total(),
++        invoice.tax_total(),
++        invoice.total(),
++        invoice.balance_due(),
++    )
++
++
++def invoice_with(ledger, *lines):
++    return ledger.create_invoice("acme", date(2025, 3, 1), list(lines))
++
++
++def test_valid_discounts_are_created_by_position_and_keyword():
++    for percentage in (
++        PercentageDiscount("SPRING", Decimal("100")),
++        PercentageDiscount(code="SPRING", percent=Decimal("100")),
++    ):
++        assert percentage.code == "SPRING"
++        assert percentage.percent == Decimal("100")
++    for fixed in (
++        FixedDiscount("REFERRAL", usd("50.00")),
++        FixedDiscount(code="REFERRAL", amount=usd("50.00")),
++    ):
++        assert fixed.code == "REFERRAL"
++        assert fixed.amount == usd("50.00")
++
++
++@pytest.mark.parametrize("percent", ["0", "-5", "100.01"])
++def test_percent_outside_the_allowed_range_is_refused(percent):
++    with pytest.raises(DiscountError):
++        PercentageDiscount("SPRING", Decimal(percent))
++
++
++@pytest.mark.parametrize("amount", ["0.00", "-5.00"])
++def test_fixed_amount_that_is_not_positive_is_refused(amount):
++    with pytest.raises(DiscountError):
++        FixedDiscount("REFERRAL", usd(amount))
++
++
++@pytest.mark.parametrize("code", ["", "   "])
++def test_blank_code_is_refused_for_either_kind(code):
++    with pytest.raises(DiscountError):
++        PercentageDiscount(code, Decimal("10"))
++    with pytest.raises(DiscountError):
++        FixedDiscount(code, usd("50.00"))
++
++
++def test_discount_error_belongs_to_the_ledger_error_family():
++    with pytest.raises(LedgerError) as caught:
++        FixedDiscount("", usd("50.00"))
++    assert isinstance(caught.value, DiscountError)
++
++
++def test_applied_discounts_are_listed_in_the_order_applied(issued):
++    issued.apply_discount(REFERRAL)
++    issued.apply_discount(SPRING)
++    issued.apply_discount(LOYAL)
++    assert issued.discounts == (REFERRAL, SPRING, LOYAL)
++
++
++def test_an_invoice_with_no_discounts_lists_none(issued):
++    assert issued.discounts == ()
++
++
++def test_a_second_percentage_discount_is_refused_whatever_its_code(issued):
++    issued.apply_discount(SPRING)
++    with pytest.raises(DiscountError):
++        issued.apply_discount(PercentageDiscount("SUMMER", Decimal("5")))
++
++
++def test_same_code_in_different_case_is_refused(issued):
++    issued.apply_discount(FixedDiscount("Referral", usd("50.00")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(FixedDiscount("REFERRAL", usd("50.00")))
++
++
++def test_code_clash_is_detected_across_kinds(issued):
++    issued.apply_discount(FixedDiscount("spring", usd("50.00")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(PercentageDiscount("SPRING", Decimal("10")))
++
++
++def test_fixed_discount_in_another_currency_is_refused(issued):
++    with pytest.raises(CurrencyMismatchError):
++        issued.apply_discount(FixedDiscount("EURO", eur("10.00")))
++
++
++def test_applying_a_discount_after_a_payment_is_refused(ledger, issued):
++    ledger.record_payment(issued.number, usd("100.00"), date(2025, 3, 2))
++    with pytest.raises(InvoiceStateError):
++        issued.apply_discount(LATE)
++
++
++def test_removing_a_discount_after_a_payment_is_refused(ledger, issued):
++    issued.apply_discount(REFERRAL)
++    ledger.record_payment(issued.number, usd("100.00"), date(2025, 3, 2))
++    with pytest.raises(InvoiceStateError):
++        issued.remove_discount("REFERRAL")
++
++
++def test_applying_or_removing_a_discount_on_a_void_invoice_is_refused(issued):
++    issued.apply_discount(REFERRAL)
++    issued.void()
++    with pytest.raises(InvoiceStateError):
++        issued.apply_discount(LATE)
++    with pytest.raises(InvoiceStateError):
++        issued.remove_discount("REFERRAL")
++
++
++def test_a_fully_discounted_invoice_with_no_payment_can_still_change_its_discounts(issued):
++    issued.apply_discount(BIG)
++    assert issued.total() == usd("0.00")
++    assert issued.status is InvoiceStatus.PAID
++    assert issued.payments == ()
++
++    issued.remove_discount("BIG")
++
++    assert issued.discounts == ()
++    assert issued.total() == usd("1020.00")
++    assert issued.status is InvoiceStatus.OPEN
++
++
++def test_refused_apply_leaves_the_invoice_as_it_was(ledger, issued, design_line):
++    issued.apply_discount(SPRING)
++    issued.apply_discount(REFERRAL)
++    for refused, error in (
++        (FixedDiscount("referral", usd("5.00")), DiscountError),
++        (PercentageDiscount("SUMMER", Decimal("5")), DiscountError),
++        (FixedDiscount("EURO", eur("10.00")), CurrencyMismatchError),
++    ):
++        before = snapshot(issued)
++        with pytest.raises(error):
++            issued.apply_discount(refused)
++        assert snapshot(issued) == before
++
++    ledger.record_payment(issued.number, usd("100.00"), date(2025, 3, 2))
++    before = snapshot(issued)
++    with pytest.raises(InvoiceStateError):
++        issued.apply_discount(LATE)
++    assert snapshot(issued) == before
++
++    voided = invoice_with(ledger, design_line)
++    voided.apply_discount(SPRING)
++    voided.apply_discount(REFERRAL)
++    voided.void()
++    before = snapshot(voided)
++    with pytest.raises(InvoiceStateError):
++        voided.apply_discount(LATE)
++    assert snapshot(voided) == before
++
++
++def test_refused_remove_leaves_the_invoice_as_it_was(ledger, issued, design_line):
++    issued.apply_discount(REFERRAL)
++    before = snapshot(issued)
++    with pytest.raises(DiscountError):
++        issued.remove_discount("UNKNOWN")
++    assert snapshot(issued) == before
++
++    ledger.record_payment(issued.number, usd("100.00"), date(2025, 3, 2))
++    before = snapshot(issued)
++    with pytest.raises(InvoiceStateError):
++        issued.remove_discount("REFERRAL")
++    assert snapshot(issued) == before
++
++    voided = invoice_with(ledger, design_line)
++    voided.apply_discount(REFERRAL)
++    voided.void()
++    before = snapshot(voided)
++    with pytest.raises(InvoiceStateError):
++        voided.remove_discount("REFERRAL")
++    assert snapshot(voided) == before
++
++
++def test_removing_by_code_in_a_different_case(issued):
++    issued.apply_discount(REFERRAL)
++    issued.apply_discount(SPRING)
++    issued.apply_discount(LOYAL)
++
++    issued.remove_discount("referral")
++
++    assert issued.discounts == (SPRING, LOYAL)
++    assert issued.discount_total() == usd("110.00")
++
++
++def test_removing_an_unknown_code_is_refused(issued):
++    issued.apply_discount(REFERRAL)
++    with pytest.raises(DiscountError):
++        issued.remove_discount("SPRING")
++
++
++def test_no_discounts_give_a_zero_discount_total(issued):
++    assert issued.discount_total() == usd("0.00")
++
++
++def test_percentage_is_taken_from_the_full_subtotal_and_fixed_amounts_are_added(issued):
++    issued.apply_discount(SPRING)
++    issued.apply_discount(REFERRAL)
++    issued.apply_discount(LOYAL)
++    assert issued.discount_total() == usd("160.00")
++
++
++def test_percentage_part_is_rounded_half_up_to_cents(ledger):
++    invoice = invoice_with(ledger, LineItem("Hosting", Decimal("1"), usd("12.45")))
++    invoice.apply_discount(SPRING)
++    assert invoice.discount_total() == usd("1.25")
++
++
++def test_discount_total_never_exceeds_the_subtotal(ledger, issued, design_line):
++    issued.apply_discount(BIG)
++    assert issued.discount_total() == usd("850.00")
++
++    stacked = invoice_with(ledger, design_line)
++    stacked.apply_discount(PercentageDiscount("ALL", Decimal("100")))
++    stacked.apply_discount(FixedDiscount("EXTRA", usd("10.00")))
++    assert stacked.discount_total() == usd("850.00")
++
++
++def test_subtotal_is_the_sum_of_line_net_amounts_before_any_discount(issued):
++    issued.apply_discount(SPRING)
++    assert issued.subtotal() == usd("850.00")
++
++
++def test_tax_follows_the_discounted_subtotal(issued):
++    issued.apply_discount(SPRING)
++    assert issued.tax_total() == usd("153.00")
++
++
++def test_scaled_tax_is_rounded_half_up_to_cents(ledger):
++    invoice = invoice_with(
++        ledger,
++        LineItem("Consulting", Decimal("1"), usd("99.00")),
++        LineItem("Postage", Decimal("1"), usd("1.00"), Decimal("0.05")),
++    )
++    invoice.apply_discount(PercentageDiscount("HALF", Decimal("50")))
++    assert invoice.tax_total() == usd("0.03")
++
++
++def test_an_invoice_without_discounts_keeps_the_sum_of_its_line_taxes(ledger):
++    invoice = invoice_with(
++        ledger,
++        LineItem("Build", Decimal("1"), usd("850.00"), Decimal("0.20")),
++        LineItem("Hosting", Decimal("1"), usd("12.50")),
++    )
++    assert invoice.tax_total() == usd("170.00")
++
++
++def test_a_zero_subtotal_gives_zero_tax(ledger):
++    invoice = invoice_with(
++        ledger,
++        LineItem("Courtesy call", Decimal("1"), usd("0.00"), Decimal("0.20")),
++        LineItem("Free review", Decimal("2"), usd("0.00")),
++    )
++    invoice.apply_discount(FixedDiscount("REFERRAL", usd("10.00")))
++    assert invoice.discount_total() == usd("0.00")
++    assert invoice.tax_total() == usd("0.00")
++    assert invoice.total() == usd("0.00")
++
++
++def test_a_fully_discounted_invoice_owes_no_tax(issued):
++    issued.apply_discount(BIG)
++    assert issued.tax_total() == usd("0.00")
++
++
++def test_total_is_the_discounted_subtotal_plus_scaled_tax(issued):
++    issued.apply_discount(SPRING)
++    issued.apply_discount(REFERRAL)
++    issued.apply_discount(LOYAL)
++    assert issued.tax_total() == usd("138.00")
++    assert issued.total() == usd("828.00")
++
++
++def test_a_fully_discounted_invoice_totals_zero(issued):
++    issued.apply_discount(BIG)
++    assert issued.total() == usd("0.00")
++
++
++def test_balance_due_and_status_follow_the_discounted_total(ledger, issued):
++    issued.apply_discount(SPRING)
++
++    ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 10))
++    assert issued.balance_due() == usd("418.00")
++    assert issued.status is InvoiceStatus.PARTIALLY_PAID
++
++    ledger.record_payment(issued.number, usd("418.00"), date(2025, 3, 20))
++    assert issued.balance_due() == usd("0.00")
++    assert issued.status is InvoiceStatus.PAID
++
++
++def test_a_payment_above_the_discounted_balance_is_refused(ledger, issued):
++    issued.apply_discount(SPRING)
++    with pytest.raises(PaymentError):
++        ledger.record_payment(issued.number, usd("918.01"), date(2025, 3, 5))
+diff --git a/tests/test_errors.py b/tests/test_errors.py
+new file mode 100644
+index 0000000..52d8992
+--- /dev/null
++++ b/tests/test_errors.py
+@@ -0,0 +1,87 @@
++import pytest
++
++import ledgerlite
++from ledgerlite import (
++    CsvImportError,
++    CurrencyMismatchError,
++    DuplicateCustomerError,
++    InvoiceStateError,
++    LedgerError,
++    PaymentError,
++    UnknownCustomerError,
++    UnknownInvoiceError,
++)
++from ledgerlite import customer, errors, invoice, ledger, money, payment
++
++PUBLIC_NAMES = {
++    "CsvImportError": errors,
++    "CurrencyMismatchError": errors,
++    "Customer": customer,
++    "DuplicateCustomerError": errors,
++    "Invoice": invoice,
++    "InvoiceStateError": errors,
++    "InvoiceStatus": invoice,
++    "Ledger": ledger,
++    "LedgerError": errors,
++    "LineItem": invoice,
++    "Money": money,
++    "Payment": payment,
++    "PaymentError": errors,
++    "UnknownCustomerError": errors,
++    "UnknownInvoiceError": errors,
++}
++
++
++@pytest.mark.parametrize("name", sorted(PUBLIC_NAMES))
++def test_package_reexports_each_public_name_from_its_module(name):
++    assert name in ledgerlite.__all__
++    assert getattr(ledgerlite, name) is getattr(PUBLIC_NAMES[name], name)
++
++
++def test_star_import_exposes_the_public_names():
++    namespace: dict = {}
++    exec("from ledgerlite import *", namespace)
++    assert set(PUBLIC_NAMES) <= set(namespace)
++
++
++@pytest.mark.parametrize(
++    "error_type",
++    [
++        CsvImportError,
++        CurrencyMismatchError,
++        DuplicateCustomerError,
++        InvoiceStateError,
++        PaymentError,
++        UnknownCustomerError,
++        UnknownInvoiceError,
++    ],
++)
++def test_every_library_error_is_a_ledger_error(error_type):
++    assert issubclass(error_type, LedgerError)
++    assert issubclass(LedgerError, Exception)
++
++
++def test_currency_mismatch_carries_both_currencies():
++    error = CurrencyMismatchError("USD", "EUR")
++    assert (error.expected, error.actual) == ("USD", "EUR")
++    assert str(error) == "currency mismatch: expected USD, got EUR"
++
++
++def test_lookup_errors_carry_the_missing_key():
++    assert UnknownCustomerError("acme").customer_id == "acme"
++    assert str(UnknownCustomerError("acme")) == "no customer with id 'acme'"
++    assert DuplicateCustomerError("acme").customer_id == "acme"
++    assert str(DuplicateCustomerError("acme")) == "customer 'acme' already exists"
++    assert UnknownInvoiceError("INV-0009").number == "INV-0009"
++    assert str(UnknownInvoiceError("INV-0009")) == "no invoice numbered 'INV-0009'"
++
++
++def test_csv_import_error_carries_line_and_message():
++    error = CsvImportError(3, "bad quantity")
++    assert (error.line, error.message) == (3, "bad quantity")
++    assert str(error) == "line 3: bad quantity"
++
++
++def test_state_and_payment_errors_keep_their_message():
++    assert str(InvoiceStateError("invoice INV-0001 is void")) == "invoice INV-0001 is void"
++    assert str(PaymentError("too much")) == "too much"

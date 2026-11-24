@@ -1,0 +1,1 @@
+{"outcome":"ready-for-review","reviewDir":"/tmp/dbench/runs/gpt-5.6-sol-high/java-easy/repo/.review/local-1-find-books-by-author-in-the","branch":"local-1-find-books-by-author-in-the","reason":"Implementation and all green, lint, and typecheck gates passed, and the complete holdout review packet is ready."}

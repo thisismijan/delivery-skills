@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The OpenSpec artifacts faithfully capture LOCAL-1's interface, rules, acceptance criteria, and out-of-scope boundaries without adding unrequested scope. All eight spec scenarios are covered by durable public-API tests in tests/test_invoice.py that failed at the red gate and passed alongside the full 42-test suite, lint, and typecheck at the green gate. The five-line Invoice.is_overdue implementation in src/ledgerlite/invoice.py matches the spec cleanly with zero plan drift, no mutation, and no clock access."
+}

@@ -1,0 +1,14 @@
+{
+  "satisfied": "changes_requested",
+  "specFaithful": true,
+  "testsMeaningful": false,
+  "codeMatchesSpec": false,
+  "readyForMain": true,
+  "findings": [
+    "Remove tests/test_errors.py from this change: it only exercises pre-existing error subclasses and is not listed in proposal.md, tasks.md, or the recurring-billing spec (scope creep).",
+    "Add durable tests for ticket rule 7 that change_amount rejects non-positive amounts with ScheduleError and that a second change on the same effective date replaces the first; the behaviour is implemented via dict assignment but is not locked by tests.",
+    "Add at least one test for schedule.amount_on (ticket rule 8) or extend the recurring-billing spec scenario so amount resolution on a day is an asserted contract, not only exercised indirectly through generation."
+  ],
+  "shouldEscalate": false,
+  "reasoning": "Recurring billing code and tests/test_recurring.py match the OpenSpec scenarios and green gates, but tests/test_errors.py is off-spec scope, and several numbered ticket rules (7–8) lack direct behavioural tests despite working in src/ledgerlite/recurring.py."
+}

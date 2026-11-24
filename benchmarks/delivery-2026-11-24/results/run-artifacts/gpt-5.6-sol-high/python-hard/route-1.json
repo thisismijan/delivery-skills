@@ -1,0 +1,1 @@
+{"action":"approve","state":"APPROVED","reason":"The OpenSpec requirements cover all numbered ticket rules, and the diff implements the specified rate lookup, conversion, grouping, ordering, summary, and failure behavior without altering existing reports. Public-API tests exercise every scenario with independent expected values, and the complete 65-test suite passes."}
