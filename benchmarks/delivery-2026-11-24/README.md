@@ -6,7 +6,56 @@ Claude Opus 5.5 was the orchestration layer. Every stage and every role inside
 it ran on the model under test. Correctness was decided afterwards by hidden
 acceptance tests the models never saw.
 
-## Ranking
+## After the red-gate fix
+
+The original run below found that the red gate stopped five runs for good.
+Their new tests could not import or compile, because the code they called did
+not exist yet. The fix is in the same repository:
+- The gate refuses tests that did not load, whatever the exit code.
+- The test writer declares the new interface with not-implemented stubs.
+- `/execute` allows one scaffold round.
+
+The five runs were re-run from their approved drafts on the fixed skill, each
+on its original model. All five passed the red gate on the first try, with no
+retry. Each test writer declared the interface its tests called, and every
+method only raised not-implemented. All five were approved, four on the first
+review and GPT-5.6 Sol on its second. All five pass every hidden test, 80 of
+80, as well as the project's suite and typecheck. No stub was left in the code.
+
+The two quality judges re-scored the four affected tickets blind, with all
+eight models' diffs. That pass replaces those tickets' earlier scores for
+every model. Unchanged diffs scored within about one point of their first
+judging. Each rerun ticket's cost is its original draft plus the new build and
+review. The rerun material is in `red-gate-rerun/`.
+
+| Rank (was) | Model | Score (was) | Hidden tests passed | Tickets fully correct | Approved by holdout review | Judged quality | Estimated cost | Cost per fully correct ticket |
+|---|---|---|---|---|---|---|---|---|
+| 1 (1) | Claude Sonnet 5.5 | 96.0 (95.9) | 164/164 (100%) | 12 of 12 | 12 of 12 | 8.7 | $10.69 | $0.89 |
+| 2 (2) | Gemini 4 Neon | 95.0 (94.9) | 164/164 (100%) | 12 of 12 | 12 of 12 | 8.3 | $30.39 | $2.53 |
+| 3 (8) | Claude Opus 5.5 | 95.0 (70.1) | 164/164 (100%) | 12 of 12 | 12 of 12 | 8.3 | $32.56 | $2.71 |
+| 4 (3) | Kimi K3 | 92.5 (92.6) | 164/164 (100%) | 12 of 12 | 12 of 12 | 7.5 | $50.04 | $4.17 |
+| 5 (6) | GPT-5.6 Sol | 91.8 (83.3) | 164/164 (100%) | 12 of 12 | 9 of 12 | 7.2 | $63.27 | $5.27 |
+| 6 (4) | GLM 5.2 | 88.2 (88.1) | 163/164 (99%) | 11 of 12 | 12 of 12 | 6.2 | $31.79 | $2.89 |
+| 7 (5) | Composer 2.5 | 88.0 (87.8) | 164/164 (100%) | 12 of 12 | 12 of 12 | 6.0 | $24.57 | $2.05 |
+| 8 (7) | GPT-5.6 Terra | 83.6 (75.9) | 152/164 (93%) | 11 of 12 | 9 of 12 | 6.2 | $23.77 | $2.16 |
+
+Opus 5.5 moves from last to a tie for second with Gemini 4 Neon. Without the
+red-gate stops it is fully correct on all 12 tickets, approved on all 12, and
+its judged quality is level with Gemini 4 Neon's. GPT-5.6 Sol is now fully
+correct on all 12, but its review still ended three runs unapproved. GPT-5.6
+Terra keeps one draft that failed validation. Sonnet 5.5 stays first and
+cheapest.
+
+`red-gate-rerun/replay-red-gates.txt` replays the 132 red gate reports
+committed here through the fixed gate, by test language and by the old verdict:
+- **Reports the old gate passed without loading the tests:** 51. Under the new
+  gate each of these runs would get one scaffold round.
+- **Java runs the old gate refused although their assertions really failed:**
+  3. Maven names the test class rather than its file path.
+
+The original ranking follows, unchanged.
+
+## Original ranking
 
 Score is 70% hidden-test pass rate and 30% judged code quality, both across all
 12 tickets. A ticket where the run stopped before implementing counts as zero

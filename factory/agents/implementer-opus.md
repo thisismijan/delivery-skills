@@ -11,6 +11,7 @@ You build an approved OpenSpec change. The red gate has already passed, so faili
 
 - The change's `specs/`, `design.md`, and `tasks.md`.
 - The failing tests that `test-writer` wrote.
+- Any interface scaffold `test-writer` declared so the tests load: signatures whose bodies only raise not-implemented. Implement each one in place, and keep or remove nothing the tests do not call.
 
 When the command gives you a **packet**, read it first. It contains the work item, every spec file, the diff so far with the failing tests in it, and the tail of the gate result or the findings you are responding to. Open another file only for something the packet cannot show you, such as the source you are about to edit or a caller that did not change. Each additional read is carried into every later step.
 

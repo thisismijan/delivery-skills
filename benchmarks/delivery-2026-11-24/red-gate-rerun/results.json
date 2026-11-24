@@ -1,0 +1,284 @@
+[
+ {
+  "model": "claude-sonnet-5-5-high",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 12,
+  "approvedFirstReview": 12,
+  "stopped": [],
+  "testAssertionsChanged": [],
+  "quality": 8.67,
+  "qualityByJudge": {
+   "opus47": 8.5,
+   "carbon": 8.83
+  },
+  "qualityAxes": {
+   "design": 8.75,
+   "tests": 9.21,
+   "scope": 7.96,
+   "robustness": 8.92
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 1048,
+  "tokensProcessedM": 42.8,
+  "outputTokensM": 0.32,
+  "costUsd": 10.69,
+  "costPerFullyCorrectTicket": 0.89,
+  "score": 96.0
+ },
+ {
+  "model": "gemini-4-neon-high",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 12,
+  "approvedFirstReview": 12,
+  "stopped": [],
+  "testAssertionsChanged": [],
+  "quality": 8.33,
+  "qualityByJudge": {
+   "opus47": 7.92,
+   "carbon": 8.75
+  },
+  "qualityAxes": {
+   "design": 8.21,
+   "tests": 9.04,
+   "scope": 7.42,
+   "robustness": 8.92
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 2136,
+  "tokensProcessedM": 116.9,
+  "outputTokensM": 0.39,
+  "costUsd": 30.39,
+  "costPerFullyCorrectTicket": 2.53,
+  "score": 95.0
+ },
+ {
+  "model": "claude-opus-5-5-high",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 12,
+  "approvedFirstReview": 12,
+  "stopped": [],
+  "testAssertionsChanged": [],
+  "quality": 8.33,
+  "qualityByJudge": {
+   "opus47": 8.25,
+   "carbon": 8.42
+  },
+  "qualityAxes": {
+   "design": 8.79,
+   "tests": 9,
+   "scope": 8,
+   "robustness": 8.38
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 1730,
+  "tokensProcessedM": 86.0,
+  "outputTokensM": 0.38,
+  "costUsd": 32.56,
+  "costPerFullyCorrectTicket": 2.71,
+  "score": 95.0
+ },
+ {
+  "model": "kimi-k3-high",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 12,
+  "approvedFirstReview": 11,
+  "stopped": [],
+  "testAssertionsChanged": [],
+  "quality": 7.5,
+  "qualityByJudge": {
+   "opus47": 7.75,
+   "carbon": 7.25
+  },
+  "qualityAxes": {
+   "design": 7.92,
+   "tests": 7.71,
+   "scope": 7.42,
+   "robustness": 7.67
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 2278,
+  "tokensProcessedM": 101.7,
+  "outputTokensM": 0.98,
+  "costUsd": 50.04,
+  "costPerFullyCorrectTicket": 4.17,
+  "score": 92.5
+ },
+ {
+  "model": "gpt-5.6-sol-high",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 9,
+  "approvedFirstReview": 6,
+  "stopped": [
+   "typescript-hard: escalate-2",
+   "java-medium: escalate-1",
+   "java-very-hard: escalate-2"
+  ],
+  "testAssertionsChanged": [],
+  "quality": 7.25,
+  "qualityByJudge": {
+   "opus47": 7,
+   "carbon": 7.5
+  },
+  "qualityAxes": {
+   "design": 7.42,
+   "tests": 7.38,
+   "scope": 8.25,
+   "robustness": 7.83
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 2723,
+  "tokensProcessedM": 125.4,
+  "outputTokensM": 0.28,
+  "costUsd": 63.27,
+  "costPerFullyCorrectTicket": 5.27,
+  "score": 91.8
+ },
+ {
+  "model": "glm-5.2-high",
+  "hiddenPassed": 163,
+  "hiddenTotal": 164,
+  "hiddenRate": 0.994,
+  "ticketsFullyCorrect": 11,
+  "approved": 12,
+  "approvedFirstReview": 11,
+  "stopped": [],
+  "testAssertionsChanged": [],
+  "quality": 6.21,
+  "qualityByJudge": {
+   "opus47": 6.42,
+   "carbon": 6
+  },
+  "qualityAxes": {
+   "design": 6.54,
+   "tests": 6.83,
+   "scope": 7.58,
+   "robustness": 6.33
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 0.991,
+   "very-hard": 0.985
+  },
+  "modelCalls": 2263,
+  "tokensProcessedM": 104.3,
+  "outputTokensM": 0.61,
+  "costUsd": 31.79,
+  "costPerFullyCorrectTicket": 2.89,
+  "score": 88.2
+ },
+ {
+  "model": "composer-2.5",
+  "hiddenPassed": 164,
+  "hiddenTotal": 164,
+  "hiddenRate": 1.0,
+  "ticketsFullyCorrect": 12,
+  "approved": 12,
+  "approvedFirstReview": 9,
+  "stopped": [],
+  "testAssertionsChanged": [
+   "java-medium"
+  ],
+  "quality": 6.0,
+  "qualityByJudge": {
+   "opus47": 6.58,
+   "carbon": 5.42
+  },
+  "qualityAxes": {
+   "design": 6.42,
+   "tests": 6.08,
+   "scope": 7.38,
+   "robustness": 6.29
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 1.0,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 2407,
+  "tokensProcessedM": 116.8,
+  "outputTokensM": 0.27,
+  "costUsd": 24.57,
+  "costPerFullyCorrectTicket": 2.05,
+  "score": 88.0
+ },
+ {
+  "model": "gpt-5.6-terra-high",
+  "hiddenPassed": 152,
+  "hiddenTotal": 164,
+  "hiddenRate": 0.927,
+  "ticketsFullyCorrect": 11,
+  "approved": 9,
+  "approvedFirstReview": 5,
+  "stopped": [
+   "python-medium: draft-stopped",
+   "typescript-hard: escalate-2",
+   "typescript-very-hard: escalate-2"
+  ],
+  "testAssertionsChanged": [],
+  "quality": 6.25,
+  "qualityByJudge": {
+   "opus47": 6.33,
+   "carbon": 6.17
+  },
+  "qualityAxes": {
+   "design": 6.5,
+   "tests": 5.88,
+   "scope": 7,
+   "robustness": 6.62
+  },
+  "byLevel": {
+   "easy": 1.0,
+   "medium": 0.657,
+   "hard": 1.0,
+   "very-hard": 1.0
+  },
+  "modelCalls": 2086,
+  "tokensProcessedM": 89.1,
+  "outputTokensM": 0.24,
+  "costUsd": 23.77,
+  "costPerFullyCorrectTicket": 2.16,
+  "score": 83.6
+ }
+]

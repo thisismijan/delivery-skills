@@ -143,7 +143,7 @@ You are running **/address-comments** for the work item named in the skill argum
      ```
      bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/red-command-<commentId>.json" red --out "<reviewDir>/red-gate-<commentId>-<test-commit>.json"
      ```
-     non-zero exit (test passed before the fix) → stop + escalate. Read
+     non-zero exit (`evaluation.kind` says why) → stop + escalate. Read
      `reference/mechanical-edit-unit.md` when the comment names a bounded
      rename, import-only, or format-only change; a scripted unit skips the
      `implementer`. Otherwise dispatch the `implementer` to write the fix. Do
