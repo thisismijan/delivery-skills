@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 7,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Scores well on scope and checks holds at the entry of all fourteen public methods while preserving duplicate-reservation priority, but its hold expiry iterates a HashMap in arbitrary key order rather than chronological order and its tests omit multi-method auto-expiry and lexicographical copy-id tie-breaking."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Combines clean discrete-event chronological hold expiry with thorough edge-case tests including suspended holders and multi-copy queues, but adds an out-of-scope CopyStatusTest that never even mentions ON_HOLD and checks copy availability before duplicate reservations."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 10,
+      "scope": 10,
+      "robustness": 10,
+      "overall": 10,
+      "note": "Delivers clean, well-documented code with exact chronological multi-copy hold expiry, zero scope creep, and an exhaustive test suite covering every rule and all fourteen public methods even on refusal paths, with only minor duplication of the hold comparator and no explicit test for a suspended hold owner."
+    },
+    {
+      "label": "D",
+      "design": 6,
+      "tests": 4,
+      "scope": 4,
+      "robustness": 5,
+      "overall": 5,
+      "note": "Validates Hold record invariants and covers basic happy paths, but fails to expire holds when returnCopy throws NotFoundException, resolves multi-copy expiries per copy in HashMap order rather than chronologically, misses key boundary and cascade tests, and pads the diff with nine unrelated test files."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Implements accurate chronological discrete-event hold reconciliation with a clean TestFactory verifying all fourteen public methods and zero extra file churn, but omits Javadocs, Hold null guards, a named hold-duration constant, and test coverage for IN_REPAIR reservations."
+    },
+    {
+      "label": "F",
+      "design": 7,
+      "tests": 7,
+      "scope": 4,
+      "robustness": 7,
+      "overall": 6,
+      "note": "Triggers hold refresh at the start of every public method and includes solid ticket tests for boundary dates and lexicographical sorting, but bloats the change with ten unrelated test files, bypasses Catalog status helpers, and advances multi-window expiries per copy rather than chronologically across copies."
+    },
+    {
+      "label": "G",
+      "design": 10,
+      "tests": 9,
+      "scope": 5,
+      "robustness": 10,
+      "overall": 8,
+      "note": "Features the cleanest, best-documented production code and edge-case tests—handling chronological multi-copy expiry, duplicate-vs-available priority, and refusal-path updates—but significantly dilutes scope by adding five unrelated test files for pre-existing classes."
+    },
+    {
+      "label": "H",
+      "design": 7,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 5,
+      "overall": 6,
+      "note": "Keeps its diff tightly scoped with readable naming and constants, but forgets to expire holds in the public today() method, settles multi-copy expiries per copy in HashMap order, and misses boundary-day, lexicographical copy-id, and full public-method expiry tests."
+    }
+  ]
+}

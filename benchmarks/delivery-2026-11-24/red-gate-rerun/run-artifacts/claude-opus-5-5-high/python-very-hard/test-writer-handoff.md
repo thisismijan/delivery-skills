@@ -1,0 +1,89 @@
+# Test writer handoff (characterization mode)
+
+- **Files changed:** `tests/test_errors.py`
+- **Scaffold:** none
+- **Scenarios covered:**
+  - Every existing error (`CurrencyMismatchError`, `UnknownCustomerError`, `DuplicateCustomerError`, `UnknownInvoiceError`, `InvoiceStateError`, `PaymentError`, `CsvImportError`) is a `LedgerError` and an `Exception`.
+  - `LedgerError` keeps the message it is given.
+  - `CurrencyMismatchError` message names both currencies and keeps `expected` and `actual`.
+  - `UnknownCustomerError` and `DuplicateCustomerError` messages quote the id and keep `customer_id`.
+  - `UnknownInvoiceError` message quotes the number and keeps `number`.
+  - `InvoiceStateError` and `PaymentError` keep their message unchanged.
+  - `CsvImportError` prefixes the line number and keeps `line` and `message`.
+  - A ledgerlite error can be caught as `LedgerError`.
+- **Reused:** none (the error classes are constructed directly; no fixture is needed).
+- **Skipped:** none
+- **Decisions:** none
+- **Not checked:** the characterization gate is run by the command, not by this role.
+- **Residual risks:** none
+
+# Test writer handoff
+
+- **Files changed:** `tests/test_dates.py`, `tests/test_recurring.py`
+- **Scaffold:**
+  - `src/ledgerlite/errors.py`: `ScheduleError(LedgerError)`, a bare declaration.
+  - `src/ledgerlite/dates.py` (new): `add_months`, raising `NotImplementedError`.
+  - `src/ledgerlite/recurring.py` (new): `BillingPeriod` (frozen dataclass with `start`, `end`, and a `days` property raising `NotImplementedError`), `RecurringSchedule` (`__init__`, `change_amount`, `amount_on`, `period`, `periods`, each raising `NotImplementedError`), `RecurringBiller` (`__init__`, `generate`, each raising `NotImplementedError`).
+- **Scenarios covered:**
+  - 1.1 Adding a month to a late day clamps to the shorter month's last day: `test_adding_a_month_to_a_late_day_clamps_to_the_shorter_months_last_day`
+  - 1.2 Clamping honours leap years: `test_clamping_honours_leap_years`
+  - 1.3 Negative months go backwards and clamp the same way: `test_negative_months_go_backwards_and_clamp_the_same_way`
+  - 1.4 Adding months crosses year boundaries: `test_adding_months_crosses_year_boundaries`
+  - 1.5 Zero months returns the same date: `test_zero_months_returns_the_same_date`
+  - 1.6 A schedule anchored on the 31st bills on the month's last day and returns to the 31st: `test_a_schedule_anchored_on_the_31st_bills_on_the_months_last_day_and_returns_to_the_31st`
+  - 1.7 A period's day count includes both ends: `test_a_periods_day_count_includes_both_ends`
+  - 1.8 Looking up a period by number: `test_looking_up_a_period_by_number`
+  - 1.9 A period the schedule ends inside still describes the full period: `test_a_period_the_schedule_ends_inside_still_describes_the_full_period`
+  - 1.10 A period starting on the last billed day exists: `test_a_period_starting_on_the_last_billed_day_exists`
+  - 1.11 A negative period number is refused: `test_a_negative_period_number_is_refused`
+  - 1.12 A period starting after the last billed day is refused: `test_a_period_starting_after_the_last_billed_day_is_refused`
+  - 1.13 Listing the periods that start in a range: `test_listing_the_periods_that_start_in_a_range`
+  - 1.14 A period that started before the range is left out: `test_a_period_that_started_before_the_range_is_left_out`
+  - 1.15 Both ends of the range are included: `test_both_ends_of_the_range_are_included`
+  - 1.16 No periods exist before the anchor: `test_no_periods_exist_before_the_anchor`
+  - 1.17 No periods exist after the last billed day: `test_no_periods_exist_after_the_last_billed_day`
+  - 1.18 A range that ends before it starts is refused (listing): `test_listing_a_range_that_ends_before_it_starts_is_refused`
+  - 1.19 A zero or negative amount is refused: `test_a_zero_or_negative_amount_is_refused` (USD 0.00 and USD -10.00)
+  - 1.20 An end date before the anchor is refused: `test_an_end_date_before_the_anchor_is_refused`
+  - 1.21 An end date on the anchor is accepted: `test_an_end_date_on_the_anchor_is_accepted`
+  - 1.22 A schedule without an end date keeps producing periods: `test_a_schedule_without_an_end_date_keeps_producing_periods`
+  - 1.23 A change effective before the anchor is refused: `test_a_change_effective_before_the_anchor_is_refused`
+  - 1.24 A change to a zero or negative amount is refused: `test_a_change_to_a_zero_or_negative_amount_is_refused` (USD 0.00 and USD -5.00)
+  - 1.25 A change in another currency is refused: `test_a_change_in_another_currency_is_refused`
+  - 1.26 A change effective on the anchor is accepted: `test_a_change_effective_on_the_anchor_is_accepted`
+  - 1.27 No changes means the original amount: `test_no_changes_means_the_original_amount`
+  - 1.28 Changes added out of order apply by effective date: `test_changes_added_out_of_order_apply_by_effective_date`
+  - 1.29 A second change on the same date replaces the first: `test_a_second_change_on_the_same_date_replaces_the_first`
+  - 1.30 Generating three months of a retainer: `test_generating_three_months_of_a_retainer`
+  - 1.31 A range in which no period starts creates nothing: `test_a_range_in_which_no_period_starts_creates_nothing`
+  - 1.32 A range that ends before it starts is refused (generation): `test_generating_a_range_that_ends_before_it_starts_is_refused`
+  - 1.33 Invoice customer and dates come from the schedule and the customer's terms: `test_invoice_customer_and_dates_come_from_the_schedule_and_the_customers_terms`
+  - 1.34 The invoice currency is the schedule's, not the customer's default: `test_the_invoice_currency_is_the_schedules_not_the_customers_default`
+  - 1.35 A whole period at one amount: `test_a_whole_period_at_one_amount`
+  - 1.36 A change on the period's start date sets the amount without splitting: `test_a_change_on_the_periods_start_date_sets_the_amount_without_splitting`
+  - 1.37 An end date on the period's last day bills the full period: `test_an_end_date_on_the_periods_last_day_bills_the_full_period`
+  - 1.38 A change inside an earlier period sets the next period's full amount: `test_a_change_inside_an_earlier_period_sets_the_next_periods_full_amount`
+  - 1.39 A plan change mid-period splits it into prorated lines: `test_a_plan_change_mid_period_splits_it_into_prorated_lines`
+  - 1.40 A change on the last billed day splits off a one-day part: `test_a_change_on_the_last_billed_day_splits_off_a_one_day_part`
+  - 1.41 Each part is rounded half-up on its own: `test_each_part_is_rounded_half_up_on_its_own`
+  - 1.42 A schedule ending inside a period bills a share of the full period: `test_a_schedule_ending_inside_a_period_bills_a_share_of_the_full_period`
+  - 1.43 A change after the last billed day does not split the period: `test_a_change_after_the_last_billed_day_does_not_split_the_period`
+  - 1.44 Adjacent parts with the same amount are one line: `test_adjacent_parts_with_the_same_amount_are_one_line`
+  - 1.45 Running the same range again creates nothing: `test_running_the_same_range_again_creates_nothing`
+  - 1.46 An overlapping range creates only the new periods: `test_an_overlapping_range_creates_only_the_new_periods`
+  - 1.47 Another biller and another schedule object with the same id skip generated periods: `test_another_biller_and_another_schedule_object_with_the_same_id_skip_generated_periods`
+  - 1.48 Schedules with different ids are independent: `test_schedules_with_different_ids_are_independent`
+  - 1.49 Another ledger keeps its own record: `test_another_ledger_keeps_its_own_record`
+  - 1.50 A voided invoice's period is not generated again: `test_a_voided_invoices_period_is_not_generated_again`
+  - 1.51 A later amount change neither regenerates nor alters existing invoices: `test_a_later_amount_change_neither_regenerates_nor_alters_existing_invoices`
+- **Reused:** the `ledger` fixture in `tests/conftest.py` (customers `acme`, USD 30 days, and `blue`, EUR 14 days), and `usd()` and `eur()` from `tests/support.py`. Generation runs against the real in-memory `Ledger`; nothing is faked.
+- **Skipped:** none
+- **Decisions:**
+  - Scenarios that say "its first period" or "its second period is generated" generate the range from that period's start date to the same day, which selects exactly that period under the listing rule.
+  - Where a scenario names no description (1.41, 1.43, 1.44) the schedule's description is `Retainer`, matching the expected line text the other scenarios give.
+  - The mid-period split (1.39) and the whole-period line (1.35) use tax rate 0.20 so that "the schedule's tax rate" is distinguishable from the default of 0; the other pricing scenarios use the default.
+  - The currency scenario (1.34) uses the fixture customer `blue`, whose default currency is EUR, with a USD schedule.
+  - The later amount change (1.51) is USD 1500.00 from 2025-02-10, a date inside the generated first period; existing lines and totals are compared with literal expected values.
+  - "Numbered in sequence like any other invoice" (1.30) is checked as `INV-0001` to `INV-0003` on a fresh fixture ledger.
+- **Not checked:** the red gate; this role cannot run commands.
+- **Residual risks:** dates near `date.max` and concurrent generation are not tested, as the design states they are neither tested nor specified.

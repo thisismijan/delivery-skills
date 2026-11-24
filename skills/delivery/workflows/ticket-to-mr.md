@@ -115,7 +115,8 @@ Workflow is done when either:
 | Condition | Action |
 |-----------|--------|
 | `find-change` / `verify-change` fail | Factory escalates; stop; no MR |
-| Red gate fails (tests pass vacuously) | Factory escalates; stop |
+| Red gate: new tests did not load (`did-not-load`) | Test writer adds the interface scaffold once; gate re-runs; a second refusal escalates |
+| Red gate fails any other way (tests pass vacuously, wrong exit, no assertion) | Factory escalates; stop |
 | Green gate fails after exhausted fixes | Factory escalates; stop |
 | Holdout not approve | No MR (or no ready blessing); stop with factory reason |
 | Operator runs execute without reading the brief | Allowed if they choose; brief is the recommended path, not a hard lock in today's factory |

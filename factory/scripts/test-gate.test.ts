@@ -155,6 +155,159 @@ describe("the red gate", () => {
 	);
 });
 
+describe("the red gate's verdict kind", () => {
+	const pytestCollection = [
+		"collecting ... collected 0 items / 1 error",
+		"___________________ ERROR collecting tests/test_discounts.py ___________________",
+		"E   ImportError: cannot import name 'DiscountError' from 'ledgerlite'",
+		"!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!",
+	].join("\n");
+	const mavenCompile = [
+		"[ERROR] COMPILATION ERROR : ",
+		"[ERROR] /repo/src/test/java/com/example/library/HoldTest.java:[29,23] cannot find symbol",
+		"[ERROR]   symbol:   method holdOn(java.lang.String)",
+		"[INFO] BUILD FAILURE",
+	].join("\n");
+	const bunLoad = [
+		"test/query.test.ts:",
+		"",
+		"# Unhandled error between tests",
+		"-------------------------------",
+		"SyntaxError: Export named 'matchesQuery' not found in module '/repo/src/index.ts'.",
+		"-------------------------------",
+		" 0 pass",
+		" 1 fail",
+		" 1 error",
+	].join("\n");
+
+	test.each<[string, string, number, string]>([
+		["pytest collection error", pytestCollection, 2, "tests/test_discounts.py"],
+		[
+			"pytest collection error behind --continue-on-collection-errors",
+			`${pytestCollection}\nFAILED tests/test_discounts.py::test_x - assert 1 == 2`,
+			1,
+			"tests/test_discounts.py",
+		],
+		[
+			"javac compile failure",
+			mavenCompile,
+			1,
+			"src/test/java/com/example/library/HoldTest.java",
+		],
+		["bun module load failure", bunLoad, 1, "test/query.test.ts"],
+	])("a %s is refused as did-not-load", (_label, output, exitCode, path) => {
+		const verdict = evaluateGate(
+			result({ output, exitCode, expectedTestPaths: [path] }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: false, kind: "did-not-load" });
+		expect(verdict.reason).toMatch(/no assertion ran/);
+		expect(verdict.reason).toMatch(/not-implemented/);
+	});
+
+	test("a loading test that fails an assertion is satisfied", () => {
+		const output = [
+			"tests/test_discounts.py::test_rejects_negative FAILED",
+			"E   AssertionError: assert 0 == 5",
+			"========================= 1 failed in 0.03s =========================",
+		].join("\n");
+		const verdict = evaluateGate(
+			result({ output, expectedTestPaths: ["tests/test_discounts.py"] }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: true, kind: "satisfied" });
+	});
+
+	test("a test that throws an ordinary SyntaxError from an assertion still counts", () => {
+		const output = [
+			"test/parse.test.ts:",
+			"(fail) parse > rejects bad input",
+			"error: expect(received).toThrow(SyntaxError)",
+			" 0 pass",
+			" 1 fail",
+		].join("\n");
+		const verdict = evaluateGate(
+			result({ output, expectedTestPaths: ["test/parse.test.ts"] }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: true, kind: "satisfied" });
+	});
+
+	test.each<[string, Partial<TestGateResult>, string]>([
+		["passing tests", passing, "passed-without-implementation"],
+		["a timeout", { timedOut: true }, "timed-out"],
+		["exit 127", { exitCode: 127 }, "unexpected-exit"],
+		["an unnamed test file", { output: "assertion failed" }, "unnamed"],
+		["no assertion", { output: `${SAMPLE} 0 tests` }, "no-assertion"],
+		["no expected paths", { expectedTestPaths: [] }, "no-expected-tests"],
+	])("%s gets kind %s", (_label, changes, kind) => {
+		const verdict = evaluateGate(
+			result({ expectedTestPaths: [SAMPLE], ...changes }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: false, kind });
+	});
+
+	test("the green gate's verdict carries no kind", () => {
+		expect(evaluateGate(result(passing), "green")).not.toHaveProperty("kind");
+		expect(evaluateGate(result(), "green")).not.toHaveProperty("kind");
+	});
+});
+
+describe("naming an expected test", () => {
+	const surefire = [
+		"[ERROR] Tests run: 9, Failures: 9, Errors: 0, Skipped: 0, Time elapsed: 0.1 s <<< FAILURE! -- in com.example.library.CatalogTest",
+		"[ERROR]   CatalogTest.findsByAuthor:63 expected: <1> but was: <0>",
+	].join("\n");
+
+	test("a JVM test file is named by its fully qualified class", () => {
+		const verdict = evaluateGate(
+			result({
+				output: surefire,
+				expectedTestPaths: [
+					"src/test/java/com/example/library/CatalogTest.java",
+				],
+			}),
+			"red",
+		);
+		expect(verdict.ok).toBe(true);
+	});
+
+	test("a different class in the same package does not name it", () => {
+		const verdict = evaluateGate(
+			result({
+				output: surefire.replaceAll("CatalogTest", "LoanTest"),
+				expectedTestPaths: [
+					"src/test/java/com/example/library/CatalogTest.java",
+				],
+			}),
+			"red",
+		);
+		expect(verdict.kind).toBe("unnamed");
+	});
+
+	const withCwd = (output: string): TestGateResult =>
+		result({
+			output,
+			expectedTestPaths: ["tests/test_fx.py"],
+			evidence: { ...recorded(), cwd: "/repo" },
+		});
+
+	test("the absolute path under the gate's cwd names a relative expected path", () => {
+		expect(
+			evaluateGate(withCwd("/repo/tests/test_fx.py assertion failed"), "red")
+				.ok,
+		).toBe(true);
+	});
+
+	test("an absolute path outside the gate's cwd does not", () => {
+		expect(
+			evaluateGate(withCwd("/other/tests/test_fx.py assertion failed"), "red")
+				.kind,
+		).toBe("unnamed");
+	});
+});
+
 describe("the green gate", () => {
 	test("is satisfied by a passing suite", () => {
 		expect(evaluateGate(result(passing), "green").ok).toBe(true);

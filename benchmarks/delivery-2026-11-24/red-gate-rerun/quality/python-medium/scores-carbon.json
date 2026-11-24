@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 8,
+      "tests": 7,
+      "scope": 6,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Clean, readable implementation of the core discount rules, but it divides before multiplying in tax_total, omits scaled-tax rounding tests, and adds two unrelated characterization test files."
+    },
+    {
+      "label": "B",
+      "design": 7,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Strong snapshot-based atomicity and non-finite Decimal test coverage, but it omits class docstrings, divides before multiplying in tax_total, and adds minor unrelated formatting and test churn."
+    },
+    {
+      "label": "C",
+      "design": 7,
+      "tests": 6,
+      "scope": 7,
+      "robustness": 6,
+      "overall": 6,
+      "note": "Clean production interface with no unrelated source edits, but it divides before multiplying in tax_total, re-rounds fixed discounts, and leaves import-fallback scaffolding in a thinner test suite."
+    },
+    {
+      "label": "D",
+      "design": 8,
+      "tests": 9,
+      "scope": 6,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Comprehensive test suite and exact multiply-before-divide tax arithmetic with defensive runtime type checks, undermined mainly by unrelated edits in invoice.py and an extra characterization test file."
+    },
+    {
+      "label": "E",
+      "design": 1,
+      "tests": 1,
+      "scope": 1,
+      "robustness": 1,
+      "overall": 1,
+      "note": "It avoids unrelated churn only because it is completely empty, implementing none of the requested discount functionality or tests."
+    },
+    {
+      "label": "F",
+      "design": 6,
+      "tests": 4,
+      "scope": 9,
+      "robustness": 6,
+      "overall": 5,
+      "note": "Strictly scoped to the relevant source and test files with zero unrelated churn, but its test suite omits key rules like balance/status updates and rounding while its code strips whitespace inconsistently and divides before multiplying in tax_total."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Idiomatic design that matches the codebase's voice and preserves exact half-cent tax rounding, with minor weaknesses in two extra characterization test files and unguarded non-finite Decimal percentages."
+    },
+    {
+      "label": "H",
+      "design": 9,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Best-in-class precision, validation, and edge-case test coverage including repeating-decimal half-cent tax rounding and non-finite percentages, marred only by an unrelated characterization test file for pre-existing errors."
+    }
+  ]
+}
