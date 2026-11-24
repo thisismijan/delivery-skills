@@ -1,0 +1,127 @@
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..1c1ee55 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -149,6 +149,11 @@ class Invoice:
+     def is_paid(self) -> bool:
+         return self.status is InvoiceStatus.PAID
+ 
++    def is_overdue(self, on: date) -> bool:
++        if self._voided or on <= self.due_date:
++            return False
++        return self.balance_due().is_positive()
++
+     @property
+     def status(self) -> InvoiceStatus:
+         if self._voided:
+diff --git a/tests/test_invoice.py b/tests/test_invoice.py
+index d424925..92a4bf2 100644
+--- a/tests/test_invoice.py
++++ b/tests/test_invoice.py
+@@ -58,3 +58,106 @@ def test_void_invoice(issued):
+ def test_tax_rate_must_be_a_fraction():
+     with pytest.raises(ValueError):
+         LineItem("Hours", Decimal("1"), usd("10"), Decimal("20"))
++
++
++def test_unpaid_invoice_before_due_date_is_not_overdue(issued):
++    assert issued.is_overdue(date(2025, 2, 15)) is False
++    assert issued.is_overdue(date(2025, 3, 1)) is False
++    assert issued.is_overdue(date(2025, 3, 30)) is False
++
++
++def test_unpaid_invoice_on_due_date_is_not_overdue(issued):
++    assert issued.is_overdue(date(2025, 3, 31)) is False
++
++
++def test_unpaid_invoice_after_due_date_is_overdue(issued, ledger, design_line):
++    assert issued.is_overdue(date(2025, 4, 1)) is True
++    assert issued.is_overdue(date(2025, 6, 15)) is True
++
++    future = ledger.create_invoice(
++        "acme", date(2099, 5, 1), [design_line], due_date=date(2099, 6, 1)
++    )
++    assert future.is_overdue(date(2099, 6, 1)) is False
++    assert future.is_overdue(date(2099, 6, 2)) is True
++
++
++def test_fully_paid_invoice_is_never_overdue(ledger, issued):
++    ledger.record_payment(issued.number, usd("1020.00"), date(2025, 3, 20))
++    assert issued.balance_due() == usd("0.00")
++    for check_date in (
++        date(2025, 3, 15),
++        date(2025, 3, 31),
++        date(2025, 4, 1),
++        date(2026, 1, 1),
++    ):
++        assert issued.is_overdue(check_date) is False
++
++
++def test_zero_total_invoice_is_never_overdue(ledger):
++    empty = ledger.create_invoice("acme", date(2025, 3, 1))
++    assert empty.total() == usd("0.00")
++    for check_date in (
++        date(2025, 3, 15),
++        date(2025, 3, 31),
++        date(2025, 4, 1),
++        date(2026, 1, 1),
++    ):
++        assert empty.is_overdue(check_date) is False
++
++    zero_priced = ledger.create_invoice(
++        "acme",
++        date(2025, 3, 1),
++        [LineItem("Complimentary", Decimal("2"), usd("0.00"), Decimal("0.20"))],
++    )
++    assert zero_priced.total() == usd("0.00")
++    for check_date in (
++        date(2025, 3, 15),
++        date(2025, 3, 31),
++        date(2025, 4, 1),
++        date(2026, 1, 1),
++    ):
++        assert zero_priced.is_overdue(check_date) is False
++
++
++def test_void_invoice_is_never_overdue(issued):
++    issued.void()
++    for check_date in (
++        date(2025, 3, 15),
++        date(2025, 3, 31),
++        date(2025, 4, 1),
++        date(2026, 1, 1),
++    ):
++        assert issued.is_overdue(check_date) is False
++
++
++def test_part_paid_invoice_on_or_before_due_date_is_not_overdue(ledger, issued):
++    ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 10))
++    assert issued.is_overdue(date(2025, 3, 30)) is False
++    assert issued.is_overdue(date(2025, 3, 31)) is False
++
++
++def test_part_paid_invoice_after_due_date_is_overdue_and_unchanged(ledger, issued):
++    ledger.record_payment(issued.number, usd("500.00"), date(2025, 3, 10))
++    before = (
++        issued.status,
++        issued.balance_due(),
++        issued.amount_paid(),
++        issued.total(),
++        issued.lines,
++        issued.payments,
++        issued.voided,
++        issued.due_date,
++    )
++    assert issued.is_overdue(date(2025, 4, 1)) is True
++    assert issued.is_overdue(date(2025, 6, 15)) is True
++    after = (
++        issued.status,
++        issued.balance_due(),
++        issued.amount_paid(),
++        issued.total(),
++        issued.lines,
++        issued.payments,
++        issued.voided,
++        issued.due_date,
++    )
++    assert after == before

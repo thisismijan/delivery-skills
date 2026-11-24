@@ -1,0 +1,16 @@
+{
+  "name": "taskboard",
+  "version": "0.4.0",
+  "description": "A small task-tracking library: tasks, boards with ordered columns, filtering, persistence, and an event log.",
+  "type": "module",
+  "main": "src/index.ts",
+  "private": true,
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  }
+}

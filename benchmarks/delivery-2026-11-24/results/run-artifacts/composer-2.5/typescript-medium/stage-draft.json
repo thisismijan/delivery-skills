@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/composer-2.5/typescript-medium/repo/openspec/changes/local-1-search-tasks-with-a-query-string",
+  "branch": "local-1-search-tasks-with-a-query-string",
+  "reason": "OpenSpec change validated, committed, and linked from LOCAL-1 with a spec-ready note."
+}

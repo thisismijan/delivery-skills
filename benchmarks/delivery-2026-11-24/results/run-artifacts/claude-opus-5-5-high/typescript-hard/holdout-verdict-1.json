@@ -1,0 +1,13 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [
+    "Non-blocking: in src/board.ts the column methods call clearHistory() after events.record(...). If a subscriber throws on column.removed, the column is gone but the history survives, and a later undo of an entry that points at that column would remove the task from its current column and then throw NotFoundError, leaving the task in the tasks map but in no column. Calling clearHistory() before events.record(...) in removeColumn (and, for consistency, the other column methods) closes this hole at no cost.",
+    "Non-blocking: validateHistoryLimit is exported from src/board.ts and so becomes public package API through the `export * from \"./board\"` barrel in src/index.ts. design.md justifies this with the existing public validatePriority, so it is not treated as scope creep, but it is a small widening of the public surface the ticket did not ask for."
+  ],
+  "shouldEscalate": false,
+  "reasoning": "The spec covers every ticket rule and acceptance criterion, reading 'redo does not read the clock' as applying to restored task state, which design.md explains. test/history.test.ts drives every scenario through the public Board and loader API and takes its expected values from snapshots captured before and after each operation, with the clock advanced before each redo. The diff implements the placement-replay design without unplanned files: one restore routine, recording only on paths that change the board, limit validation before fromDocument's PersistenceError wrapping, and clearing on every column call that returns normally. The final green gate (85 tests passing) and the typecheck gate are both clean."
+}

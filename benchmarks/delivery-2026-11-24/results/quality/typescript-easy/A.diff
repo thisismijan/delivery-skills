@@ -1,0 +1,211 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..00d1767 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -28,6 +28,15 @@ export interface Column {
+   done: boolean;
+ }
+ 
++export interface ColumnCount {
++  columnId: string;
++  name: string;
++  count: number;
++  wipLimit: number | null;
++  /** True when the column has a WIP limit and holds at least that many tasks. */
++  atLimit: boolean;
++}
++
+ export interface ColumnInput {
+   id: string;
+   /** Defaults to the id. */
+@@ -186,6 +195,20 @@ export class Board {
+     this.events.record({ type: "column.removed", columnId });
+   }
+ 
++  /** One entry per column, in column order. Records no event. */
++  columnCounts(): ColumnCount[] {
++    return this.columnList.map((column) => {
++      const count = this.columnOrder(column.id).length;
++      return {
++        columnId: column.id,
++        name: column.name,
++        count,
++        wipLimit: column.wipLimit,
++        atLimit: column.wipLimit !== null && count >= column.wipLimit,
++      };
++    });
++  }
++
+   // Tasks
+ 
+   get size(): number {
+diff --git a/test/board.test.ts b/test/board.test.ts
+index 60f31fa..d397fa5 100644
+--- a/test/board.test.ts
++++ b/test/board.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, expect, test } from "bun:test";
++import * as entryPoint from "../src";
+ import { Board } from "../src/board";
+ import { ColumnNotEmptyError, DuplicateIdError, NotFoundError, ValidationError, WipLimitError } from "../src/errors";
+ import { ids, makeBoard } from "./helpers";
+@@ -106,3 +107,159 @@ describe("moveTask", () => {
+     expect(() => board.createTask({ title: "C", columnId: "doing" })).toThrow(WipLimitError);
+   });
+ });
++
++describe("columnCounts", () => {
++  function entryFor(board: Board, columnId: string) {
++    return board.columnCounts().find((entry) => entry.columnId === columnId);
++  }
++
++  function addTasks(board: Board, columnId: string, howMany: number): void {
++    for (let i = 0; i < howMany; i += 1) {
++      board.createTask({ title: `${columnId} ${i + 1}`, columnId });
++    }
++  }
++
++  test("returns one entry per column in board order, including empty columns", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "doing" }, { id: "review" }, { id: "done" }]);
++    addTasks(board, "todo", 2);
++    addTasks(board, "review", 1);
++    const counts = board.columnCounts();
++    expect(counts.map((entry) => entry.columnId)).toEqual(["todo", "doing", "review", "done"]);
++    expect(counts.map((entry) => entry.count)).toEqual([2, 0, 1, 0]);
++  });
++
++  test("a column inserted between others appears at its board position", () => {
++    const board = makeBoard();
++    addTasks(board, "todo", 1);
++    board.addColumn({ id: "review", name: "Review" }, 2);
++    const counts = board.columnCounts();
++    expect(counts.map((entry) => entry.columnId)).toEqual(["todo", "doing", "review", "done"]);
++    expect(entryFor(board, "review")?.count).toBe(0);
++  });
++
++  test("entries carry the id, name, count, and limit of a limited and an unlimited column", () => {
++    const board = makeBoard([
++      { id: "todo", name: "To do" },
++      { id: "doing", name: "In progress", wipLimit: 3 },
++    ]);
++    addTasks(board, "todo", 1);
++    addTasks(board, "doing", 2);
++    expect(board.columnCounts()).toEqual([
++      { columnId: "todo", name: "To do", count: 1, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "In progress", count: 2, wipLimit: 3, atLimit: false },
++    ]);
++  });
++
++  test("a limited column filled exactly to its limit is at its limit", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "doing", wipLimit: 2 }]);
++    addTasks(board, "doing", 2);
++    expect(entryFor(board, "doing")).toMatchObject({ count: 2, wipLimit: 2, atLimit: true });
++  });
++
++  test("a limited column below its limit is not at its limit", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "doing", wipLimit: 2 }]);
++    addTasks(board, "doing", 1);
++    expect(entryFor(board, "doing")).toMatchObject({ count: 1, wipLimit: 2, atLimit: false });
++  });
++
++  test("a limit lowered below the current count leaves the column at its limit", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "doing" }]);
++    addTasks(board, "doing", 3);
++    board.setWipLimit("doing", 2);
++    expect(entryFor(board, "doing")).toMatchObject({ count: 3, wipLimit: 2, atLimit: true });
++  });
++
++  test("a column without a limit is never at its limit, whatever its count", () => {
++    const board = makeBoard([{ id: "busy" }, { id: "idle" }]);
++    addTasks(board, "busy", 5);
++    expect(entryFor(board, "busy")).toMatchObject({ count: 5, wipLimit: null, atLimit: false });
++    expect(entryFor(board, "idle")).toMatchObject({ count: 0, wipLimit: null, atLimit: false });
++  });
++
++  test("task creation, moves, and deletions appear in the next call", () => {
++    const board = makeBoard();
++    const a = board.createTask({ title: "A" });
++    const c = board.createTask({ title: "C", columnId: "doing" });
++    const counts = () => board.columnCounts().map((entry) => entry.count);
++    expect(counts()).toEqual([1, 1, 0]);
++    board.createTask({ title: "D" });
++    expect(counts()).toEqual([2, 1, 0]);
++    board.moveTask(a.id, "doing");
++    expect(counts()).toEqual([1, 2, 0]);
++    board.deleteTask(c.id);
++    expect(counts()).toEqual([1, 1, 0]);
++  });
++
++  test("column additions, renames, and limit changes appear in the next call", () => {
++    const board = makeBoard([
++      { id: "todo", name: "To do" },
++      { id: "doing", name: "In progress", wipLimit: 3 },
++      { id: "done", name: "Done" },
++    ]);
++    addTasks(board, "doing", 2);
++    expect(board.columnCounts()).toEqual([
++      { columnId: "todo", name: "To do", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "In progress", count: 2, wipLimit: 3, atLimit: false },
++      { columnId: "done", name: "Done", count: 0, wipLimit: null, atLimit: false },
++    ]);
++    board.addColumn({ id: "review", name: "Review" }, 2);
++    board.renameColumn("todo", "Backlog");
++    board.setWipLimit("doing", 2);
++    expect(board.columnCounts()).toEqual([
++      { columnId: "todo", name: "Backlog", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "In progress", count: 2, wipLimit: 2, atLimit: true },
++      { columnId: "review", name: "Review", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "done", name: "Done", count: 0, wipLimit: null, atLimit: false },
++    ]);
++  });
++
++  test("a removed column disappears from the next call", () => {
++    const board = makeBoard();
++    expect(board.columnCounts().map((entry) => entry.columnId)).toEqual(["todo", "doing", "done"]);
++    board.removeColumn("doing");
++    const counts = board.columnCounts();
++    expect(counts).toHaveLength(2);
++    expect(counts.map((entry) => entry.columnId)).toEqual(["todo", "done"]);
++  });
++
++  test("a call records no event and leaves the board unchanged", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "doing", wipLimit: 1 }, { id: "done" }]);
++    addTasks(board, "todo", 2);
++    addTasks(board, "doing", 1);
++    addTasks(board, "done", 1);
++    const eventsBefore = board.events.size;
++    const snapshotBefore = board.snapshot();
++    const first = board.columnCounts();
++    const second = board.columnCounts();
++    expect(entryFor(board, "doing")?.atLimit).toBe(true);
++    expect(second).toEqual(first);
++    expect(board.events.size).toBe(eventsBefore);
++    expect(board.snapshot()).toEqual(snapshotBefore);
++  });
++
++  test("a consumer types the result through the package entry point", () => {
++    const counts: entryPoint.ColumnCount[] = new entryPoint.Board().columnCounts();
++    // These two fail the type check if ColumnCount gains or loses a field, or wipLimit cannot be null.
++    const fields: Record<keyof entryPoint.ColumnCount, true> = {
++      columnId: true,
++      name: true,
++      count: true,
++      wipLimit: true,
++      atLimit: true,
++    };
++    const unlimited: entryPoint.ColumnCount["wipLimit"] = null;
++    const read = counts.map((entry) => {
++      const columnId: string = entry.columnId;
++      const name: string = entry.name;
++      const count: number = entry.count;
++      const wipLimit: number | null = entry.wipLimit;
++      const atLimit: boolean = entry.atLimit;
++      return { columnId, name, count, wipLimit, atLimit };
++    });
++    expect(read).toEqual([
++      { columnId: "todo", name: "To do", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "In progress", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "done", name: "Done", count: 0, wipLimit: null, atLimit: false },
++    ]);
++  });
++});

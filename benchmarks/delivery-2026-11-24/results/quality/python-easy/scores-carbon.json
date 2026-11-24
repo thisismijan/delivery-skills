@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 8,
+      "tests": 5,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 7,
+      "note": "Concise, idiomatic production logic with zero churn, but the test suite never checks any date before due_date and relies on truthiness instead of strict boolean assertions."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Well-documented method that evaluates the date comparison first and covers the boundary cases well, though delegating to status couples zero-total behavior to how paid status is computed and adds minor test import churn."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 9,
+      "note": "Clear implementation paired with a focused test suite that uniquely covers late full payments received after the queried date, with only a minor short-circuit ordering quirk that skips comparing the date on void invoices."
+    },
+    {
+      "label": "D",
+      "design": 8,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 9,
+      "note": "Thorough test matrix covering pre-issue dates, far-future dates, and zero-priced line items alongside a clean guard clause, though the repeated date loops are verbose and the method lacks a docstring and date-first ordering."
+    },
+    {
+      "label": "E",
+      "design": 7,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Clean one-rule-per-test layout with minimal diff scope, but the implementation computes balance_due before comparing dates—masking invalid date inputs on void or paid invoices—and uses the public voided property inconsistently with the rest of Invoice."
+    },
+    {
+      "label": "F",
+      "design": 9,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Optimal one-line expression that checks the date boundary first before touching void state or balances, but the compact test suite checks only a single day past due and omits part-paid checks on or before the due date."
+    },
+    {
+      "label": "G",
+      "design": 8,
+      "tests": 6,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 7,
+      "note": "Readable guard-clause implementation that stays strictly within scope, but the tests bundle paid, zero-total, and void cases into one single-date test and duplicate the non-mutation assertions."
+    },
+    {
+      "label": "H",
+      "design": 9,
+      "tests": 8,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Clean date-first expression paired with readable timedelta-based boundary tests and thorough mutation assertions, missing only a part-paid check on or before the due date and standard one-line docstring summary spacing."
+    }
+  ]
+}

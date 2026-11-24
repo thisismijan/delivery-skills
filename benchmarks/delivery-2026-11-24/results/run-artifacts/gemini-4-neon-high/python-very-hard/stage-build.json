@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/python-very-hard/repo/.review/local-1-recurring-invoices-for-retainer-clients",
+  "branch": "local-1-recurring-invoices-for-retainer-clients",
+  "reason": "Characterized existing exports and errors, passed red and green gates (86 passed), ruff lint, mypy typecheck, plan-drift, and risk-zone checks, reconciled all tasks, and built the holdout review packet for LOCAL-1."
+}

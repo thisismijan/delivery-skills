@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The OpenSpec captures the requested parser, matching, syntax-error, and public-export contract. The public-API tests cover each specified scenario and the six invalid forms, while the diff's parser and matcher implement the required normalization, grouping, negation, ordering, and error behavior; all captured gates pass."
+}

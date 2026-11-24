@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 6,
+      "scope": 8,
+      "robustness": 4,
+      "overall": 5,
+      "note": "Clean function decomposition and table-driven error tests make the happy path easy to follow, but splitting tokens on whitespace before handling field quotes breaks multi-word quoted field values and misses quote syntax errors on field terms."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 10,
+      "overall": 9,
+      "note": "Idiomatic code with character-indexed error messages, case-insensitive matching, and thorough edge-case tests fits the codebase seamlessly, though it omits direct unit tests for matchesQuery and adds unrequested README and barrel-test edits."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 10,
+      "scope": 8,
+      "robustness": 10,
+      "overall": 9,
+      "note": "A clean single-pass parser paired with comprehensive tests and full case-insensitivity across both parsed and constructed queries handles every edge case, with its main drawback being an unnecessary 59-line test file asserting unrelated barrel exports."
+    },
+    {
+      "label": "D",
+      "design": 6,
+      "tests": 6,
+      "scope": 7,
+      "robustness": 4,
+      "overall": 5,
+      "note": "The implementation is concise and reuses existing task helpers and test utilities well, but tokenizing on whitespace before stripping field quotes breaks multi-word quoted field values and silently accepts malformed quotes in field terms."
+    },
+    {
+      "label": "E",
+      "design": 7,
+      "tests": 7,
+      "scope": 9,
+      "robustness": 7,
+      "overall": 7,
+      "note": "It keeps scope tight with a clear single-pass field and quote parser, but its hardcoded whitespace check omits carriage returns (breaking CRLF inputs) and matchesQuery redundantly filters the term list four times per task."
+    },
+    {
+      "label": "F",
+      "design": 7,
+      "tests": 6,
+      "scope": 8,
+      "robustness": 8,
+      "overall": 7,
+      "note": "It handles all quoting, whitespace, and case-insensitive matching edge cases in a compact implementation, but throws the same generic error message for every syntax error, duplicates PRIORITIES instead of reusing isPriority, and has thin test coverage."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Concise, well-documented code with position-aware error messages and a thorough test suite fits the repository's conventions closely, but field matching in matchesQuery is case-sensitive when given unnormalized Task or Query values and it adds unrelated barrel export tests."
+    },
+    {
+      "label": "H",
+      "design": 6,
+      "tests": 6,
+      "scope": 10,
+      "robustness": 6,
+      "overall": 6,
+      "note": "It has the cleanest scope—modifying only the three target files with zero unrelated churn—but duplicates quote-scanning loops and priority constants, omits carriage-return whitespace handling, and leaves barrel re-exports and multi-negation untested."
+    }
+  ]
+}

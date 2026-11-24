@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "openspec/changes/local-1-search-tasks-with-a-query-string",
+  "branch": "local-1-search-tasks-with-a-query-string",
+  "reason": "The OpenSpec change for LOCAL-1 passed approach challenge, explain-back, first-pass readiness, verify-change, and strict openspec validation, was committed on branch local-1-search-tasks-with-a-query-string, and was linked via the spec-ready provider note (board-status sync skipped because no confirmed board map exists)."
+}

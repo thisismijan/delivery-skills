@@ -1,0 +1,12 @@
+{
+  "satisfied": "changes_requested",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": false,
+  "readyForMain": false,
+  "findings": [
+    "In FineCalculator.fineFor(LocalDate, LocalDate), capped fines use policy.capPerLoan().setScale(2, RoundingMode.UNNECESSARY). Ticket rule 6 requires every fine—including the cap—to be returned at scale 2, and rule 7 allows capPerLoan values such as BigDecimal.ZERO or new BigDecimal(\"5\") that are not already at scale 2; UNNECESSARY throws ArithmeticException in those cases instead of returning e.g. 0.00 or 5.00. Return the cap with setScale(2, RoundingMode.HALF_UP) (or an equivalent normalization) and add a test that caps with a non-scale-2 capPerLoan."
+  ],
+  "shouldEscalate": false,
+  "reasoning": "The spec, tests, and core grace/closed-day/rounding logic align with LOCAL-1 and every spec scenario has durable calculator-level coverage with green gates. The cap branch violates rule 6 for valid policy caps whose scale is not already 2, so the implementation is not complete and should not merge until that path is fixed."
+}

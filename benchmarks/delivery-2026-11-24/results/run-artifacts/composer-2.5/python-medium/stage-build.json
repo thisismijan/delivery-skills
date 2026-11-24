@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/python-medium/repo/.review/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "Green, lint, and typecheck gates passed; holdout review packet assembled with diff and gate evidence."
+}

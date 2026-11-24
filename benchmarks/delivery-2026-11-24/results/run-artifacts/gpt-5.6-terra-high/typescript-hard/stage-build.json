@@ -1,0 +1,1 @@
+{"outcome":"ready-for-review","reviewDir":"/tmp/dbench/runs/gpt-5.6-terra-high/typescript-hard/repo/.review/local-1-undo-and-redo-for-task-operations","branch":"local-1-undo-and-redo-for-task-operations","reason":"The requested review fixes passed the full green suite, formatting check, and typecheck, and the refreshed holdout packet is ready."}

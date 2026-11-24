@@ -1,0 +1,285 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..76017e0 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -6,7 +6,8 @@ import {
+   ValidationError,
+   WipLimitError,
+ } from "./errors";
+-import { EventLog } from "./events";
++import { EventLog, type HistoryOperation } from "./events";
++import { DEFAULT_HISTORY_LIMIT, History, type TaskPlacement } from "./history";
+ import {
+   applyPatch,
+   cloneTask,
+@@ -40,6 +41,8 @@ export interface BoardOptions {
+   clock?: Clock;
+   /** Turns a task's creation number into its id. Defaults to `T-<number>`. */
+   idForNumber?: (taskNumber: number) => string;
++  /** Maximum number of operations kept for undo. Defaults to 100. */
++  historyLimit?: number;
+ }
+ 
+ /** Everything needed to rebuild a board. Tasks are listed column by column, top to bottom. */
+@@ -90,6 +93,7 @@ export class Board {
+   private readonly order = new Map<string, string[]>();
+   private readonly tasks = new Map<string, Task>();
+   private nextNumber = 1;
++  private readonly history: History;
+ 
+   constructor(columns: readonly ColumnInput[] = DEFAULT_COLUMNS, options: BoardOptions = {}) {
+     if (columns.length === 0) {
+@@ -98,6 +102,7 @@ export class Board {
+     this.clock = options.clock ?? systemClock;
+     this.idForNumber = options.idForNumber ?? defaultIdForNumber;
+     this.events = new EventLog(this.clock);
++    this.history = new History(options.historyLimit ?? DEFAULT_HISTORY_LIMIT);
+     for (const input of columns) {
+       this.insertColumn(makeColumn(input), this.columnList.length);
+     }
+@@ -144,6 +149,7 @@ export class Board {
+       throw new ValidationError(`column position out of range: ${position}`);
+     }
+     this.insertColumn(column, position);
++    this.history.clear();
+     this.events.record({ type: "column.added", columnId: column.id });
+     return { ...column };
+   }
+@@ -154,6 +160,7 @@ export class Board {
+     if (trimmed.length === 0) {
+       throw new ValidationError("column name must not be empty");
+     }
++    this.history.clear();
+     if (trimmed !== column.name) {
+       column.name = trimmed;
+       this.events.record({ type: "column.renamed", columnId, name: trimmed });
+@@ -165,6 +172,7 @@ export class Board {
+   setWipLimit(columnId: string, limit: number | null): Column {
+     const column = this.requireColumn(columnId);
+     const next = validateWipLimit(limit);
++    this.history.clear();
+     if (next !== column.wipLimit) {
+       column.wipLimit = next;
+       this.events.record({ type: "column.limit-changed", columnId, limit: next });
+@@ -183,6 +191,7 @@ export class Board {
+     }
+     this.columnList.splice(this.columnIndex(columnId), 1);
+     this.order.delete(columnId);
++    this.history.clear();
+     this.events.record({ type: "column.removed", columnId });
+   }
+ 
+@@ -251,6 +260,7 @@ export class Board {
+     this.tasks.set(task.id, task);
+     this.columnOrder(columnId).push(task.id);
+     this.events.record({ type: "task.created", taskId: task.id, columnId });
++    this.remember("create", task.id, null);
+     return cloneTask(task);
+   }
+ 
+@@ -261,9 +271,11 @@ export class Board {
+     if (changed.length === 0) {
+       return cloneTask(current);
+     }
++    const before = this.placementOf(taskId);
+     next.updatedAt = this.clock.now().toISOString();
+     this.tasks.set(taskId, next);
+     this.events.record({ type: "task.edited", taskId, fields: changed });
++    this.remember("edit", taskId, before);
+     return cloneTask(next);
+   }
+ 
+@@ -290,25 +302,85 @@ export class Board {
+       this.assertRoomIn(target);
+     }
+ 
++    const before = this.placementOf(taskId);
+     source.splice(sourceIndex, 1);
+     this.columnOrder(columnId).splice(index, 0, taskId);
+     const moved = { ...cloneTask(task), columnId, updatedAt: this.clock.now().toISOString() };
+     this.tasks.set(taskId, moved);
+     this.events.record({ type: "task.moved", taskId, from, to: columnId, position: index });
++    this.remember("move", taskId, before);
+     return cloneTask(moved);
+   }
+ 
+   deleteTask(taskId: string): Task {
+     const task = this.requireTask(taskId);
++    const before = this.placementOf(taskId);
+     const column = this.columnOrder(task.columnId);
+     column.splice(column.indexOf(taskId), 1);
+     this.tasks.delete(taskId);
+     this.events.record({ type: "task.deleted", taskId, columnId: task.columnId });
++    this.remember("delete", taskId, before);
+     return cloneTask(task);
+   }
+ 
++  // History
++
++  canUndo(): boolean {
++    return this.history.canUndo();
++  }
++
++  canRedo(): boolean {
++    return this.history.canRedo();
++  }
++
++  /** Reverts the latest recorded task operation. WIP limits do not apply. */
++  undo(): boolean {
++    const entry = this.history.takeUndo();
++    if (entry === undefined) {
++      return false;
++    }
++    this.place(entry.taskId, entry.before);
++    this.events.record({ type: "history.undone", operation: entry.operation, taskId: entry.taskId });
++    return true;
++  }
++
++  /** Re-applies the latest undone task operation. WIP limits do not apply. */
++  redo(): boolean {
++    const entry = this.history.takeRedo();
++    if (entry === undefined) {
++      return false;
++    }
++    this.place(entry.taskId, entry.after);
++    this.events.record({ type: "history.redone", operation: entry.operation, taskId: entry.taskId });
++    return true;
++  }
++
+   // Internals
+ 
++  private placementOf(taskId: string): TaskPlacement {
++    return { task: cloneTask(this.requireTask(taskId)), position: this.positionOf(taskId) };
++  }
++
++  private remember(operation: HistoryOperation, taskId: string, before: TaskPlacement | null): void {
++    const after = this.tasks.has(taskId) ? this.placementOf(taskId) : null;
++    this.history.record({ operation, taskId, before, after });
++  }
++
++  /** Puts a task exactly where a placement says, or removes it when the placement is null. */
++  private place(taskId: string, placement: TaskPlacement | null): void {
++    const current = this.tasks.get(taskId);
++    if (current !== undefined) {
++      const column = this.columnOrder(current.columnId);
++      column.splice(column.indexOf(taskId), 1);
++      this.tasks.delete(taskId);
++    }
++    if (placement !== null) {
++      this.tasks.set(taskId, cloneTask(placement.task));
++      this.columnOrder(placement.task.columnId).splice(placement.position, 0, taskId);
++    }
++  }
++
++
+   private insertColumn(column: Column, position: number): void {
+     if (this.order.has(column.id)) {
+       throw new DuplicateIdError("column", column.id);
+diff --git a/src/events.ts b/src/events.ts
+index 547d762..8f40360 100644
+--- a/src/events.ts
++++ b/src/events.ts
+@@ -1,6 +1,8 @@
+ import { systemClock, type Clock } from "./clock";
+ import type { EditableField } from "./task";
+ 
++export type HistoryOperation = "create" | "edit" | "move" | "delete";
++
+ export type BoardEvent =
+   | { type: "task.created"; taskId: string; columnId: string }
+   | { type: "task.edited"; taskId: string; fields: EditableField[] }
+@@ -9,7 +11,9 @@ export type BoardEvent =
+   | { type: "column.added"; columnId: string }
+   | { type: "column.renamed"; columnId: string; name: string }
+   | { type: "column.limit-changed"; columnId: string; limit: number | null }
+-  | { type: "column.removed"; columnId: string };
++  | { type: "column.removed"; columnId: string }
++  | { type: "history.undone"; operation: HistoryOperation; taskId: string }
++  | { type: "history.redone"; operation: HistoryOperation; taskId: string };
+ 
+ export type BoardEventType = BoardEvent["type"];
+ 
+diff --git a/src/history.ts b/src/history.ts
+new file mode 100644
+index 0000000..9cd050a
+--- /dev/null
++++ b/src/history.ts
+@@ -0,0 +1,78 @@
++import { ValidationError } from "./errors";
++import type { HistoryOperation } from "./events";
++import type { Task } from "./task";
++
++export const DEFAULT_HISTORY_LIMIT = 100;
++
++/** Where a task sat: its full contents and its index within its column. */
++export interface TaskPlacement {
++  task: Task;
++  position: number;
++}
++
++/** One recorded operation: the affected task before and after, null where it did not exist. */
++export interface HistoryEntry {
++  operation: HistoryOperation;
++  taskId: string;
++  before: TaskPlacement | null;
++  after: TaskPlacement | null;
++}
++
++export function validateHistoryLimit(limit: number): number {
++  if (!Number.isInteger(limit) || limit < 0) {
++    throw new ValidationError(`history limit must be a whole number of 0 or more, got ${limit}`);
++  }
++  return limit;
++}
++
++export class History {
++  private readonly undoStack: HistoryEntry[] = [];
++  private redoStack: HistoryEntry[] = [];
++  private readonly limit: number;
++
++  constructor(limit: number = DEFAULT_HISTORY_LIMIT) {
++    this.limit = validateHistoryLimit(limit);
++  }
++
++  record(entry: HistoryEntry): void {
++    this.redoStack = [];
++    if (this.limit === 0) {
++      return;
++    }
++    this.undoStack.push(entry);
++    while (this.undoStack.length > this.limit) {
++      this.undoStack.shift();
++    }
++  }
++
++  canUndo(): boolean {
++    return this.undoStack.length > 0;
++  }
++
++  canRedo(): boolean {
++    return this.redoStack.length > 0;
++  }
++
++  /** Removes the entry to undo and makes it available to redo. */
++  takeUndo(): HistoryEntry | undefined {
++    const entry = this.undoStack.pop();
++    if (entry !== undefined) {
++      this.redoStack.push(entry);
++    }
++    return entry;
++  }
++
++  /** Removes the entry to redo and makes it available to undo again. */
++  takeRedo(): HistoryEntry | undefined {
++    const entry = this.redoStack.pop();
++    if (entry !== undefined) {
++      this.undoStack.push(entry);
++    }
++    return entry;
++  }
++
++  clear(): void {
++    this.undoStack.length = 0;
++    this.redoStack = [];
++  }
++}

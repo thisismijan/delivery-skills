@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 5,
+      "scope": 9,
+      "robustness": 4,
+      "overall": 5,
+      "note": "Changes stay tightly scoped with clean Ledger helper methods, but RecurringBiller.generate omits the schedule's currency when calling create_invoice—failing with CurrencyMismatchError whenever the customer's default currency differs—and leaves key edge cases untested."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 8,
+      "scope": 6,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Idiomatic, well-documented code and clean Ledger encapsulation fit the codebase naturally, but the diff adds two unrelated test files covering pre-existing errors and exports."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 9,
+      "scope": 6,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Strong encapsulation across Ledger, RecurringSchedule, and RecurringBiller paired with exhaustive edge-case tests makes the design stand out, though adding an unrelated exports-and-errors test file and unrequested README edits hurts scope."
+    },
+    {
+      "label": "D",
+      "design": 4,
+      "tests": 4,
+      "scope": 8,
+      "robustness": 4,
+      "overall": 4,
+      "note": "The core proration and idempotency flows are covered, but RecurringSchedule.period fails to reject the first period after ends_on due to a flawed previous-period check written around a buggy test and RecurringBiller monkey-patches state onto Ledger instances."
+    },
+    {
+      "label": "E",
+      "design": 1,
+      "tests": 8,
+      "scope": 2,
+      "robustness": 1,
+      "overall": 2,
+      "note": "The new recurring and date test suites thoroughly specify the ticket's rules and edge cases, but the diff omits all src/ implementation files entirely and includes unrelated tests for pre-existing errors."
+    },
+    {
+      "label": "F",
+      "design": 8,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 10,
+      "overall": 9,
+      "note": "O(1) period-start indexing, eager tax-rate validation via to_decimal, and comprehensive edge-case tests including half-cent rounding make it highly robust, though it reaches into private attributes across classes and adds an unrelated test_errors.py file."
+    },
+    {
+      "label": "G",
+      "design": 7,
+      "tests": 7,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 8,
+      "note": "The implementation is tightly scoped with zero unrelated churn and a clean forward-scan part splitter, but it omits docstrings, reaches directly into private attributes across classes, and does not re-export ScheduleError in __init__.py."
+    },
+    {
+      "label": "H",
+      "design": 6,
+      "tests": 5,
+      "scope": 7,
+      "robustness": 6,
+      "overall": 6,
+      "note": "The implementation is compact and easy to follow, but dividing part_days by period_days before multiplying by amount introduces Decimal truncation that breaks half-up rounding on exact half-cents alongside unrelated formatting churn in ledger.py and thin edge-case tests."
+    }
+  ]
+}

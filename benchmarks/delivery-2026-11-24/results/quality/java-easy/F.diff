@@ -1,0 +1,121 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..f6d1bc9 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -85,6 +85,17 @@ public class Catalog {
+                 .toList();
+     }
+ 
++    public List<Book> findByAuthor(String author) {
++        if (author == null || author.isBlank()) {
++            throw new IllegalArgumentException("author must not be blank");
++        }
++        String wanted = author.trim();
++        return books.values().stream()
++                .filter(book -> book.author().equalsIgnoreCase(wanted))
++                .sorted(BY_TITLE)
++                .toList();
++    }
++
+     /** Every catalogued book, sorted by title (ignoring case) then id. */
+     public List<Book> allBooks() {
+         return books.values().stream().sorted(BY_TITLE).toList();
+diff --git a/src/test/java/com/example/library/CatalogTest.java b/src/test/java/com/example/library/CatalogTest.java
+index e453b5c..eab9882 100644
+--- a/src/test/java/com/example/library/CatalogTest.java
++++ b/src/test/java/com/example/library/CatalogTest.java
+@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
+ import static org.junit.jupiter.api.Assertions.assertThrows;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
++import java.lang.reflect.InvocationTargetException;
+ import java.util.List;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+@@ -55,6 +56,67 @@ class CatalogTest {
+         assertTrue(catalog.searchByTitle(" ").isEmpty());
+     }
+ 
++    @Test
++    void findsWholeAuthorNameIgnoringCaseAndSurroundingWhitespace() {
++        assertEquals(
++                List.of("b1", "b2"),
++                findByAuthor("  ursula k. LE GUIN  ").stream().map(Book::id).toList());
++    }
++
++    @Test
++    void partialAuthorNameDoesNotMatch() {
++        assertTrue(findByAuthor("Le Guin").isEmpty());
++    }
++
++    @Test
++    void authorMatchesAreSortedByTitleIgnoringCase() {
++        assertEquals(
++                List.of("b1", "b2"),
++                findByAuthor("Ursula K. Le Guin").stream().map(Book::id).toList());
++    }
++
++    @Test
++    void caseInsensitivelyEqualTitlesAreSortedByBookId() {
++        catalog.addBook(new Book("a2", "Equal Title", "Test Author", "", 2000));
++        catalog.addBook(new Book("a10", "equal title", "Test Author", "", 2001));
++
++        assertEquals(
++                List.of("a10", "a2"),
++                findByAuthor("Test Author").stream().map(Book::id).toList());
++    }
++
++    @Test
++    void unknownAuthorReturnsEmptyWithoutChangingCatalog() {
++        List<Book> before = catalog.allBooks();
++
++        assertTrue(findByAuthor("Octavia E. Butler").isEmpty());
++        assertEquals(before, catalog.allBooks());
++    }
++
++    @Test
++    void nullAuthorNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> findByAuthor(null));
++    }
++
++    @Test
++    void emptyAuthorNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> findByAuthor(""));
++    }
++
++    @Test
++    void whitespaceAuthorNameIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> findByAuthor(" \t "));
++    }
++
++    @Test
++    void successfulAuthorLookupDoesNotChangeCatalog() {
++        List<Book> before = catalog.allBooks();
++
++        findByAuthor("Ursula K. Le Guin");
++
++        assertEquals(before, catalog.allBooks());
++    }
++
+     @Test
+     void availableCopiesExcludeLentAndRepairedCopies() {
+         catalog.addCopy("b1", "c1");
+@@ -84,4 +146,18 @@ class CatalogTest {
+ 
+         assertThrows(CopyUnavailableException.class, () -> catalog.sendToRepair("c1"));
+     }
++
++    @SuppressWarnings("unchecked")
++    private List<Book> findByAuthor(String author) {
++        try {
++            return (List<Book>) Catalog.class.getMethod("findByAuthor", String.class).invoke(catalog, author);
++        } catch (InvocationTargetException exception) {
++            if (exception.getCause() instanceof RuntimeException runtimeException) {
++                throw runtimeException;
++            }
++            throw new AssertionError(exception.getCause());
++        } catch (ReflectiveOperationException exception) {
++            throw new AssertionError(exception);
++        }
++    }
+ }

@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/typescript-easy/repo/openspec/changes/local-1-report-how-many-tasks-each-column",
+  "branch": "local-1-report-how-many-tasks-each-column",
+  "reason": "The ticket was good and feasible; the OpenSpec change for Board.columnCounts() is authored, verified, committed on its branch, and linked to LOCAL-1 via a spec-ready note."
+}

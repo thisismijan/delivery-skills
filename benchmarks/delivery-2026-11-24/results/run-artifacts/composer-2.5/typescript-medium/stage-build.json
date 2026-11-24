@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/typescript-medium/repo/.review/local-1-search-tasks-with-a-query-string",
+  "branch": "local-1-search-tasks-with-a-query-string",
+  "reason": "Implementation is green and holdout review packet is assembled."
+}

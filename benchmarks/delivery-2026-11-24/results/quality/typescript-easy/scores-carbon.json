@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 9,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Stays strictly within scope while thoroughly testing columnCounts and the entry-point ColumnCount type in test/board.test.ts, though its entry-point type check relies on verbose unused local bindings and omits a caller-mutation test."
+    },
+    {
+      "label": "B",
+      "design": 7,
+      "tests": 6,
+      "scope": 6,
+      "robustness": 9,
+      "overall": 6,
+      "note": "Implements columnCounts cleanly and without side effects in src/board.ts, but adds 56 lines of unrelated runtime-export barrel tests while missing both the ColumnCount type export check and an atLimit test for a populated unlimited column."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 8,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Fits seamlessly into the existing Board and test file ordering with concise coverage of core WIP-limit states and the index export, but adds a small unrelated Board.columns barrel test and omits column-removal, limit-update, and caller-mutation edge cases."
+    },
+    {
+      "label": "D",
+      "design": 8,
+      "tests": 7,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 7,
+      "note": "Exercises columnCounts edge cases including lowered WIP limits and caller mutation across 11 clear tests, but adds 40 lines of unrelated barrel tests in test/index.test.ts while never verifying that ColumnCount is exported from src/index.ts."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 7,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 7,
+      "note": "Implements and documents columnCounts cleanly while verifying the ColumnCount export from src/index.ts, but breaks the repo's one-test-file-per-module convention, adds unrelated barrel tests, and creates-then-immediately-deletes a task without observing the intermediate count."
+    },
+    {
+      "label": "F",
+      "design": 8,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Keeps scope tight by touching only src/board.ts and test/board.test.ts with a clean implementation, but folds its tests into describe('columns') without importing ColumnCount or testing interior column insertion, column removal, or caller mutation."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Delivers the most thorough columnCounts test suite—including clearing WIP limits to null, removing columns, and mutating every returned field—but adds a 44-line test/index.test.ts covering unrelated board and snapshot features."
+    },
+    {
+      "label": "H",
+      "design": 8,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Covers columnCounts rules, caller-mutation safety, and the src/index.ts ColumnCount type export across 11 readable tests, but adds 40 lines of unrelated barrel tests in test/index.test.ts and places columnCounts awkwardly between mutator methods."
+    }
+  ]
+}

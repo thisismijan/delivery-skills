@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/python-easy/repo/.review/local-1-an-invoice-can-tell-whether-it",
+  "branch": "local-1-an-invoice-can-tell-whether-it",
+  "reason": "Red and green gates passed, lint and typecheck succeeded, and the holdout review packet is ready with diff and evidence."
+}

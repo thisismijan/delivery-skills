@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/typescript-very-hard/repo/.review/local-1-task-dependencies-a-work-order-and",
+  "branch": "local-1-task-dependencies-a-work-order-and",
+  "reason": "Characterization, red gate, implementation, full green test gate (72 pass), strict typecheck, task reconciliation, plan-drift check, and holdout review packet are complete on branch local-1-task-dependencies-a-work-order-and."
+}

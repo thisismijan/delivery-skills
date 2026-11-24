@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/composer-2.5/java-hard/repo/openspec/changes/local-1-reservations-that-actually-hold-the-returned",
+  "branch": "local-1-reservations-that-actually-hold-the-returned",
+  "reason": "OpenSpec change validated and committed; LOCAL-1 notes link the spec branch for /execute."
+}

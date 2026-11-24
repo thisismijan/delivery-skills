@@ -1,0 +1,15 @@
+# Maven build output
+target/
+
+# Benchmark and delivery tooling
+.bench/
+.review/
+.delivery/runs/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/

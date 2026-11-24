@@ -1,0 +1,61 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..44938fa 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -85,6 +85,23 @@ public class Catalog {
+                 .toList();
+     }
+ 
++    /**
++     * Books whose author is exactly the given name, ignoring case and surrounding spaces, sorted by
++     * title (ignoring case) then id.
++     *
++     * @throws IllegalArgumentException if the name is null or blank
++     */
++    public List<Book> findByAuthor(String author) {
++        if (author == null || author.isBlank()) {
++            throw new IllegalArgumentException("author must not be blank");
++        }
++        String wanted = author.trim();
++        return books.values().stream()
++                .filter(b -> b.author().equalsIgnoreCase(wanted))
++                .sorted(BY_TITLE)
++                .toList();
++    }
++
+     /** Every catalogued book, sorted by title (ignoring case) then id. */
+     public List<Book> allBooks() {
+         return books.values().stream().sorted(BY_TITLE).toList();
+diff --git a/src/test/java/com/example/library/CatalogAuthorSearchTest.java b/src/test/java/com/example/library/CatalogAuthorSearchTest.java
+new file mode 100644
+index 0000000..ddcbcc0
+--- /dev/null
++++ b/src/test/java/com/example/library/CatalogAuthorSearchTest.java
+@@ -0,0 +1,27 @@
++package com.example.library;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++
++import java.util.List;
++import org.junit.jupiter.api.Test;
++
++class CatalogAuthorSearchTest {
++
++    @Test
++    void findsWholeAuthorNameIgnoringCaseSortedByTitle() {
++        Catalog catalog = new Catalog();
++        catalog.addBook(new Book("b1", "Persuasion", "Jane Austen", "", 1817));
++        catalog.addBook(new Book("b2", "emma", "JANE AUSTEN", "", 1815));
++        catalog.addBook(new Book("b3", "Austen's Letters", "Jane Austen Society", "", 1990));
++
++        List<String> ids = catalog.findByAuthor(" jane austen ").stream().map(Book::id).toList();
++
++        assertEquals(List.of("b2", "b1"), ids);
++    }
++
++    @Test
++    void blankAuthorIsRejected() {
++        assertThrows(IllegalArgumentException.class, () -> new Catalog().findByAuthor(" "));
++    }
++}

@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The OpenSpec change mirrors LOCAL-1's grammar, matching rules, and six syntax errors. test/query.test.ts exercises every spec scenario through parseQuery, matchesQuery, and searchTasks with independent fixtures and table-driven error cases, and src/query.ts implements the described API with no plan drift beyond a small barrel smoke test. Green gate and typecheck evidence passed."
+}

@@ -1,0 +1,1149 @@
+diff --git a/README.md b/README.md
+index 02ba041..eb60eaa 100644
+--- a/README.md
++++ b/README.md
+@@ -2,8 +2,9 @@
+ 
+ A small task-tracking library. A board has ordered columns; tasks live in a
+ column at a position, carry assignees, tags, and a priority, and can be moved,
+-edited, filtered, and saved to JSON. Every change the board makes is recorded
+-in its event log.
++edited, filtered, and saved to JSON. A task can be blocked by other tasks, and
++the board can list the open work in an order that respects those blockers.
++Every change the board makes is recorded in its event log.
+ 
+ ```ts
+ import { Board, filterTasks, serializeBoard, parseBoard } from "./src";
+@@ -23,9 +24,9 @@ const restored = parseBoard(saved);
+ | Module | What it holds |
+ | --- | --- |
+ | `src/task.ts` | The `Task` shape, priorities, and normalization of titles, tags, and assignees |
+-| `src/board.ts` | `Board`: columns, WIP limits, creating, editing, moving, and deleting tasks |
++| `src/board.ts` | `Board`: columns, WIP limits, creating, editing, moving, and deleting tasks, blockers between tasks, and `nextActionable()` |
+ | `src/filter.ts` | `filterTasks`, `sortTasks`, and `groupByAssignee` |
+-| `src/persistence.ts` | JSON documents with a schema version: `serializeBoard`, `parseBoard` |
++| `src/persistence.ts` | JSON documents with a schema version (now 2): `serializeBoard`, `parseBoard`, and `migrateDocument` for version 1 documents |
+ | `src/events.ts` | `EventLog`: numbered, timestamped board events with subscribers |
+ | `src/clock.ts` | `Clock`, `systemClock`, and `manualClock` for tests |
+ | `src/errors.ts` | `TaskboardError` and its subclasses |
+@@ -39,6 +40,11 @@ const restored = parseBoard(saved);
+ - Tags and assignees are stored lower-case, without a leading `#` or `@`.
+ - An edit or move that changes nothing records no event and leaves `updatedAt`
+   alone.
++- A task is finished when it sits in a done column. A task with unfinished
++  blockers cannot be moved into a done column, and a link that would make a
++  task wait on itself is refused.
++- Saved boards are written as schema version 2, where every task lists its
++  `blockedBy` ids. Version 1 files still load.
+ 
+ ## Development
+ 
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..cfc00cc 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -1,6 +1,8 @@
+ import { systemClock, type Clock } from "./clock";
+ import {
++  BlockedTaskError,
+   ColumnNotEmptyError,
++  DependencyCycleError,
+   DuplicateIdError,
+   NotFoundError,
+   ValidationError,
+@@ -13,6 +15,7 @@ import {
+   normalizeAssignees,
+   normalizeTags,
+   normalizeTitle,
++  priorityRank,
+   validatePriority,
+   type NewTaskInput,
+   type Task,
+@@ -47,6 +50,8 @@ export interface BoardSnapshot {
+   columns: Column[];
+   tasks: Task[];
+   nextNumber: number;
++  /** Blocker links, grouped by task in task order. Absent means no dependencies. */
++  blockers?: { taskId: string; blockerId: string }[];
+ }
+ 
+ export const DEFAULT_COLUMNS: readonly ColumnInput[] = [
+@@ -89,6 +94,7 @@ export class Board {
+   private readonly columnList: Column[] = [];
+   private readonly order = new Map<string, string[]>();
+   private readonly tasks = new Map<string, Task>();
++  private readonly blockers = new Map<string, string[]>();
+   private nextNumber = 1;
+ 
+   constructor(columns: readonly ColumnInput[] = DEFAULT_COLUMNS, options: BoardOptions = {}) {
+@@ -116,11 +122,21 @@ export class Board {
+     }
+     const highest = Math.max(0, ...snapshot.tasks.map((task) => task.number));
+     board.nextNumber = Math.max(snapshot.nextNumber, highest + 1);
++    for (const { taskId, blockerId } of snapshot.blockers ?? []) {
++      board.requireTask(taskId);
++      board.requireTask(blockerId);
++      if (board.blockersOf(taskId).includes(blockerId)) {
++        throw new ValidationError(`${taskId} is already blocked by ${blockerId}`);
++      }
++      board.insertBlocker(taskId, blockerId);
++    }
+     return board;
+   }
+ 
+   snapshot(): BoardSnapshot {
+-    return { columns: this.columns, tasks: this.allTasks(), nextNumber: this.nextNumber };
++    const tasks = this.allTasks();
++    const blockers = tasks.flatMap((task) => this.blockersOf(task.id).map((blockerId) => ({ taskId: task.id, blockerId })));
++    return { columns: this.columns, tasks, nextNumber: this.nextNumber, blockers };
+   }
+ 
+   // Columns
+@@ -287,6 +303,12 @@ export class Board {
+       return cloneTask(task);
+     }
+     if (from !== columnId) {
++      if (target.done && !this.isDone(taskId)) {
++        const unfinished = this.unfinishedBlockers(taskId);
++        if (unfinished.length > 0) {
++          throw new BlockedTaskError(taskId, unfinished);
++        }
++      }
+       this.assertRoomIn(target);
+     }
+ 
+@@ -303,12 +325,131 @@ export class Board {
+     const column = this.columnOrder(task.columnId);
+     column.splice(column.indexOf(taskId), 1);
+     this.tasks.delete(taskId);
++    this.blockers.delete(taskId);
++    for (const list of this.blockers.values()) {
++      const index = list.indexOf(taskId);
++      if (index !== -1) {
++        list.splice(index, 1);
++      }
++    }
+     this.events.record({ type: "task.deleted", taskId, columnId: task.columnId });
+     return cloneTask(task);
+   }
+ 
++  // Dependencies
++
++  /** Makes `taskId` wait on `blockerId`. Adding a link that already exists does nothing. */
++  addBlocker(taskId: string, blockerId: string): void {
++    this.requireTask(taskId);
++    this.requireTask(blockerId);
++    if (this.blockersOf(taskId).includes(blockerId)) {
++      return;
++    }
++    this.insertBlocker(taskId, blockerId);
++    this.events.record({ type: "dependency.added", taskId, blockerId });
++  }
++
++  /** Returns whether a link was removed. */
++  removeBlocker(taskId: string, blockerId: string): boolean {
++    this.requireTask(taskId);
++    const list = this.blockers.get(taskId) ?? [];
++    const index = list.indexOf(blockerId);
++    if (index === -1) {
++      return false;
++    }
++    list.splice(index, 1);
++    this.events.record({ type: "dependency.removed", taskId, blockerId });
++    return true;
++  }
++
++  /** Blockers in the order they were added. */
++  blockersOf(taskId: string): string[] {
++    this.requireTask(taskId);
++    return [...(this.blockers.get(taskId) ?? [])];
++  }
++
++  unfinishedBlockers(taskId: string): string[] {
++    return this.blockersOf(taskId).filter((blockerId) => !this.isDone(blockerId));
++  }
++
++  /** The tasks blocked by `taskId`, earliest created first. */
++  dependentsOf(taskId: string): string[] {
++    this.requireTask(taskId);
++    return [...this.tasks.values()]
++      .filter((task) => this.blockers.get(task.id)?.includes(taskId))
++      .sort((a, b) => a.number - b.number)
++      .map((task) => task.id);
++  }
++
++  /**
++   * Every unfinished task once, each after its unfinished blockers. Among the
++   * tasks that are ready, the most pressing comes first, then the earliest created.
++   */
++  nextActionable(): Task[] {
++    const remaining = this.allTasks().filter((task) => !this.isDone(task.id));
++    const listed = new Set<string>();
++    const order: Task[] = [];
++    while (remaining.length > 0) {
++      let best = -1;
++      for (const [index, task] of remaining.entries()) {
++        if (!this.unfinishedBlockers(task.id).every((blockerId) => listed.has(blockerId))) {
++          continue;
++        }
++        const current = remaining[best];
++        const better =
++          current === undefined ||
++          priorityRank(task.priority) > priorityRank(current.priority) ||
++          (task.priority === current.priority && task.number < current.number);
++        if (better) {
++          best = index;
++        }
++      }
++      if (best === -1) {
++        throw new Error("dependency cycle among unfinished tasks");
++      }
++      const [next] = remaining.splice(best, 1);
++      listed.add(next!.id);
++      order.push(next!);
++    }
++    return order;
++  }
++
+   // Internals
+ 
++  /** Adds the link unless it would close a cycle; records nothing. */
++  private insertBlocker(taskId: string, blockerId: string): void {
++    const path = this.pathAlongBlockers(blockerId, taskId);
++    if (path !== undefined) {
++      throw new DependencyCycleError([taskId, ...path]);
++    }
++    const list = this.blockers.get(taskId) ?? [];
++    list.push(blockerId);
++    this.blockers.set(taskId, list);
++  }
++
++  /** A path of "is blocked by" links from `from` to `to`, both ends included, if there is one. */
++  private pathAlongBlockers(from: string, to: string): string[] | undefined {
++    const cameFrom = new Map<string, string | undefined>([[from, undefined]]);
++    const pending = [from];
++    while (pending.length > 0) {
++      const id = pending.pop()!;
++      if (id === to) {
++        const path: string[] = [];
++        for (let step: string | undefined = id; step !== undefined; step = cameFrom.get(step)) {
++          path.unshift(step);
++        }
++        return path;
++      }
++      for (const next of this.blockers.get(id) ?? []) {
++        if (!cameFrom.has(next)) {
++          cameFrom.set(next, id);
++          pending.push(next);
++        }
++      }
++    }
++    return undefined;
++  }
++
+   private insertColumn(column: Column, position: number): void {
+     if (this.order.has(column.id)) {
+       throw new DuplicateIdError("column", column.id);
+diff --git a/src/errors.ts b/src/errors.ts
+index 5bfa02a..6ebbc79 100644
+--- a/src/errors.ts
++++ b/src/errors.ts
+@@ -48,6 +48,28 @@ export class WipLimitError extends TaskboardError {
+   }
+ }
+ 
++/** A new blocker link would make a task wait on itself. `cycle` runs along "is blocked by" links and ends where it starts. */
++export class DependencyCycleError extends TaskboardError {
++  readonly cycle: string[];
++
++  constructor(cycle: string[]) {
++    super(`dependency cycle: ${cycle.join(" -> ")}`);
++    this.cycle = cycle;
++  }
++}
++
++/** A task was about to enter a done column while some of its blockers are still unfinished. */
++export class BlockedTaskError extends TaskboardError {
++  readonly taskId: string;
++  readonly blockers: string[];
++
++  constructor(taskId: string, blockers: string[]) {
++    super(`task ${taskId} is blocked by unfinished task(s): ${blockers.join(", ")}`);
++    this.taskId = taskId;
++    this.blockers = blockers;
++  }
++}
++
+ export class ColumnNotEmptyError extends TaskboardError {
+   readonly columnId: string;
+   readonly count: number;
+diff --git a/src/events.ts b/src/events.ts
+index 547d762..6504db3 100644
+--- a/src/events.ts
++++ b/src/events.ts
+@@ -6,6 +6,8 @@ export type BoardEvent =
+   | { type: "task.edited"; taskId: string; fields: EditableField[] }
+   | { type: "task.moved"; taskId: string; from: string; to: string; position: number }
+   | { type: "task.deleted"; taskId: string; columnId: string }
++  | { type: "dependency.added"; taskId: string; blockerId: string }
++  | { type: "dependency.removed"; taskId: string; blockerId: string }
+   | { type: "column.added"; columnId: string }
+   | { type: "column.renamed"; columnId: string; name: string }
+   | { type: "column.limit-changed"; columnId: string; limit: number | null }
+diff --git a/src/persistence.ts b/src/persistence.ts
+index c3380fd..3d1356b 100644
+--- a/src/persistence.ts
++++ b/src/persistence.ts
+@@ -2,7 +2,7 @@ import { Board, type BoardOptions, type Column } from "./board";
+ import { PersistenceError, TaskboardError, UnsupportedSchemaVersionError } from "./errors";
+ import { isPriority, type Task } from "./task";
+ 
+-export const SCHEMA_VERSION = 1;
++export const SCHEMA_VERSION = 2;
+ 
+ export interface ColumnDocument {
+   id: string;
+@@ -22,6 +22,8 @@ export interface TaskDocument {
+   tags: string[];
+   createdAt: string;
+   updatedAt: string;
++  /** Ids of the tasks this one waits on, in the order they were added. */
++  blockedBy: string[];
+ }
+ 
+ /** Tasks are listed column by column, top to bottom, so their order is their position. */
+@@ -38,7 +40,12 @@ export function toDocument(board: Board): BoardDocument {
+     schemaVersion: SCHEMA_VERSION,
+     nextNumber: snapshot.nextNumber,
+     columns: snapshot.columns.map((column) => ({ ...column })),
+-    tasks: snapshot.tasks.map((task) => ({ ...task, assignees: [...task.assignees], tags: [...task.tags] })),
++    tasks: snapshot.tasks.map((task) => ({
++      ...task,
++      assignees: [...task.assignees],
++      tags: [...task.tags],
++      blockedBy: board.blockersOf(task.id),
++    })),
+   };
+ }
+ 
+@@ -56,20 +63,39 @@ export function parseBoard(text: string, options?: BoardOptions): Board {
+   return fromDocument(parsed, options);
+ }
+ 
+-/** Validates a document and rebuilds the board it describes. The document is not modified. */
+-export function fromDocument(document: unknown, options?: BoardOptions): Board {
++/**
++ * Turns a parsed version 1 or 2 document into a version 2 document without
++ * modifying it. Only the version and, for version 1, the task list are checked.
++ */
++export function migrateDocument(document: unknown): BoardDocument {
+   const doc = expectObject(document, "document");
+   if (!("schemaVersion" in doc)) {
+     throw new PersistenceError("document has no schemaVersion");
+   }
+-  if (doc.schemaVersion !== SCHEMA_VERSION) {
++  if (doc.schemaVersion !== 1 && doc.schemaVersion !== 2) {
+     throw new UnsupportedSchemaVersionError(doc.schemaVersion);
+   }
++  const copy = structuredClone(doc);
++  if (doc.schemaVersion === 2) {
++    return copy as unknown as BoardDocument;
++  }
++  const tasks = expectArray(copy.tasks, "tasks").map((value, index) => ({
++    ...expectObject(value, `tasks[${index}]`),
++    blockedBy: [],
++  }));
++  return { ...copy, schemaVersion: 2, tasks } as unknown as BoardDocument;
++}
++
++/** Validates a document and rebuilds the board it describes. The document is not modified. */
++export function fromDocument(document: unknown, options?: BoardOptions): Board {
++  const doc = migrateDocument(document);
+   const columns = expectArray(doc.columns, "columns").map((value, index) => readColumn(value, `columns[${index}]`));
+-  const tasks = expectArray(doc.tasks, "tasks").map((value, index) => readTask(value, `tasks[${index}]`));
++  const entries = expectArray(doc.tasks, "tasks").map((value, index) => readTask(value, `tasks[${index}]`));
++  const tasks = entries.map((entry) => entry.task);
++  const blockers = entries.flatMap((entry) => entry.blockedBy.map((blockerId) => ({ taskId: entry.task.id, blockerId })));
+   const nextNumber = expectPositiveInteger(doc.nextNumber, "nextNumber");
+   try {
+-    return Board.fromSnapshot({ columns, tasks, nextNumber }, options);
++    return Board.fromSnapshot({ columns, tasks, nextNumber, blockers }, options);
+   } catch (error) {
+     if (error instanceof TaskboardError && !(error instanceof PersistenceError)) {
+       throw new PersistenceError(`inconsistent board: ${error.message}`);
+@@ -89,22 +115,25 @@ function readColumn(value: unknown, path: string): Column {
+   };
+ }
+ 
+-function readTask(value: unknown, path: string): Task {
++function readTask(value: unknown, path: string): { task: Task; blockedBy: string[] } {
+   const task = expectObject(value, path);
+   if (!isPriority(task.priority)) {
+     throw new PersistenceError(`${path}.priority is not a known priority`);
+   }
+   return {
+-    id: expectString(task.id, `${path}.id`),
+-    number: expectPositiveInteger(task.number, `${path}.number`),
+-    title: expectString(task.title, `${path}.title`),
+-    description: expectString(task.description, `${path}.description`),
+-    columnId: expectString(task.columnId, `${path}.columnId`),
+-    priority: task.priority,
+-    assignees: expectStringArray(task.assignees, `${path}.assignees`),
+-    tags: expectStringArray(task.tags, `${path}.tags`),
+-    createdAt: expectString(task.createdAt, `${path}.createdAt`),
+-    updatedAt: expectString(task.updatedAt, `${path}.updatedAt`),
++    task: {
++      id: expectString(task.id, `${path}.id`),
++      number: expectPositiveInteger(task.number, `${path}.number`),
++      title: expectString(task.title, `${path}.title`),
++      description: expectString(task.description, `${path}.description`),
++      columnId: expectString(task.columnId, `${path}.columnId`),
++      priority: task.priority,
++      assignees: expectStringArray(task.assignees, `${path}.assignees`),
++      tags: expectStringArray(task.tags, `${path}.tags`),
++      createdAt: expectString(task.createdAt, `${path}.createdAt`),
++      updatedAt: expectString(task.updatedAt, `${path}.updatedAt`),
++    },
++    blockedBy: expectStringArray(task.blockedBy, `${path}.blockedBy`),
+   };
+ }
+ 
+diff --git a/test/dependencies.test.ts b/test/dependencies.test.ts
+new file mode 100644
+index 0000000..70357b5
+--- /dev/null
++++ b/test/dependencies.test.ts
+@@ -0,0 +1,350 @@
++import { describe, expect, test } from "bun:test";
++import type { Board } from "../src/board";
++import { BlockedTaskError, DependencyCycleError, NotFoundError, WipLimitError } from "../src/errors";
++import { makeBoard } from "./helpers";
++
++const TWO_DONE_COLUMNS = [{ id: "todo" }, { id: "doing" }, { id: "released", done: true }, { id: "archive", done: true }];
++
++function boardWithTasks(count: number, columns = TWO_DONE_COLUMNS): Board {
++  const board = makeBoard(columns);
++  for (let n = 1; n <= count; n += 1) {
++    board.createTask({ title: `Task ${n}` });
++  }
++  return board;
++}
++
++function catchError(action: () => unknown): unknown {
++  try {
++    action();
++  } catch (error) {
++    return error;
++  }
++  return undefined;
++}
++
++function boardState(board: Board) {
++  return { snapshot: board.snapshot(), events: board.events.all() };
++}
++
++describe("adding blockers", () => {
++  test("a blocker is added, listed in order, and recorded", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-3");
++    board.addBlocker("T-1", "T-2");
++    expect(board.blockersOf("T-1")).toEqual(["T-3", "T-2"]);
++    expect(board.events.ofType("dependency.added").map(({ type, taskId, blockerId }) => ({ type, taskId, blockerId }))).toEqual([
++      { type: "dependency.added", taskId: "T-1", blockerId: "T-3" },
++      { type: "dependency.added", taskId: "T-1", blockerId: "T-2" },
++    ]);
++    expect(board.events.ofType("dependency.added")[0]!.seq).toBeLessThan(board.events.ofType("dependency.added")[1]!.seq);
++  });
++
++  test("a task with no blockers lists none", () => {
++    const board = boardWithTasks(2);
++    expect(board.blockersOf("T-1")).toEqual([]);
++    expect(board.unfinishedBlockers("T-1")).toEqual([]);
++  });
++
++  test("adding a blocker that is already there changes nothing", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    const before = boardState(board);
++    expect(() => board.addBlocker("T-1", "T-2")).not.toThrow();
++    expect(board.blockersOf("T-1")).toEqual(["T-2"]);
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("adding a blocker leaves a finished task where it is", () => {
++    const board = boardWithTasks(2);
++    board.moveTask("T-1", "released");
++    const before = board.getTask("T-1");
++    const position = board.positionOf("T-1");
++    board.addBlocker("T-1", "T-2");
++    expect(board.getTask("T-1")).toEqual(before);
++    expect(board.getTask("T-1").columnId).toBe("released");
++    expect(board.positionOf("T-1")).toBe(position);
++    expect(board.events.ofType("task.moved")).toHaveLength(1);
++  });
++
++  test("adding and removing blockers leave task fields alone", () => {
++    const board = boardWithTasks(2);
++    board.editTask("T-1", { title: "Edited" });
++    const first = board.getTask("T-1");
++    const second = board.getTask("T-2");
++    board.addBlocker("T-1", "T-2");
++    board.removeBlocker("T-1", "T-2");
++    expect(board.getTask("T-1")).toEqual(first);
++    expect(board.getTask("T-2")).toEqual(second);
++  });
++});
++
++describe("listing blockers", () => {
++  test("unfinished blockers leave out blockers in any done column", () => {
++    const board = boardWithTasks(5);
++    board.moveTask("T-3", "released");
++    board.moveTask("T-5", "archive");
++    for (const blocker of ["T-2", "T-3", "T-4", "T-5"]) {
++      board.addBlocker("T-1", blocker);
++    }
++    expect(board.blockersOf("T-1")).toEqual(["T-2", "T-3", "T-4", "T-5"]);
++    expect(board.unfinishedBlockers("T-1")).toEqual(["T-2", "T-4"]);
++
++    board.moveTask("T-3", "doing");
++    expect(board.unfinishedBlockers("T-1")).toEqual(["T-2", "T-3", "T-4"]);
++  });
++
++  test("dependents are listed by task number", () => {
++    const board = boardWithTasks(4);
++    board.addBlocker("T-3", "T-4");
++    board.addBlocker("T-1", "T-4");
++    board.addBlocker("T-2", "T-4");
++    expect(board.dependentsOf("T-4")).toEqual(["T-1", "T-2", "T-3"]);
++    expect(board.dependentsOf("T-1")).toEqual([]);
++  });
++
++  test("dependents follow creation number, not id order", () => {
++    const board = makeBoard(TWO_DONE_COLUMNS, { idForNumber: (number) => `id-${10 - number}` });
++    for (let n = 1; n <= 4; n += 1) {
++      board.createTask({ title: `Task ${n}` });
++    }
++    board.addBlocker("id-8", "id-6");
++    board.addBlocker("id-9", "id-6");
++    board.addBlocker("id-7", "id-6");
++    expect(board.dependentsOf("id-6")).toEqual(["id-9", "id-8", "id-7"]);
++  });
++
++  test("unknown tasks are refused and a refused addBlocker changes nothing", () => {
++    const board = boardWithTasks(2);
++    const before = boardState(board);
++    expect(() => board.addBlocker("T-9", "T-1")).toThrow(NotFoundError);
++    expect(() => board.addBlocker("T-1", "T-9")).toThrow(NotFoundError);
++    expect(() => board.addBlocker("T-8", "T-9")).toThrow(NotFoundError);
++    expect(boardState(board)).toEqual(before);
++    expect(board.blockersOf("T-1")).toEqual([]);
++
++    expect(() => board.blockersOf("T-9")).toThrow(NotFoundError);
++    expect(() => board.unfinishedBlockers("T-9")).toThrow(NotFoundError);
++    expect(() => board.dependentsOf("T-9")).toThrow(NotFoundError);
++    expect(() => board.removeBlocker("T-9", "T-1")).toThrow(NotFoundError);
++  });
++});
++
++describe("removing blockers", () => {
++  test("an existing blocker is removed", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    const lastSeq = board.events.last()!.seq;
++    expect(board.removeBlocker("T-1", "T-2")).toBe(true);
++    expect(board.blockersOf("T-1")).toEqual(["T-3"]);
++    const recorded = board.events.since(lastSeq);
++    expect(recorded).toHaveLength(1);
++    expect(recorded[0]).toMatchObject({ type: "dependency.removed", taskId: "T-1", blockerId: "T-2" });
++  });
++
++  test("a missing link is not an error", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-2");
++    const before = boardState(board);
++    expect(board.removeBlocker("T-1", "T-3")).toBe(false);
++    expect(board.removeBlocker("T-2", "T-1")).toBe(false);
++    expect(board.removeBlocker("T-1", "T-99")).toBe(false);
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("removing the same link twice reports it only once", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    expect(board.removeBlocker("T-1", "T-2")).toBe(true);
++    expect(board.removeBlocker("T-1", "T-2")).toBe(false);
++    expect(board.events.ofType("dependency.removed")).toHaveLength(1);
++  });
++});
++
++describe("deleting tasks", () => {
++  test("deleting a blocker unblocks the tasks waiting on it", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    const lastSeq = board.events.last()!.seq;
++    board.deleteTask("T-2");
++    expect(board.blockersOf("T-1")).toEqual(["T-3"]);
++    expect(board.events.since(lastSeq).map((event) => event.type)).toEqual(["task.deleted"]);
++  });
++
++  test("deleting a blocked task leaves no link behind", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    board.deleteTask("T-1");
++    expect(board.dependentsOf("T-2")).toEqual([]);
++  });
++
++  test("a deleted task's number is never reused, so old links cannot reattach to a new task", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    board.deleteTask("T-2");
++    const replacement = board.createTask({ title: "New" });
++    expect(replacement.id).toBe("T-3");
++    expect(board.blockersOf("T-1")).toEqual([]);
++  });
++});
++
++describe("dependency cycles", () => {
++  test("a task cannot block itself", () => {
++    const board = boardWithTasks(1);
++    const before = boardState(board);
++    const error = catchError(() => board.addBlocker("T-1", "T-1"));
++    expect(error).toBeInstanceOf(DependencyCycleError);
++    expect((error as DependencyCycleError).cycle).toEqual(["T-1", "T-1"]);
++    expect(boardState(board)).toEqual(before);
++    expect(board.blockersOf("T-1")).toEqual([]);
++  });
++
++  test("two tasks cannot block each other", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    const before = boardState(board);
++    const error = catchError(() => board.addBlocker("T-2", "T-1"));
++    expect(error).toBeInstanceOf(DependencyCycleError);
++    expect((error as DependencyCycleError).cycle).toEqual(["T-2", "T-1", "T-2"]);
++    expect(board.blockersOf("T-2")).toEqual([]);
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("cycles are refused through finished tasks", () => {
++    const board = boardWithTasks(3);
++    board.moveTask("T-2", "released");
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-2", "T-3");
++    const before = boardState(board);
++    expect(() => board.addBlocker("T-3", "T-1")).toThrow(DependencyCycleError);
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("a cycle through several tasks reports its path", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-2", "T-3");
++    const error = catchError(() => board.addBlocker("T-3", "T-1"));
++    expect(error).toBeInstanceOf(DependencyCycleError);
++    expect((error as DependencyCycleError).cycle).toEqual(["T-3", "T-1", "T-2", "T-3"]);
++  });
++
++  test("any reported path is a real path", () => {
++    const board = boardWithTasks(4);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    board.addBlocker("T-2", "T-4");
++    board.addBlocker("T-3", "T-4");
++    const before = boardState(board);
++    const error = catchError(() => board.addBlocker("T-4", "T-1"));
++    expect(error).toBeInstanceOf(DependencyCycleError);
++    const cycle = (error as DependencyCycleError).cycle;
++    expect(cycle.slice(0, 2)).toEqual(["T-4", "T-1"]);
++    expect(cycle.at(-1)).toBe("T-4");
++    for (let index = 2; index < cycle.length; index += 1) {
++      expect(board.blockersOf(cycle[index - 1]!)).toContain(cycle[index]!);
++    }
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("a link that closes no cycle is accepted in a diamond", () => {
++    const board = boardWithTasks(4);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    board.addBlocker("T-2", "T-4");
++    board.addBlocker("T-3", "T-4");
++    expect(board.dependentsOf("T-4")).toEqual(["T-2", "T-3"]);
++  });
++});
++
++describe("finishing a blocked task", () => {
++  test("a task with an unfinished blocker cannot move into a done column", () => {
++    const board = boardWithTasks(3);
++    board.moveTask("T-3", "archive");
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    const before = boardState(board);
++    const error = catchError(() => board.moveTask("T-1", "released"));
++    expect(error).toBeInstanceOf(BlockedTaskError);
++    expect((error as BlockedTaskError).taskId).toBe("T-1");
++    expect((error as BlockedTaskError).blockers).toEqual(["T-2"]);
++    expect(board.getTask("T-1").columnId).toBe("todo");
++    expect(board.positionOf("T-1")).toBe(0);
++    expect(boardState(board)).toEqual(before);
++  });
++
++  test("a task can be finished once its blockers are finished", () => {
++    const board = boardWithTasks(2);
++    board.addBlocker("T-1", "T-2");
++    board.moveTask("T-2", "released");
++    board.moveTask("T-1", "archive");
++    expect(board.getTask("T-1").columnId).toBe("archive");
++  });
++
++  test("a task whose blockers are all finished can be finished", () => {
++    const board = boardWithTasks(3);
++    board.moveTask("T-2", "released");
++    board.moveTask("T-3", "archive");
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    board.moveTask("T-1", "released");
++    expect(board.getTask("T-1").columnId).toBe("released");
++  });
++
++  test("the dependency check comes before the WIP limit check", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "done", done: true, wipLimit: 1 }]);
++    board.createTask({ title: "Already finished", columnId: "done" });
++    board.createTask({ title: "Blocked" });
++    board.createTask({ title: "Blocker" });
++    board.addBlocker("T-2", "T-3");
++    const error = catchError(() => board.moveTask("T-2", "done"));
++    expect(error).toBeInstanceOf(BlockedTaskError);
++    expect(error).not.toBeInstanceOf(WipLimitError);
++  });
++
++  test("an unblocked move into a full done column still hits the WIP limit", () => {
++    const board = makeBoard([{ id: "todo" }, { id: "done", done: true, wipLimit: 1 }]);
++    board.createTask({ title: "Already finished", columnId: "done" });
++    board.createTask({ title: "Free" });
++    expect(() => board.moveTask("T-2", "done")).toThrow(WipLimitError);
++  });
++
++  test("moves into unfinished columns are never refused for dependencies", () => {
++    const board = boardWithTasks(3);
++    board.addBlocker("T-1", "T-2");
++    board.moveTask("T-1", "doing");
++    expect(board.getTask("T-1").columnId).toBe("doing");
++
++    board.moveTask("T-3", "released");
++    board.addBlocker("T-3", "T-2");
++    board.moveTask("T-3", "todo");
++    expect(board.getTask("T-3").columnId).toBe("todo");
++  });
++
++  test("a task already in a done column can be reordered or moved between done columns", () => {
++    const board = boardWithTasks(4);
++    board.moveTask("T-1", "released");
++    board.moveTask("T-2", "released");
++    board.addBlocker("T-1", "T-3");
++    board.moveTask("T-1", "released", 1);
++    expect(board.positionOf("T-1")).toBe(1);
++    board.moveTask("T-1", "archive");
++    expect(board.getTask("T-1").columnId).toBe("archive");
++  });
++
++  test("moving a blocker out of a done column does not touch its dependents", () => {
++    const board = boardWithTasks(2);
++    board.moveTask("T-1", "released");
++    board.moveTask("T-2", "archive");
++    board.addBlocker("T-1", "T-2");
++    const dependentBefore = board.getTask("T-1");
++    const lastSeq = board.events.last()!.seq;
++    board.moveTask("T-2", "todo");
++    expect(board.getTask("T-1")).toEqual(dependentBefore);
++    expect(board.getTask("T-1").columnId).toBe("released");
++    const recorded = board.events.since(lastSeq);
++    expect(recorded).toHaveLength(1);
++    expect(recorded[0]).toMatchObject({ type: "task.moved", taskId: "T-2" });
++  });
++});
+diff --git a/test/persistence.test.ts b/test/persistence.test.ts
+index 34eabb0..cb0e7af 100644
+--- a/test/persistence.test.ts
++++ b/test/persistence.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, test } from "bun:test";
+ import { PersistenceError, UnsupportedSchemaVersionError } from "../src/errors";
+-import { fromDocument, parseBoard, serializeBoard, toDocument } from "../src/persistence";
++import { fromDocument, migrateDocument, parseBoard, serializeBoard, toDocument } from "../src/persistence";
+ import { makeBoard } from "./helpers";
+ 
+ function populated() {
+@@ -13,6 +13,65 @@ function populated() {
+   return board;
+ }
+ 
++function withDependencies() {
++  const board = makeBoard([{ id: "todo" }, { id: "doing" }, { id: "done", done: true }]);
++  board.createTask({ title: "A", priority: "high" });
++  board.createTask({ title: "B", columnId: "doing" });
++  board.createTask({ title: "C", tags: ["x"] });
++  board.createTask({ title: "D", columnId: "done" });
++  board.addBlocker("T-3", "T-1");
++  board.addBlocker("T-3", "T-2");
++  board.addBlocker("T-4", "T-3");
++  board.addBlocker("T-2", "T-1");
++  return board;
++}
++
++type LooseDocument = Record<string, unknown> & { tasks: Record<string, unknown>[] };
++
++function versionOneDocument(): LooseDocument {
++  const task = (number: number, columnId: string, extra: Record<string, unknown> = {}) => ({
++    id: `T-${number}`,
++    number,
++    title: `Task ${number}`,
++    description: "",
++    columnId,
++    priority: "medium",
++    assignees: [],
++    tags: [],
++    createdAt: "2024-03-01T09:00:00.000Z",
++    updatedAt: "2024-03-01T09:00:00.000Z",
++    ...extra,
++  });
++  return {
++    schemaVersion: 1,
++    nextNumber: 4,
++    columns: [
++      { id: "todo", name: "To do", wipLimit: null, done: false },
++      { id: "doing", name: "In progress", wipLimit: 2, done: false },
++      { id: "done", name: "Done", wipLimit: null, done: true },
++    ],
++    tasks: [task(1, "todo", { tags: ["x"] }), task(3, "doing", { assignees: ["carol"], priority: "high" }), task(2, "done")],
++  };
++}
++
++function versionTwoDocument(blockedBy: Record<string, unknown> = {}): LooseDocument {
++  const doc = versionOneDocument();
++  return {
++    ...doc,
++    schemaVersion: 2,
++    tasks: doc.tasks.map((task) => ({ ...task, blockedBy: blockedBy[task.id as string] ?? [] })),
++  };
++}
++
++function thrownBy(action: () => unknown): unknown {
++  try {
++    action();
++  } catch (error) {
++    return error;
++  }
++  return undefined;
++}
++
+ describe("persistence", () => {
+   test("a board survives a JSON round trip", () => {
+     const board = populated();
+@@ -21,10 +80,6 @@ describe("persistence", () => {
+     expect(restored.allTasks()).toEqual(board.allTasks());
+   });
+ 
+-  test("documents carry the schema version", () => {
+-    expect(toDocument(populated()).schemaVersion).toBe(1);
+-  });
+-
+   test("task numbers keep counting after a reload", () => {
+     const restored = parseBoard(serializeBoard(populated()));
+     expect(restored.createTask({ title: "D" }).id).toBe("T-4");
+@@ -43,3 +98,174 @@ describe("persistence", () => {
+     expect(() => fromDocument(doc)).toThrow(PersistenceError);
+   });
+ });
++
++describe("schema version 2", () => {
++  test("a saved board is written as version 2 with blockedBy", () => {
++    const board = withDependencies();
++    for (const document of [toDocument(board), JSON.parse(serializeBoard(board))]) {
++      expect(document.schemaVersion).toBe(2);
++      const blockedBy = Object.fromEntries(document.tasks.map((task: { id: string; blockedBy: string[] }) => [task.id, task.blockedBy]));
++      expect(blockedBy).toEqual({ "T-1": [], "T-2": ["T-1"], "T-3": ["T-1", "T-2"], "T-4": ["T-3"] });
++    }
++  });
++
++  test("a board without dependencies writes an empty blockedBy on every task", () => {
++    const document = toDocument(populated());
++    expect(document.tasks.length).toBeGreaterThan(0);
++    for (const task of document.tasks) {
++      expect(task.blockedBy).toEqual([]);
++    }
++  });
++
++  test("a board with dependencies survives a round trip", () => {
++    const board = withDependencies();
++    const restored = parseBoard(serializeBoard(board));
++    expect(restored.columns).toEqual(board.columns);
++    expect(restored.allTasks()).toEqual(board.allTasks());
++    for (const task of board.allTasks()) {
++      expect(restored.blockersOf(task.id)).toEqual(board.blockersOf(task.id));
++    }
++    expect(restored.createTask({ title: "E" }).id).toBe("T-5");
++  });
++
++  test("a restored board enforces the dependencies it was saved with", () => {
++    const restored = parseBoard(serializeBoard(withDependencies()));
++    expect(() => restored.addBlocker("T-1", "T-4")).toThrow();
++    expect(restored.dependentsOf("T-1")).toEqual(["T-2", "T-3"]);
++  });
++});
++
++describe("migrateDocument", () => {
++  test("a version 1 document gains version 2 fields", () => {
++    const original = versionOneDocument();
++    const migrated = migrateDocument(original);
++    expect(migrated as unknown).toEqual({
++      ...original,
++      schemaVersion: 2,
++      tasks: original.tasks.map((task) => ({ ...task, blockedBy: [] })),
++    });
++  });
++
++  test("a version 2 document comes back equal", () => {
++    const original = versionTwoDocument({ "T-3": ["T-1", "T-2"], "T-2": ["T-1"] });
++    expect(migrateDocument(original) as unknown).toEqual(original);
++  });
++
++  test("migration leaves its argument alone", () => {
++    for (const original of [versionOneDocument(), versionTwoDocument({ "T-3": ["T-1"] })]) {
++      const copy = structuredClone(original);
++      const migrated = migrateDocument(original) as unknown as LooseDocument;
++      expect(original).toEqual(copy);
++      migrated.tasks[0]!.title = "Changed";
++      (migrated.tasks[0]!.blockedBy as string[]).push("T-9");
++      migrated.nextNumber = 99;
++      (migrated.columns as { name: string }[])[0]!.name = "Changed";
++      expect(original).toEqual(copy);
++    }
++  });
++
++  test("a version 1 task that already has a blockedBy gets an empty one", () => {
++    const original = versionOneDocument();
++    original.tasks[0]!.blockedBy = ["T-2"];
++    const migrated = migrateDocument(original);
++    expect(migrated.tasks.map((task) => task.blockedBy)).toEqual([[], [], []]);
++  });
++
++  test("a document that is not an object or has no schema version is refused", () => {
++    for (const bad of [null, "text", 42, [], [1], {}, { nextNumber: 1, columns: [], tasks: [] }]) {
++      expect(() => migrateDocument(bad)).toThrow(PersistenceError);
++    }
++  });
++
++  test("a version 1 document without a task list is refused", () => {
++    const { tasks: _tasks, ...withoutTasks } = versionOneDocument();
++    expect(() => migrateDocument(withoutTasks)).toThrow(PersistenceError);
++    expect(() => migrateDocument({ ...withoutTasks, tasks: "T-1" })).toThrow(PersistenceError);
++    expect(() => migrateDocument({ ...withoutTasks, tasks: [1] })).toThrow(PersistenceError);
++    expect(() => migrateDocument({ ...withoutTasks, tasks: [versionOneDocument().tasks[0], null] })).toThrow(PersistenceError);
++  });
++});
++
++describe("supported versions", () => {
++  test("other version values are refused everywhere", () => {
++    for (const version of ["1", "2", null, 0, 3]) {
++      const document = { ...versionTwoDocument(), schemaVersion: version };
++      const text = JSON.stringify(document);
++      for (const load of [() => migrateDocument(document), () => fromDocument(document), () => parseBoard(text)]) {
++        const error = thrownBy(load);
++        expect(error).toBeInstanceOf(UnsupportedSchemaVersionError);
++        expect((error as UnsupportedSchemaVersionError).version).toBe(version);
++      }
++    }
++  });
++});
++
++describe("loading", () => {
++  test("a version 1 document loads with no dependencies", () => {
++    const document = versionOneDocument();
++    for (const board of [parseBoard(JSON.stringify(document)), fromDocument(document)]) {
++      expect(board.columns).toEqual(document.columns as never);
++      expect(board.allTasks().map((task) => task.id)).toEqual(["T-1", "T-3", "T-2"]);
++      expect(board.getTask("T-3")).toEqual(document.tasks[1] as never);
++      for (const task of board.allTasks()) {
++        expect(board.blockersOf(task.id)).toEqual([]);
++      }
++      expect(toDocument(board).schemaVersion).toBe(2);
++    }
++  });
++
++  test("loading records no events", () => {
++    const versionOne = fromDocument(versionOneDocument());
++    const versionTwo = parseBoard(JSON.stringify(versionTwoDocument({ "T-3": ["T-1", "T-2"] })));
++    expect(versionTwo.blockersOf("T-3")).toEqual(["T-1", "T-2"]);
++    expect(versionOne.events.size).toBe(0);
++    expect(versionTwo.events.size).toBe(0);
++  });
++
++  test("a finished task with unfinished blockers loads as saved", () => {
++    const board = fromDocument(versionTwoDocument({ "T-2": ["T-1"] }));
++    expect(board.getTask("T-2").columnId).toBe("done");
++    expect(board.unfinishedBlockers("T-2")).toEqual(["T-1"]);
++  });
++});
++
++describe("invalid dependency data", () => {
++  test("a missing or malformed blockedBy is rejected", () => {
++    const withTask = (change: (task: Record<string, unknown>) => void) => {
++      const document = versionTwoDocument();
++      change(document.tasks[1]!);
++      return document;
++    };
++    const missing = withTask((task) => delete task.blockedBy);
++    const notAnArray = withTask((task) => (task.blockedBy = "T-1"));
++    const nullValue = withTask((task) => (task.blockedBy = null));
++    const nonString = withTask((task) => (task.blockedBy = ["T-1", 2]));
++    for (const document of [missing, notAnArray, nullValue, nonString]) {
++      expect(() => fromDocument(document)).toThrow(PersistenceError);
++      expect(() => parseBoard(JSON.stringify(document))).toThrow(PersistenceError);
++    }
++  });
++
++  test("a blocker that is not in the document is rejected", () => {
++    expect(() => fromDocument(versionTwoDocument({ "T-1": ["T-9"] }))).toThrow(PersistenceError);
++  });
++
++  test("a repeated blocker is rejected", () => {
++    expect(() => fromDocument(versionTwoDocument({ "T-3": ["T-1", "T-1"] }))).toThrow(PersistenceError);
++  });
++
++  test("cycles in a document are rejected", () => {
++    const self = versionTwoDocument({ "T-1": ["T-1"] });
++    const pair = versionTwoDocument({ "T-1": ["T-2"], "T-2": ["T-1"] });
++    const ring = versionTwoDocument({ "T-1": ["T-2"], "T-2": ["T-3"], "T-3": ["T-1"] });
++    for (const document of [self, pair, ring]) {
++      expect(() => fromDocument(document)).toThrow(PersistenceError);
++      expect(() => parseBoard(JSON.stringify(document))).toThrow(PersistenceError);
++    }
++  });
++
++  test("a valid dependency graph with shared blockers is accepted", () => {
++    const document = versionTwoDocument({ "T-1": ["T-2", "T-3"], "T-2": ["T-3"] });
++    expect(fromDocument(document).blockersOf("T-1")).toEqual(["T-2", "T-3"]);
++  });
++});
+diff --git a/test/work-order.test.ts b/test/work-order.test.ts
+new file mode 100644
+index 0000000..d8f894e
+--- /dev/null
++++ b/test/work-order.test.ts
+@@ -0,0 +1,113 @@
++import { describe, expect, test } from "bun:test";
++import type { Board } from "../src/board";
++import type { Priority } from "../src/task";
++import { ids, makeBoard } from "./helpers";
++
++const COLUMNS = [{ id: "todo" }, { id: "doing" }, { id: "released", done: true }, { id: "archive", done: true }];
++
++function boardWithPriorities(priorities: Priority[]): Board {
++  const board = makeBoard(COLUMNS);
++  for (const [index, priority] of priorities.entries()) {
++    board.createTask({ title: `Task ${index + 1}`, priority });
++  }
++  return board;
++}
++
++describe("nextActionable: which tasks are listed", () => {
++  test("an empty board and a fully finished board have no work", () => {
++    const empty = makeBoard(COLUMNS);
++    expect(empty.nextActionable()).toEqual([]);
++
++    const finished = boardWithPriorities(["medium", "high"]);
++    finished.moveTask("T-1", "released");
++    finished.moveTask("T-2", "archive");
++    expect(finished.nextActionable()).toEqual([]);
++  });
++
++  test("finished tasks are left out and each unfinished task appears once", () => {
++    const board = boardWithPriorities(["medium", "medium", "medium", "medium", "medium", "medium", "medium"]);
++    board.moveTask("T-5", "released");
++    board.moveTask("T-6", "archive");
++    for (const dependent of ["T-2", "T-3", "T-4"]) {
++      board.addBlocker(dependent, "T-1");
++    }
++    expect(ids(board.nextActionable())).toEqual(["T-1", "T-2", "T-3", "T-4", "T-7"]);
++  });
++
++  test("asking for the work order changes nothing", () => {
++    const board = boardWithPriorities(["low", "high", "medium"]);
++    board.addBlocker("T-2", "T-1");
++    const snapshotBefore = board.snapshot();
++    const eventsBefore = board.events.all();
++    const listed = board.nextActionable();
++    listed[0]!.title = "Changed";
++    listed[0]!.tags.push("changed");
++    expect(board.snapshot()).toEqual(snapshotBefore);
++    expect(board.events.all()).toEqual(eventsBefore);
++    expect(board.getTask("T-1").title).toBe("Task 1");
++  });
++});
++
++describe("nextActionable: blockers first", () => {
++  test("a blocker is listed before the task it blocks", () => {
++    const board = boardWithPriorities(["urgent", "low"]);
++    board.addBlocker("T-1", "T-2");
++    expect(ids(board.nextActionable())).toEqual(["T-2", "T-1"]);
++  });
++
++  test("a chain of blockers is listed in dependency order", () => {
++    const board = boardWithPriorities(["medium", "medium", "medium", "medium"]);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-2", "T-3");
++    board.addBlocker("T-3", "T-4");
++    expect(ids(board.nextActionable())).toEqual(["T-4", "T-3", "T-2", "T-1"]);
++  });
++
++  test("finished blockers are ignored", () => {
++    const board = boardWithPriorities(["medium", "medium", "low"]);
++    board.moveTask("T-2", "released");
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-2", "T-3");
++    expect(ids(board.nextActionable())).toEqual(["T-1", "T-3"]);
++  });
++
++  test("a task waits for every one of its unfinished blockers", () => {
++    const board = boardWithPriorities(["urgent", "low", "low", "medium"]);
++    board.addBlocker("T-1", "T-2");
++    board.addBlocker("T-1", "T-3");
++    expect(ids(board.nextActionable())).toEqual(["T-4", "T-2", "T-3", "T-1"]);
++  });
++});
++
++describe("nextActionable: priority then number", () => {
++  test("higher priority comes first and equal priority goes by number", () => {
++    const board = boardWithPriorities(["low", "urgent", "medium", "urgent", "high"]);
++    expect(ids(board.nextActionable())).toEqual(["T-2", "T-4", "T-5", "T-3", "T-1"]);
++  });
++
++  test("a task's priority does not raise its blockers", () => {
++    const board = boardWithPriorities(["urgent", "low", "medium"]);
++    board.addBlocker("T-1", "T-2");
++    expect(ids(board.nextActionable())).toEqual(["T-3", "T-2", "T-1"]);
++  });
++
++  test("a task that becomes ready competes by priority with the tasks still waiting", () => {
++    const board = boardWithPriorities(["low", "high", "medium", "low"]);
++    board.addBlocker("T-2", "T-1");
++    expect(ids(board.nextActionable())).toEqual(["T-3", "T-1", "T-2", "T-4"]);
++  });
++
++  test("ids, columns, and positions do not affect the order", () => {
++    const board = makeBoard([{ id: "doing" }, { id: "todo" }, { id: "done", done: true }], {
++      idForNumber: (number) => ["z", "m", "a", "q"][number - 1]!,
++    });
++    board.createTask({ title: "One", columnId: "doing" });
++    board.createTask({ title: "Two", columnId: "todo" });
++    board.createTask({ title: "Three", columnId: "doing" });
++    board.createTask({ title: "Four", columnId: "todo" });
++    board.moveTask("z", "doing", 1);
++    board.moveTask("q", "todo", 0);
++    expect(ids(board.allTasks())).not.toEqual(["z", "m", "a", "q"]);
++    expect(ids(board.nextActionable())).toEqual(["z", "m", "a", "q"]);
++  });
++});

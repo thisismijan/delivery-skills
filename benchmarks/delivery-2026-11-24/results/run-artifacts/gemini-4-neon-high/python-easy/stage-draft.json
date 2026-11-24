@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "openspec/changes/local-1-an-invoice-can-tell-whether-it",
+  "branch": "local-1-an-invoice-can-tell-whether-it",
+  "reason": "Assessed and validated LOCAL-1, passed approach challenge, explain-back, first-pass readiness, verify-change, and strict OpenSpec validation, committed the change to branch local-1-an-invoice-can-tell-whether-it, and linked the spec-ready note on LOCAL-1 (board sync skipped: no confirmed board map)."
+}

@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/java-easy/repo/.review/local-1-find-books-by-author-in-the", "branch": "local-1-find-books-by-author-in-the", "reason": "Tests failed first, the implementation made the full suite, lint, and typecheck pass, plan drift is clean, and the holdout reviewer's diff and review packet are built."}

@@ -1,0 +1,1 @@
+{"suite": {"argv": ["mvn", "-q", "-B", "-o", "test"]}, "lint": null, "typecheck": {"argv": ["mvn", "-q", "-B", "-o", "compile"]}}

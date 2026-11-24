@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 7,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 6,
+      "overall": 7,
+      "note": "Its changes stay tightly scoped to the required files and preserve exception precedence when reserving, but advancing expired holds in HashMap iteration order breaks chronological fairness across multiple copies and its tests omit the public-method expiry sweep."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 8,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 8,
+      "note": "It models chronological multi-copy hold expiry and single-read clock handling cleanly with thorough edge-case tests including suspended holders, but it leaves behind an unrelated CopyStatusTest file that never even exercises ON_HOLD."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "It combines idiomatic, well-documented production code that processes expired holds in strict chronological order with comprehensive, zero-churn test suites, with only minor duplication of the hold-sorting comparator and a combined reservation-refusal message."
+    },
+    {
+      "label": "D",
+      "design": 5,
+      "tests": 4,
+      "scope": 3,
+      "robustness": 4,
+      "overall": 4,
+      "note": "It implements the basic hold lifecycle and null-validated Hold record, but it clutters the diff with nine unrelated test files and fails to expire holds at the start of returnCopy or in chronological order across multiple copies."
+    },
+    {
+      "label": "E",
+      "design": 1,
+      "tests": 6,
+      "scope": 2,
+      "robustness": 1,
+      "overall": 2,
+      "note": "It provides a well-structured test suite covering most reservation-hold rules and all fourteen public service methods, but it makes no production code changes at all and leaves the project unable to compile."
+    },
+    {
+      "label": "F",
+      "design": 6,
+      "tests": 8,
+      "scope": 3,
+      "robustness": 6,
+      "overall": 6,
+      "note": "Its ticket test suite thoroughly exercises reservation rules, boundary dates, and all fourteen public service methods, but it adds ten unrelated test files for untouched classes and drains multiple expiry windows on one copy before advancing sibling copies."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 9,
+      "scope": 5,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Its production design and ticket tests handle subtle cases like multi-copy chronological expiry and duplicate-reservation precedence exceptionally well, but five unrelated test files for untouched existing classes add substantial out-of-scope churn."
+    },
+    {
+      "label": "H",
+      "design": 6,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 5,
+      "overall": 6,
+      "note": "It keeps a clean file footprint with readable core logic and tests, but it omits automatic hold expiry from the public today method and settles multi-window expiries per copy in arbitrary HashMap order."
+    }
+  ]
+}

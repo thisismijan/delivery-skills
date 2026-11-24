@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/java-very-hard/repo/.review/local-1-loan-limits-renewals-and-a-history",
+  "branch": "local-1-loan-limits-renewals-and-a-history",
+  "reason": "Characterized MembershipType, added failing tests and satisfied the red gate, implemented loan limits, renewals, concurrent safety, and CSV export with passing green, lint, and typecheck gates and zero plan drift, and built diff.patch and review-packet.md for holdout review (board sync skipped because no board map is configured)."
+}
