@@ -151,6 +151,15 @@ recorded inventory maps every required operation.
 When a stage fans out review lenses, read
 `$FACTORY_ROOT/reference/review-fanout.md` first.
 
+## Text for people
+
+Every text that a person reads follows `reference/ste100.md`: Simplified
+Technical English rules adapted from ASD-STE100. This includes stage replies,
+questions, notes, merge-request descriptions, and review findings. Run
+`bun "$FACTORY_ROOT/scripts/ste-check.ts" <file>` on each body file before a
+`note`, a `reply`, or a merge-request description. Rewrite the text until the
+command exits 0.
+
 ## Runtime model inventory
 
 The runtime, not this repository, is the source of truth for which models the
