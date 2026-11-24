@@ -85,6 +85,7 @@ A person reads every tracker comment, MR title, MR description, and MR note. Wri
    ```
 3. **An MR title begins with the work-item reference.** Build it with `mrTitle` from `scripts/mr-title.ts`, which gives titles such as `XYZ-123 - Add new fireworks feature`.
 4. **Write as a person would, without em dashes.** All ticket, MR, and comment text is read by people, so use ordinary sentences and no `—` or `–`. `sanitizeHumanText` in `scripts/human-text.ts` enforces this, and `auditComment` passes every comment body through it, but write cleanly in the first place anyway.
+5. **Write in Simplified Technical English.** Every text a person reads follows `reference/ste100.md`, which adapts the ASD-STE100 writing rules: short sentences, one topic each, commands for instructions, the active voice, simple tenses, and one term for one thing. `scripts/ste-check.ts` checks the rules a script can decide, and each body file passes it before it is posted. The subagents whose text reaches people (`holdout-reviewer`, `first-pass-reviewer`, `ticket-assessor`, `feasibility-analyst`, `groom-writer`, and the review lenses in `skills/code-review-max/reference/lenses.md`) carry the compact rules word for word, because a subagent sees only its own prompt. Keep those copies in line with the block in `reference/ste100.md`.
 
 ## Test durability (durable behaviour, never a migration moment)
 

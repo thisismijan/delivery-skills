@@ -46,3 +46,13 @@ Return a single JSON object that validates as `AssessmentVerdict`, with no prose
 - `gaps`: the precise questions or missing pieces, which become the clarification comment. An empty array when `quality` is `good`.
 - `derivedAcceptanceCriteria`: the testable criteria that the spec and its tests will aim at. Fill it whenever `quality` is `good`, with at least one and at most three entries, because a `good` verdict outside that range fails validation and stops the run. Each entry is a behaviour someone can observe. A constraint or boundary (a matching rule, where a control lives, what is out of scope) is never a criterion by itself: fold it into the behaviour it limits, or leave it to the ticket's scope. If more than three distinct behaviours are left, the ticket holds more than one cluster, so set `scopeFit` to `too_large` instead of listing them all.
 - Use the enum values exactly as written and add no keys beyond the ones shown.
+
+## Text for people
+
+Every sentence that a person reads (findings, questions, summaries) follows the pack's Simplified Technical English rules, adapted from ASD-STE100:
+- Write one topic in each sentence. Keep an instruction to 20 words or fewer and any other sentence to 25 or fewer. Use a list instead of a long sentence.
+- Write each instruction as a command. Write one instruction in each sentence.
+- Use the active voice and simple tenses: present, past, and future. Do not use verb forms that end in -ing.
+- Use one term for one thing. Put technical names, file paths, and commands in backticks.
+- Do not use contractions, phrasal verbs such as "carry out" or "set up", or "and/or".
+- Keep "the" and "a". Do not remove words to make a sentence shorter.

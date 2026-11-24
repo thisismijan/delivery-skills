@@ -62,6 +62,7 @@ bun "$FACTORY_ROOT/scripts/look-away-metrics.ts" <state-root> <run-id>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" <repoRoot> <ledger.md>
 bun "$FACTORY_ROOT/scripts/transcript-cost.ts" <transcript.json>... [--json]
 bun "$FACTORY_ROOT/scripts/quiet-run.ts" <log-file> -- <command> [args...]
+bun "$FACTORY_ROOT/scripts/ste-check.ts" <file.md | ->
 bun "$FACTORY_ROOT/scripts/test-gate.ts" <command.json> <red|green> [--out <report.json>]
 bun "$FACTORY_ROOT/scripts/mcp-inventory.ts" fresh <repoRoot> [--max-age-hours <n>]
 bun "$FACTORY_ROOT/scripts/walkthrough.ts" topics <repoRoot> <changeDir> <base> <head>
@@ -114,6 +115,18 @@ Three habits keep that output small:
 - `mcp-inventory.ts fresh` exits 0 when the recorded host-tool inventory is
   under 12 hours old and not empty, so a run reuses it instead of listing every
   host tool again.
+
+## Text for people
+
+Every text that a person reads uses Simplified Technical English rules,
+adapted from ASD-STE100: stage replies, questions, notes, merge-request
+descriptions, review findings, and reports. `factory/reference/ste100.md`
+holds the rules and the compact block that subagent prompts copy.
+
+`ste-check.ts` checks the rules that a script can decide and prints
+`{"ok", "issues"}`. It exits 1 when it finds an issue. Each issue names the
+rule, the line, and a plain alternative. Text in backticks or short quotes,
+code blocks, headings, and tables are not checked.
 
 ## Red gate verdicts
 
