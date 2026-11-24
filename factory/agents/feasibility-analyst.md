@@ -54,3 +54,13 @@ Return a single JSON object that validates as `FeasibilityVerdict`, with no pros
 
 - Use the enum values exactly as written and add no keys beyond the ones shown. Any array may be empty. Leave out `specsRead` only when no spec or archived change bears on the ticket.
 - Include `comprehension` when `complexitySignal` is `medium` or `high`, and leave it out for `low`. Each claim names a repository file you actually read, and a claim with no file is discarded. Later workers begin from this memo, so record what you learned rather than what you suspect.
+
+## Text for people
+
+Every sentence that a person reads (findings, questions, summaries) follows the pack's Simplified Technical English rules, adapted from ASD-STE100:
+- Write one topic in each sentence. Keep an instruction to 20 words or fewer and any other sentence to 25 or fewer. Use a list instead of a long sentence.
+- Write each instruction as a command. Write one instruction in each sentence.
+- Use the active voice and simple tenses: present, past, and future. Do not use verb forms that end in -ing.
+- Use one term for one thing. Put technical names, file paths, and commands in backticks.
+- Do not use contractions, phrasal verbs such as "carry out" or "set up", or "and/or".
+- Keep "the" and "a". Do not remove words to make a sentence shorter.
