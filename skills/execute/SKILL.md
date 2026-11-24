@@ -80,9 +80,9 @@ before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan 
    When `<changeDir>/comprehension.md` exists, add `--context <changeDir>/comprehension.md` to this packet and to the implementer's packet in step 7.
    Dispatch the `test-writer` with the exact available model `standard`
    resolves to in `.delivery/routing/model-inventory.json` and the packet as
-   its starting input. It writes test files only: **durable** tests,
-   **skipping** point-in-time migration scenarios with a reason each ("Test
-   durability" in `CONVENTIONS.md`). Capture its compact handoff verbatim to
+   its starting input. It writes tests, plus any not-implemented interface
+   scaffold: **durable** tests, **skipping** point-in-time migration
+   scenarios with a reason each ("Test durability" in `CONVENTIONS.md`). Capture its compact handoff verbatim to
    `<reviewDir>/test-writer-handoff.md` and its `Skipped` section, unrewritten,
    to `<reviewDir>/skips.md` (or `none`). The holdout reviewer gets only the
    skip artifact, never the worker's reasoning or handoff.
@@ -91,7 +91,7 @@ before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan 
    ```
    bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/red-command.json" red --out "<reviewDir>/red-gate-<test-commit>.json"
    ```
-   Only that exit code decides. Non-zero (the new tests pass without an implementation) → **stop + escalate**, no MR.
+   Only that exit code decides. Non-zero → follow `reference/red-gate.md`.
 
 6. **Select the implementation model.** **Never re-judge complexity**; `/draft` already did. Read it with
    `bun "${FACTORY_ROOT}/scripts/change-meta.ts" read <changeDir>`

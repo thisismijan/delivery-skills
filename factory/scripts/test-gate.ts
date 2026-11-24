@@ -40,9 +40,20 @@ export interface TestGateResult {
 	evidence?: GateEvidence;
 }
 
+export type RedGateKind =
+	| "satisfied"
+	| "no-expected-tests"
+	| "timed-out"
+	| "passed-without-implementation"
+	| "did-not-load"
+	| "unexpected-exit"
+	| "unnamed"
+	| "no-assertion";
+
 export interface GateEvaluation {
 	ok: boolean;
 	reason: string;
+	kind?: RedGateKind;
 }
 
 type Gate = "red" | "green";
@@ -59,19 +70,67 @@ function canonicalPaths(paths: readonly string[]): string[] {
 	return Array.from(new Set(paths.map(normalizeTestPath))).sort();
 }
 
+// Maven and Gradle report a JVM test by its class name, never its file path.
+const JVM_TEST_SOURCE =
+	/(?:^|\/)src\/test\/(?:java|kotlin)\/(.+)\.(?:java|kt)$/;
+
+function namesFor(expected: string, cwd?: string): Set<string> {
+	const target = normalizeTestPath(expected);
+	const names = new Set([target]);
+	if (cwd && !isAbsolute(target)) {
+		names.add(normalizeTestPath(join(cwd, target)));
+	}
+	const jvmClass = JVM_TEST_SOURCE.exec(target)?.[1];
+	if (jvmClass) names.add(jvmClass.replaceAll("/", "."));
+	return names;
+}
+
 export function outputHasExactPathToken(
 	output: string,
 	expected: string,
+	cwd?: string,
 ): boolean {
-	const target = normalizeTestPath(expected);
+	const names = namesFor(expected, cwd);
 	for (const token of output.match(PATH_CHARS) ?? []) {
-		if (normalizeTestPath(token) === target) return true;
+		if (names.has(normalizeTestPath(token))) return true;
 	}
 	return false;
 }
 
-function allNamed(output: string, paths: readonly string[]): boolean {
-	return paths.every((path) => outputHasExactPathToken(output, path));
+function allNamed(
+	output: string,
+	paths: readonly string[],
+	cwd?: string,
+): boolean {
+	return paths.every((path) => outputHasExactPathToken(output, path, cwd));
+}
+
+// What each common runner prints when a test file fails to import or compile,
+// so no assertion in it ran.
+const LOAD_FAILURES: ReadonlyArray<[RegExp, string]> = [
+	[
+		/\bERROR collecting\b|\berrors? during collection\b/,
+		"pytest could not collect a test file",
+	],
+	[
+		/COMPILATION ERROR|Compilation failure|Compilation failed|error: cannot find symbol/,
+		"the tests did not compile",
+	],
+	[
+		/# Unhandled error between tests\s*\n-+\s*\n(?:SyntaxError: Export named|error: Cannot find (?:module|package)|ResolveMessage)/,
+		"bun could not load a test file",
+	],
+	[/Test suite failed to run/, "jest could not load a test file"],
+	[
+		/Failed to load url|Failed to resolve import/,
+		"vitest could not load a test file",
+	],
+	[/\[(?:build|setup) failed\]/, "go could not build the test package"],
+	[/error: could not compile/, "cargo could not compile the tests"],
+];
+
+export function loadFailure(output: string): string | undefined {
+	return LOAD_FAILURES.find(([pattern]) => pattern.test(output))?.[1];
 }
 
 async function capture(argv: string[], cwd?: string) {
@@ -176,14 +235,25 @@ export async function runTestGate(
 		exitCode,
 		output,
 		timedOut,
-		executedExpectedTests: allNamed(output, spec.expectedTestPaths),
+		executedExpectedTests: allNamed(
+			output,
+			spec.expectedTestPaths,
+			evidence.cwd,
+		),
 		expectedTestPaths: evidence.expectedTestPaths,
 		evidence,
 	};
 }
 
-function refuse(gate: Gate, detail: string): GateEvaluation {
-	return { ok: false, reason: `${gate.toUpperCase()} GATE FAILED: ${detail}` };
+function refuse(
+	gate: Gate,
+	detail: string,
+	kind?: RedGateKind,
+): GateEvaluation {
+	const reason = `${gate.toUpperCase()} GATE FAILED: ${detail}`;
+	return gate === "red" && kind
+		? { ok: false, reason, kind }
+		: { ok: false, reason };
 }
 
 // A run that reports zero tests, or prints nothing that looks like a test
@@ -204,13 +274,13 @@ export function evaluateGate(
 		? result.expectedTestPaths
 		: result.evidence?.expectedTestPaths;
 	if (paths?.length === 0) {
-		return refuse(expect, "no expected tests were given");
+		return refuse(expect, "no expected tests were given", "no-expected-tests");
 	}
 	const named = paths
-		? allNamed(result.output, paths)
+		? allNamed(result.output, paths, result.evidence?.cwd)
 		: result.executedExpectedTests;
 	if (result.timedOut) {
-		return refuse(expect, "the test command ran past its timeout");
+		return refuse(expect, "the test command ran past its timeout", "timed-out");
 	}
 	if (expect === "green") {
 		if (!named) {
@@ -221,22 +291,47 @@ export function evaluateGate(
 		}
 		return { ok: true, reason: "green gate satisfied: the suite passed" };
 	}
+	if (result.exitCode === 0) {
+		return refuse(
+			expect,
+			"the new tests passed before any implementation exists",
+			"passed-without-implementation",
+		);
+	}
+	const unloaded = loadFailure(result.output);
+	if (unloaded) {
+		return refuse(
+			expect,
+			`${unloaded}, so no assertion ran. Scaffold the interface the tests call, with bodies that only raise not-implemented, so they load and fail on their assertions`,
+			"did-not-load",
+		);
+	}
 	if (result.exitCode !== 1) {
 		return refuse(
 			expect,
 			`a test failure exits with 1, but the command exited with ${result.exitCode}`,
+			"unexpected-exit",
 		);
 	}
 	if (!named) {
-		return refuse(expect, "the output left out an expected new test file");
+		return refuse(
+			expect,
+			"the output left out an expected new test file",
+			"unnamed",
+		);
 	}
 	if (!showsAFailedAssertion(result.output)) {
 		return refuse(
 			expect,
 			"nothing in the output shows an expected assertion failing",
+			"no-assertion",
 		);
 	}
-	return { ok: true, reason: "red gate satisfied: the new tests failed" };
+	return {
+		ok: true,
+		reason: "red gate satisfied: the new tests failed",
+		kind: "satisfied",
+	};
 }
 
 function recordedEvidence(saved: unknown): GateEvidence {

@@ -1,0 +1,71 @@
+# Test writer handoff
+
+## Characterization mode (step 3c)
+
+- **Files changed:** tests/test_errors.py, tests/test_package.py
+- **Scaffold:** none
+- **Scenarios covered:**
+  - Every existing error type derives from `LedgerError`, and `LedgerError` is an `Exception`.
+  - `CurrencyMismatchError` carries `expected`, `actual` and the message "currency mismatch: expected USD, got EUR", and is caught as a `LedgerError`.
+  - `InvoiceStateError` carries its message unchanged.
+  - `CsvImportError` carries `line`, `message` and the "line N: message" text.
+  - Every existing public name is listed in `ledgerlite.__all__` and is the same object as the one in its defining module.
+  - Every name in `ledgerlite.__all__` is importable from `ledgerlite`.
+- **Reused:** pytest parametrize, the package's own public imports.
+- **Skipped:** none
+- **Decisions:**
+  - The exports test checks membership of the existing names rather than equality of the whole `__all__` list, so adding the new public names does not break it while dropping an existing one does.
+  - `__version__` is not pinned, because the change cannot plausibly reach it.
+- **Not checked:** I could not run the tests; the command runs the characterization gate.
+- **Residual risks:** none
+
+## Change tests (step 4)
+
+- **Files changed:** tests/test_discounts.py
+- **Scaffold:**
+  - `src/ledgerlite/errors.py`: `DiscountError(LedgerError)`, a bare declaration with a docstring.
+  - `src/ledgerlite/invoice.py`: frozen dataclasses `PercentageDiscount(code, percent)` and `FixedDiscount(code, amount)`, each with a `__post_init__` that raises `NotImplementedError`; `Invoice.discounts` (property), `Invoice.apply_discount`, `Invoice.remove_discount` and `Invoice.discount_total`, each raising `NotImplementedError`.
+  - `src/ledgerlite/__init__.py`: re-exports `DiscountError`, `FixedDiscount` and `PercentageDiscount` and lists them in `__all__`.
+- **Scenarios covered:**
+  - 1.1 Valid discounts are created: both kinds, by position and by keyword, expose their fields.
+  - 1.2 Percent outside the allowed range is refused: 0, -5 and 100.01.
+  - 1.3 Fixed amount that is not positive is refused: USD 0.00 and USD -5.00.
+  - 1.4 Blank code is refused for either kind: "" and "   ".
+  - 1.5 DiscountError belongs to the ledger error family: caught as `LedgerError`, is a `DiscountError`.
+  - 1.6 Applied discounts are listed in the order applied: REFERRAL, SPRING, LOYAL.
+  - 1.7 An invoice with no discounts lists none.
+  - 1.8 A second percentage discount is refused whatever its code.
+  - 1.9 Same code in different case is refused.
+  - 1.10 Code clash is detected across kinds.
+  - 1.11 Fixed discount in another currency is refused with `CurrencyMismatchError`.
+  - 1.12 Applying a discount after a payment is refused.
+  - 1.13 Removing a discount after a payment is refused.
+  - 1.14 Applying or removing a discount on a void invoice is refused.
+  - 1.15 A fully discounted invoice with no payment can still change its discounts: total 0.00 and paid, then removal gives total 1020.00 and open.
+  - 1.16 Refused apply leaves the invoice as it was: duplicate code, second percentage, EUR fixed, after payment, and on a second voided invoice.
+  - 1.17 Refused remove leaves the invoice as it was: unknown code, after payment, and on a second voided invoice.
+  - 1.18 Removing by code in a different case: SPRING and LOYAL remain in order, discount total 110.00.
+  - 1.19 Removing an unknown code is refused.
+  - 1.20 No discounts give a zero discount total: USD 0.00.
+  - 1.21 Percentage is taken from the full subtotal and fixed amounts are added: 160.00.
+  - 1.22 Percentage part is rounded half-up to cents: 10 percent of 12.45 is 1.25.
+  - 1.23 Discount total never exceeds the subtotal: BIG 900.00, and ALL 100 percent plus EXTRA 10.00, both give 850.00.
+  - 1.24 Subtotal is the sum of line net amounts before any discount: 850.00.
+  - 1.25 Tax follows the discounted subtotal: 153.00.
+  - 1.26 Scaled tax is rounded half-up to cents: 0.03.
+  - 1.27 An invoice without discounts keeps the sum of its line taxes: 170.00.
+  - 1.28 A zero subtotal gives zero tax: discount total, tax total and total all 0.00.
+  - 1.29 A fully discounted invoice owes no tax: 0.00.
+  - 1.30 Total is the discounted subtotal plus scaled tax: tax 138.00, total 828.00.
+  - 1.31 A fully discounted invoice totals zero: 0.00.
+  - 1.32 Balance due and status follow the discounted total: 418.00 partially paid, then 0.00 paid.
+  - 1.33 A payment above the discounted balance is refused: 918.01 raises `PaymentError`.
+- **Reused:** the `ledger`, `issued` and `design_line` fixtures in tests/conftest.py, the `usd` and `eur` helpers in tests/support.py, `Ledger.create_invoice`, `Ledger.record_payment` and `Invoice.void`.
+- **Skipped:** none
+- **Decisions:**
+  - The duplicate-code refusal in 1.16 uses a fixed "spring" against the applied percentage "SPRING", which the spec names only as "a duplicate code".
+  - Payments that freeze the invoice in 1.12, 1.13, 1.16 and 1.17 are USD 1.00 or USD 100.00, amounts the spec leaves open; any positive amount below the balance works.
+  - The zero-subtotal invoice in 1.28 uses one line of 1 x USD 0.00 taxed at 20 percent, the spec saying only that every line is priced at 0.00.
+  - Every payment is received on 2025-03-10, after the fixtures' issue date of 2025-03-01.
+- **Not checked:** I could not run the tests; the command runs the red gate.
+- **Residual risks:** The internal order of checks when one call breaks several rules at once is not tested, because the spec leaves it open.

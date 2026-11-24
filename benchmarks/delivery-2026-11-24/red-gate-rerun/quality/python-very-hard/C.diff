@@ -1,0 +1,1003 @@
+diff --git a/README.md b/README.md
+index 5ccb20b..130e85e 100644
+--- a/README.md
++++ b/README.md
+@@ -6,6 +6,8 @@ taxed line items, payments, CSV import of line items, and a few reports.
+ All amounts are `Money` values backed by `decimal.Decimal`. Floats are
+ refused. Rounding is half-up to cents and happens at a few stated points:
+ each line's net amount, each line's tax, and nothing else on a plain invoice.
++A recurring schedule's invoice also rounds the prorated unit price of a part of a
++billing period.
+ 
+ ## Layout
+ 
+@@ -13,8 +15,10 @@ each line's net amount, each line's tax, and nothing else on a plain invoice.
+ src/ledgerlite/
+   money.py        Money, Decimal conversion, half-up rounding
+   customer.py     Customer and payment terms
++  dates.py        add_months, calendar month arithmetic
+   invoice.py      LineItem, Invoice, InvoiceStatus
+   payment.py      Payment
++  recurring.py    monthly recurring schedules and invoice generation
+   ledger.py       Ledger: stores customers, invoices, payments; numbering
+   csv_import.py   CSV import of line items
+   reports.py      outstanding balances, payments by month, statements
+diff --git a/src/ledgerlite/__init__.py b/src/ledgerlite/__init__.py
+index 4a9908b..d929ec8 100644
+--- a/src/ledgerlite/__init__.py
++++ b/src/ledgerlite/__init__.py
+@@ -8,6 +8,7 @@ from ledgerlite.errors import (
+     InvoiceStateError,
+     LedgerError,
+     PaymentError,
++    ScheduleError,
+     UnknownCustomerError,
+     UnknownInvoiceError,
+ )
+@@ -15,10 +16,12 @@ from ledgerlite.invoice import Invoice, InvoiceStatus, LineItem
+ from ledgerlite.ledger import Ledger
+ from ledgerlite.money import Money
+ from ledgerlite.payment import Payment
++from ledgerlite.recurring import BillingPeriod, RecurringBiller, RecurringSchedule
+ 
+ __version__ = "0.4.0"
+ 
+ __all__ = [
++    "BillingPeriod",
+     "CsvImportError",
+     "CurrencyMismatchError",
+     "Customer",
+@@ -32,6 +35,9 @@ __all__ = [
+     "Money",
+     "Payment",
+     "PaymentError",
++    "RecurringBiller",
++    "RecurringSchedule",
++    "ScheduleError",
+     "UnknownCustomerError",
+     "UnknownInvoiceError",
+ ]
+diff --git a/src/ledgerlite/dates.py b/src/ledgerlite/dates.py
+new file mode 100644
+index 0000000..216b4a0
+--- /dev/null
++++ b/src/ledgerlite/dates.py
+@@ -0,0 +1,13 @@
++"""Calendar date helpers."""
++
++from __future__ import annotations
++
++import calendar
++import datetime
++
++
++def add_months(day: datetime.date, months: int) -> datetime.date:
++    """``day`` moved by ``months`` calendar months, clamped to the month's last day."""
++    year, month_index = divmod(day.year * 12 + day.month - 1 + months, 12)
++    month = month_index + 1
++    return datetime.date(year, month, min(day.day, calendar.monthrange(year, month)[1]))
+diff --git a/src/ledgerlite/errors.py b/src/ledgerlite/errors.py
+index c0b8b54..70952d3 100644
+--- a/src/ledgerlite/errors.py
++++ b/src/ledgerlite/errors.py
+@@ -52,6 +52,10 @@ class PaymentError(LedgerError):
+     """A payment could not be recorded against an invoice."""
+ 
+ 
++class ScheduleError(LedgerError):
++    """A recurring schedule or one of its plan changes is not valid."""
++
++
+ class CsvImportError(LedgerError):
+     """A CSV file of line items could not be read.
+ 
+diff --git a/src/ledgerlite/ledger.py b/src/ledgerlite/ledger.py
+index a5e24d0..66ed96b 100644
+--- a/src/ledgerlite/ledger.py
++++ b/src/ledgerlite/ledger.py
+@@ -26,6 +26,7 @@ class Ledger:
+         self._customers: dict[str, Customer] = {}
+         self._invoices: dict[str, Invoice] = {}
+         self._payments: list[Payment] = []
++        self._generated_periods: set[tuple[str, date]] = set()
+         self._next_invoice = 1
+         self._next_payment = 1
+ 
+@@ -91,6 +92,14 @@ class Ledger:
+         self.customer(customer_id)
+         return [inv for inv in self._invoices.values() if inv.customer_id == customer_id]
+ 
++    # Recurring billing
++
++    def period_generated(self, schedule_id: str, period_start: date) -> bool:
++        return (schedule_id, period_start) in self._generated_periods
++
++    def record_generated_period(self, schedule_id: str, period_start: date) -> None:
++        self._generated_periods.add((schedule_id, period_start))
++
+     # Payments
+ 
+     def record_payment(
+diff --git a/src/ledgerlite/recurring.py b/src/ledgerlite/recurring.py
+new file mode 100644
+index 0000000..bddeeb9
+--- /dev/null
++++ b/src/ledgerlite/recurring.py
+@@ -0,0 +1,170 @@
++"""Monthly recurring schedules and the invoices they generate.
++
++A schedule bills one customer every month from an anchor date. Each period is
++worked out from the anchor, so a schedule anchored on the 31st bills on the
++last day of short months and returns to the 31st afterwards. A period that
++holds a plan change or the schedule's last day is billed as one line per part,
++each priced as a share of the full period and rounded on its own.
++"""
++
++from __future__ import annotations
++
++import datetime
++from dataclasses import dataclass
++from decimal import Decimal
++from fractions import Fraction
++
++from ledgerlite.dates import add_months
++from ledgerlite.errors import ScheduleError
++from ledgerlite.invoice import Invoice, LineItem
++from ledgerlite.ledger import Ledger
++from ledgerlite.money import Money
++
++_ONE_DAY = datetime.timedelta(days=1)
++
++
++@dataclass(frozen=True)
++class BillingPeriod:
++    """A full billing period; ``end`` is its last day and is included."""
++
++    start: datetime.date
++    end: datetime.date
++
++    @property
++    def days(self) -> int:
++        return (self.end - self.start).days + 1
++
++
++@dataclass(frozen=True)
++class _Part:
++    first: datetime.date
++    last: datetime.date
++    amount: Money
++
++    @property
++    def days(self) -> int:
++        return (self.last - self.first).days + 1
++
++
++class RecurringSchedule:
++    """A monthly plan for one customer, with optional amount changes and last day."""
++
++    def __init__(
++        self,
++        schedule_id: str,
++        customer_id: str,
++        description: str,
++        anchor: datetime.date,
++        amount: Money,
++        tax_rate: Decimal = Decimal("0"),
++        ends_on: datetime.date | None = None,
++    ) -> None:
++        if not amount.is_positive():
++            raise ScheduleError("a schedule's amount must be greater than zero")
++        if ends_on is not None and ends_on < anchor:
++            raise ScheduleError("a schedule cannot end before its anchor")
++        self.schedule_id = schedule_id
++        self.customer_id = customer_id
++        self.description = description
++        self.anchor = anchor
++        self.tax_rate = tax_rate
++        self.ends_on = ends_on
++        self._amount = amount
++        self._changes: dict[datetime.date, Money] = {}
++
++    def change_amount(self, effective: datetime.date, amount: Money) -> None:
++        if effective < self.anchor:
++            raise ScheduleError("a plan change cannot take effect before the anchor")
++        if not amount.is_positive():
++            raise ScheduleError("a plan amount must be greater than zero")
++        if amount.currency != self._amount.currency:
++            raise ScheduleError(
++                f"a plan change must be in {self._amount.currency}, not {amount.currency}"
++            )
++        self._changes[effective] = amount
++
++    def amount_on(self, day: datetime.date) -> Money:
++        in_effect = [effective for effective in self._changes if effective <= day]
++        return self._changes[max(in_effect)] if in_effect else self._amount
++
++    def period(self, index: int) -> BillingPeriod:
++        if index < 0:
++            raise ValueError("a period number cannot be negative")
++        start = add_months(self.anchor, index)
++        if self.ends_on is not None and start > self.ends_on:
++            raise ValueError(f"period {index} would start after the schedule ends")
++        return BillingPeriod(start, add_months(self.anchor, index + 1) - _ONE_DAY)
++
++    def periods(self, start: datetime.date, end: datetime.date) -> list[BillingPeriod]:
++        if end < start:
++            raise ValueError("the end of the range is before its start")
++        index = max(0, (start.year - self.anchor.year) * 12 + start.month - self.anchor.month)
++        found: list[BillingPeriod] = []
++        while True:
++            period_start = add_months(self.anchor, index)
++            if period_start > end or (self.ends_on is not None and period_start > self.ends_on):
++                return found
++            if period_start >= start:
++                found.append(self.period(index))
++            index += 1
++
++    def _parts(self, period: BillingPeriod) -> list[_Part]:
++        last_billed = period.end if self.ends_on is None else min(period.end, self.ends_on)
++        starts = [period.start] + sorted(
++            effective for effective in self._changes if period.start < effective <= last_billed
++        )
++        parts: list[_Part] = []
++        for position, first in enumerate(starts):
++            is_last = position == len(starts) - 1
++            last = last_billed if is_last else starts[position + 1] - _ONE_DAY
++            amount = self.amount_on(first)
++            if parts and parts[-1].amount == amount:
++                parts[-1] = _Part(parts[-1].first, last, amount)
++            else:
++                parts.append(_Part(first, last, amount))
++        return parts
++
++
++def _share_of_period(amount: Money, part_days: int, period_days: int) -> Money:
++    cents = Fraction(amount.amount) * part_days / period_days * 100
++    whole_cents = (cents + Fraction(1, 2)).__floor__()
++    return Money(Decimal(f"{whole_cents}e-2"), amount.currency)
++
++
++class RecurringBiller:
++    """Generates the invoices of recurring schedules into a ledger."""
++
++    def __init__(self, ledger: Ledger) -> None:
++        self._ledger = ledger
++
++    def generate(
++        self, schedule: RecurringSchedule, start: datetime.date, end: datetime.date
++    ) -> list[Invoice]:
++        created: list[Invoice] = []
++        for period in schedule.periods(start, end):
++            if self._ledger.period_generated(schedule.schedule_id, period.start):
++                continue
++            invoice = self._ledger.create_invoice(
++                schedule.customer_id,
++                period.start,
++                self._lines(schedule, period),
++                currency=schedule.amount_on(period.start).currency,
++            )
++            self._ledger.record_generated_period(schedule.schedule_id, period.start)
++            created.append(invoice)
++        return created
++
++    def _lines(self, schedule: RecurringSchedule, period: BillingPeriod) -> list[LineItem]:
++        parts = schedule._parts(period)
++        whole_period = len(parts) == 1 and parts[0].last == period.end
++        lines: list[LineItem] = []
++        for part in parts:
++            if whole_period:
++                price = part.amount
++            else:
++                price = _share_of_period(part.amount, part.days, period.days)
++            span = f"{part.first.isoformat()} to {part.last.isoformat()}"
++            lines.append(
++                LineItem(f"{schedule.description} {span}", Decimal("1"), price, schedule.tax_rate)
++            )
++        return lines
+diff --git a/tests/test_dates.py b/tests/test_dates.py
+new file mode 100644
+index 0000000..f88addb
+--- /dev/null
++++ b/tests/test_dates.py
+@@ -0,0 +1,25 @@
++from datetime import date
++
++from ledgerlite.dates import add_months
++
++
++def test_a_day_that_exists_in_the_target_month_is_kept():
++    day = date(2025, 1, 15)
++    assert add_months(day, 1) == date(2025, 2, 15)
++    assert add_months(day, 12) == date(2026, 1, 15)
++    assert add_months(day, 0) == date(2025, 1, 15)
++    assert add_months(day, -13) == date(2023, 12, 15)
++
++
++def test_a_short_target_month_gives_its_last_day():
++    assert add_months(date(2025, 1, 31), 1) == date(2025, 2, 28)
++    assert add_months(date(2024, 1, 31), 1) == date(2024, 2, 29)
++
++
++def test_moving_backwards_also_clamps_to_the_months_last_day():
++    assert add_months(date(2025, 3, 31), -1) == date(2025, 2, 28)
++    assert add_months(date(2024, 2, 29), -12) == date(2023, 2, 28)
++
++
++def test_moving_across_a_year_end_clamps_correctly():
++    assert add_months(date(2025, 11, 30), 3) == date(2026, 2, 28)
+diff --git a/tests/test_errors_and_exports.py b/tests/test_errors_and_exports.py
+new file mode 100644
+index 0000000..d857a14
+--- /dev/null
++++ b/tests/test_errors_and_exports.py
+@@ -0,0 +1,103 @@
++import pytest
++
++import ledgerlite
++from ledgerlite import (
++    CsvImportError,
++    CurrencyMismatchError,
++    DuplicateCustomerError,
++    InvoiceStateError,
++    LedgerError,
++    PaymentError,
++    UnknownCustomerError,
++    UnknownInvoiceError,
++)
++
++EXISTING_NAMES = [
++    "CsvImportError",
++    "CurrencyMismatchError",
++    "Customer",
++    "DuplicateCustomerError",
++    "Invoice",
++    "InvoiceStateError",
++    "InvoiceStatus",
++    "Ledger",
++    "LedgerError",
++    "LineItem",
++    "Money",
++    "Payment",
++    "PaymentError",
++    "UnknownCustomerError",
++    "UnknownInvoiceError",
++]
++
++
++@pytest.mark.parametrize("name", EXISTING_NAMES)
++def test_existing_public_name_is_exported(name):
++    assert name in ledgerlite.__all__
++    assert getattr(ledgerlite, name) is not None
++
++
++def test_every_exported_name_resolves():
++    for name in ledgerlite.__all__:
++        assert hasattr(ledgerlite, name), name
++
++
++def test_version_is_published():
++    assert ledgerlite.__version__ == "0.4.0"
++
++
++@pytest.mark.parametrize(
++    "error",
++    [
++        CsvImportError,
++        CurrencyMismatchError,
++        DuplicateCustomerError,
++        InvoiceStateError,
++        PaymentError,
++        UnknownCustomerError,
++        UnknownInvoiceError,
++    ],
++)
++def test_every_error_derives_from_ledger_error(error):
++    assert issubclass(error, LedgerError)
++    assert issubclass(LedgerError, Exception)
++
++
++def test_currency_mismatch_error_names_both_currencies():
++    error = CurrencyMismatchError("USD", "EUR")
++    assert str(error) == "currency mismatch: expected USD, got EUR"
++    assert (error.expected, error.actual) == ("USD", "EUR")
++
++
++def test_unknown_customer_error_names_the_id():
++    error = UnknownCustomerError("acme")
++    assert str(error) == "no customer with id 'acme'"
++    assert error.customer_id == "acme"
++
++
++def test_duplicate_customer_error_names_the_id():
++    error = DuplicateCustomerError("acme")
++    assert str(error) == "customer 'acme' already exists"
++    assert error.customer_id == "acme"
++
++
++def test_unknown_invoice_error_names_the_number():
++    error = UnknownInvoiceError("INV-0009")
++    assert str(error) == "no invoice numbered 'INV-0009'"
++    assert error.number == "INV-0009"
++
++
++def test_csv_import_error_carries_line_and_message():
++    error = CsvImportError(3, "bad quantity")
++    assert str(error) == "line 3: bad quantity"
++    assert (error.line, error.message) == (3, "bad quantity")
++
++
++def test_state_and_payment_errors_keep_their_message():
++    assert str(InvoiceStateError("invoice INV-0001 is void")) == "invoice INV-0001 is void"
++    assert str(PaymentError("too much")) == "too much"
++
++
++def test_one_handler_catches_the_whole_family():
++    with pytest.raises(LedgerError):
++        raise UnknownCustomerError("nobody")
+diff --git a/tests/test_recurring_billing.py b/tests/test_recurring_billing.py
+new file mode 100644
+index 0000000..67a55ef
+--- /dev/null
++++ b/tests/test_recurring_billing.py
+@@ -0,0 +1,343 @@
++from datetime import date, timedelta
++from decimal import Decimal
++
++import pytest
++
++from ledgerlite import (
++    Customer,
++    Ledger,
++    RecurringBiller,
++    RecurringSchedule,
++    UnknownCustomerError,
++)
++
++from support import usd
++
++
++def make_schedule(
++    anchor=date(2025, 1, 31),
++    amount="100.00",
++    schedule_id="sched-1",
++    customer_id="acme",
++    **kwargs,
++):
++    return RecurringSchedule(
++        schedule_id, customer_id, "Retainer", anchor, usd(amount), **kwargs
++    )
++
++
++def march_schedule(amount="310.00", changes=(), **kwargs):
++    schedule = make_schedule(anchor=date(2025, 3, 1), amount=amount, **kwargs)
++    for effective, new_amount in changes:
++        schedule.change_amount(effective, usd(new_amount))
++    return schedule
++
++
++def generate_march(ledger, schedule):
++    invoices = RecurringBiller(ledger).generate(schedule, date(2025, 3, 1), date(2025, 3, 31))
++    assert len(invoices) == 1
++    return invoices[0]
++
++
++def line_summary(invoice):
++    return [(line.description, line.unit_price.amount) for line in invoice.lines]
++
++
++def test_each_period_starting_in_the_range_gets_an_invoice(ledger):
++    created = RecurringBiller(ledger).generate(
++        make_schedule(), date(2025, 1, 1), date(2025, 3, 31)
++    )
++    assert [invoice.number for invoice in created] == ["INV-0001", "INV-0002", "INV-0003"]
++    assert [invoice.issue_date for invoice in created] == [
++        date(2025, 1, 31),
++        date(2025, 2, 28),
++        date(2025, 3, 31),
++    ]
++    assert list(ledger.invoices) == created
++
++
++def test_a_range_without_a_period_start_generates_nothing(ledger):
++    created = RecurringBiller(ledger).generate(
++        make_schedule(), date(2025, 2, 1), date(2025, 2, 27)
++    )
++    assert created == []
++    assert ledger.invoices == ()
++
++
++def test_a_range_that_ends_before_it_starts_is_refused_and_creates_nothing(ledger):
++    with pytest.raises(ValueError):
++        RecurringBiller(ledger).generate(make_schedule(), date(2025, 3, 1), date(2025, 2, 28))
++    assert ledger.invoices == ()
++
++
++def test_a_customer_the_ledger_does_not_know_creates_nothing_and_can_be_retried(ledger):
++    schedule = make_schedule(customer_id="ghost")
++    biller = RecurringBiller(ledger)
++    with pytest.raises(UnknownCustomerError):
++        biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    assert ledger.invoices == ()
++
++    ledger.add_customer(Customer("ghost", "Ghost Ltd"))
++    created = biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    assert [invoice.number for invoice in created] == ["INV-0001", "INV-0002", "INV-0003"]
++
++
++def test_customer_issue_date_and_due_date_come_from_the_schedule_and_the_customer(ledger):
++    [invoice] = RecurringBiller(ledger).generate(
++        make_schedule(), date(2025, 1, 31), date(2025, 1, 31)
++    )
++    assert invoice.customer_id == "acme"
++    assert invoice.issue_date == date(2025, 1, 31)
++    assert invoice.due_date == date(2025, 3, 2)
++
++
++def test_the_invoice_uses_the_schedules_currency_not_the_customers(ledger):
++    [invoice] = RecurringBiller(ledger).generate(
++        make_schedule(customer_id="blue"), date(2025, 1, 31), date(2025, 1, 31)
++    )
++    assert invoice.currency == "USD"
++    assert invoice.due_date == invoice.issue_date + timedelta(days=14)
++
++
++def test_a_change_inside_the_period_splits_it_into_two_parts(ledger):
++    invoice = generate_march(ledger, march_schedule(changes=[(date(2025, 3, 17), "620.00")]))
++    assert [line.description for line in invoice.lines] == [
++        "Retainer 2025-03-01 to 2025-03-16",
++        "Retainer 2025-03-17 to 2025-03-31",
++    ]
++
++
++def test_a_change_on_the_periods_start_does_not_split_it(ledger):
++    schedule = make_schedule(anchor=date(2025, 2, 1), amount="310.00")
++    schedule.change_amount(date(2025, 3, 1), usd("400.00"))
++    february, march = RecurringBiller(ledger).generate(
++        schedule, date(2025, 2, 1), date(2025, 3, 31)
++    )
++    assert line_summary(february) == [("Retainer 2025-02-01 to 2025-02-28", Decimal("310.00"))]
++    assert line_summary(march) == [("Retainer 2025-03-01 to 2025-03-31", Decimal("400.00"))]
++
++
++def test_a_change_before_the_period_applies_to_all_of_it(ledger):
++    schedule = make_schedule(anchor=date(2025, 2, 1), amount="310.00")
++    schedule.change_amount(date(2025, 2, 15), usd("400.00"))
++    _, march = RecurringBiller(ledger).generate(schedule, date(2025, 2, 1), date(2025, 3, 31))
++    assert line_summary(march) == [("Retainer 2025-03-01 to 2025-03-31", Decimal("400.00"))]
++
++
++def test_a_change_on_the_last_billed_day_makes_a_one_day_part(ledger):
++    schedule = march_schedule(ends_on=date(2025, 3, 20), changes=[(date(2025, 3, 20), "620.00")])
++    invoice = generate_march(ledger, schedule)
++    assert [line.description for line in invoice.lines] == [
++        "Retainer 2025-03-01 to 2025-03-19",
++        "Retainer 2025-03-20 to 2025-03-20",
++    ]
++
++
++def test_a_change_after_the_last_day_is_ignored(ledger):
++    schedule = march_schedule(ends_on=date(2025, 3, 20), changes=[(date(2025, 3, 21), "620.00")])
++    invoice = generate_march(ledger, schedule)
++    assert line_summary(invoice) == [("Retainer 2025-03-01 to 2025-03-20", Decimal("200.00"))]
++
++
++def test_next_door_parts_with_the_same_amount_are_one_part(ledger):
++    schedule = march_schedule(
++        changes=[(date(2025, 3, 11), "620.00"), (date(2025, 3, 21), "620.00")]
++    )
++    invoice = generate_march(ledger, schedule)
++    assert [line.description for line in invoice.lines] == [
++        "Retainer 2025-03-01 to 2025-03-10",
++        "Retainer 2025-03-11 to 2025-03-31",
++    ]
++
++
++def test_a_change_to_the_same_amount_does_not_split_the_period(ledger):
++    invoice = generate_march(ledger, march_schedule(changes=[(date(2025, 3, 11), "310.00")]))
++    assert line_summary(invoice) == [("Retainer 2025-03-01 to 2025-03-31", Decimal("310.00"))]
++
++
++def test_parts_that_are_not_next_door_stay_apart_even_at_the_same_amount(ledger):
++    schedule = march_schedule(
++        changes=[(date(2025, 3, 11), "620.00"), (date(2025, 3, 21), "310.00")]
++    )
++    invoice = generate_march(ledger, schedule)
++    assert [line.description for line in invoice.lines] == [
++        "Retainer 2025-03-01 to 2025-03-10",
++        "Retainer 2025-03-11 to 2025-03-20",
++        "Retainer 2025-03-21 to 2025-03-31",
++    ]
++
++
++def test_a_whole_period_is_one_line_with_its_dates_in_the_description(ledger):
++    [invoice] = RecurringBiller(ledger).generate(
++        make_schedule(), date(2025, 1, 31), date(2025, 1, 31)
++    )
++    [line] = invoice.lines
++    assert line.description == "Retainer 2025-01-31 to 2025-02-27"
++    assert line.quantity == Decimal("1")
++
++
++def test_lines_follow_date_order_and_carry_the_tax_rate(ledger):
++    schedule = march_schedule(
++        tax_rate=Decimal("0.20"), changes=[(date(2025, 3, 17), "620.00")]
++    )
++    invoice = generate_march(ledger, schedule)
++    assert [line.description for line in invoice.lines] == [
++        "Retainer 2025-03-01 to 2025-03-16",
++        "Retainer 2025-03-17 to 2025-03-31",
++    ]
++    assert [line.tax_rate for line in invoice.lines] == [Decimal("0.20"), Decimal("0.20")]
++
++
++def test_a_fully_billed_single_part_charges_the_plan_amount(ledger):
++    [invoice] = RecurringBiller(ledger).generate(
++        make_schedule(), date(2025, 1, 31), date(2025, 1, 31)
++    )
++    assert [line.unit_price for line in invoice.lines] == [usd("100.00")]
++    assert invoice.subtotal() == usd("100.00")
++    assert invoice.total() == usd("100.00")
++
++
++def test_a_schedule_that_ends_on_the_periods_last_day_bills_the_whole_amount(ledger):
++    schedule = make_schedule(ends_on=date(2025, 2, 27))
++    created = RecurringBiller(ledger).generate(schedule, date(2025, 1, 1), date(2025, 12, 31))
++    assert len(created) == 1
++    assert line_summary(created[0]) == [("Retainer 2025-01-31 to 2025-02-27", Decimal("100.00"))]
++
++
++def test_a_schedule_that_ends_inside_a_period_bills_a_share_of_it(ledger):
++    schedule = make_schedule(ends_on=date(2025, 2, 13))
++    created = RecurringBiller(ledger).generate(schedule, date(2025, 1, 1), date(2025, 12, 31))
++    assert len(created) == 1
++    assert line_summary(created[0]) == [("Retainer 2025-01-31 to 2025-02-13", Decimal("50.00"))]
++
++
++def test_parts_at_different_amounts_are_priced_by_their_days(ledger):
++    invoice = generate_march(ledger, march_schedule(changes=[(date(2025, 3, 17), "620.00")]))
++    assert [price for _, price in line_summary(invoice)] == [Decimal("160.00"), Decimal("300.00")]
++
++
++def test_each_part_is_rounded_on_its_own(ledger):
++    schedule = make_schedule(anchor=date(2025, 2, 1), amount="100.00")
++    schedule.change_amount(date(2025, 2, 11), usd("200.00"))
++    [invoice] = RecurringBiller(ledger).generate(schedule, date(2025, 2, 1), date(2025, 2, 28))
++    assert [price for _, price in line_summary(invoice)] == [Decimal("35.71"), Decimal("128.57")]
++    assert invoice.subtotal() == usd("164.28")
++
++
++def test_halves_round_up(ledger):
++    schedule = make_schedule(anchor=date(2025, 4, 1), amount="0.15", ends_on=date(2025, 4, 1))
++    [invoice] = RecurringBiller(ledger).generate(schedule, date(2025, 4, 1), date(2025, 4, 30))
++    assert [line.unit_price.amount for line in invoice.lines] == [Decimal("0.01")]
++
++
++def test_merged_parts_are_priced_as_one_part(ledger):
++    schedule = march_schedule(
++        changes=[(date(2025, 3, 11), "620.00"), (date(2025, 3, 21), "620.00")]
++    )
++    invoice = generate_march(ledger, schedule)
++    assert [price for _, price in line_summary(invoice)] == [Decimal("100.00"), Decimal("420.00")]
++
++
++def test_three_parts_around_a_change_and_back(ledger):
++    schedule = march_schedule(
++        changes=[(date(2025, 3, 11), "620.00"), (date(2025, 3, 21), "310.00")]
++    )
++    invoice = generate_march(ledger, schedule)
++    assert [price for _, price in line_summary(invoice)] == [
++        Decimal("100.00"),
++        Decimal("200.00"),
++        Decimal("110.00"),
++    ]
++
++
++def test_changes_added_in_any_order_give_the_same_invoice():
++    changes = [(date(2025, 3, 11), "620.00"), (date(2025, 3, 21), "310.00")]
++    results = []
++    for ordered in (changes, list(reversed(changes))):
++        book = Ledger()
++        book.add_customer(Customer("acme", "Acme Corp"))
++        results.append(generate_march(book, march_schedule(changes=ordered)).lines)
++    assert results[0] == results[1]
++    assert len(results[0]) == 3
++
++
++def test_a_change_on_the_last_billed_day_bills_that_day_as_its_own_share(ledger):
++    schedule = march_schedule(ends_on=date(2025, 3, 20), changes=[(date(2025, 3, 20), "620.00")])
++    invoice = generate_march(ledger, schedule)
++    assert [price for _, price in line_summary(invoice)] == [Decimal("190.00"), Decimal("20.00")]
++
++
++def test_a_taxed_line_is_taxed_on_its_own_rounded_amount(ledger):
++    [invoice] = RecurringBiller(ledger).generate(
++        make_schedule(tax_rate=Decimal("0.20")), date(2025, 1, 31), date(2025, 1, 31)
++    )
++    assert invoice.subtotal() == usd("100.00")
++    assert invoice.tax_total() == usd("20.00")
++    assert invoice.total() == usd("120.00")
++
++
++def test_running_the_same_range_again_creates_nothing(ledger):
++    schedule = make_schedule()
++    biller = RecurringBiller(ledger)
++    first = biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    assert biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31)) == []
++    assert list(ledger.invoices) == first
++
++
++def test_an_overlapping_range_creates_only_the_missing_periods(ledger):
++    schedule = make_schedule()
++    biller = RecurringBiller(ledger)
++    biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    second = biller.generate(schedule, date(2025, 2, 1), date(2025, 5, 31))
++    assert [(invoice.number, invoice.issue_date) for invoice in second] == [
++        ("INV-0004", date(2025, 4, 30)),
++        ("INV-0005", date(2025, 5, 31)),
++    ]
++    assert len(ledger.invoices) == 5
++
++
++def test_another_biller_and_another_schedule_object_with_the_same_id_are_skipped(ledger):
++    RecurringBiller(ledger).generate(make_schedule(), date(2025, 1, 1), date(2025, 3, 31))
++    other = make_schedule(amount="999.00")
++    assert RecurringBiller(ledger).generate(other, date(2025, 1, 1), date(2025, 3, 31)) == []
++    assert len(ledger.invoices) == 3
++
++
++def test_a_different_schedule_id_bills_the_same_customer_and_dates_again(ledger):
++    RecurringBiller(ledger).generate(make_schedule(), date(2025, 1, 1), date(2025, 3, 31))
++    second = RecurringBiller(ledger).generate(
++        make_schedule(schedule_id="sched-2"), date(2025, 1, 1), date(2025, 3, 31)
++    )
++    assert [invoice.number for invoice in second] == ["INV-0004", "INV-0005", "INV-0006"]
++    assert len(ledger.invoices) == 6
++
++
++def test_a_different_ledger_has_its_own_record(ledger):
++    schedule = make_schedule()
++    RecurringBiller(ledger).generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    other = Ledger()
++    other.add_customer(Customer("acme", "Acme Corp"))
++    created = RecurringBiller(other).generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    assert [invoice.number for invoice in created] == ["INV-0001", "INV-0002", "INV-0003"]
++    assert len(other.invoices) == 3
++
++
++def test_a_voided_invoice_is_not_replaced(ledger):
++    schedule = make_schedule()
++    biller = RecurringBiller(ledger)
++    [first, *_] = biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31))
++    first.void()
++    assert biller.generate(schedule, date(2025, 1, 1), date(2025, 3, 31)) == []
++    assert first.voided
++    assert len(ledger.invoices) == 3
++
++
++def test_a_later_plan_change_does_not_touch_generated_invoices(ledger):
++    schedule = march_schedule()
++    invoice = generate_march(ledger, schedule)
++    lines_before, total_before = invoice.lines, invoice.total()
++    schedule.change_amount(date(2025, 3, 17), usd("620.00"))
++    assert RecurringBiller(ledger).generate(schedule, date(2025, 3, 1), date(2025, 3, 31)) == []
++    assert invoice.lines == lines_before
++    assert invoice.total() == total_before
++    assert len(ledger.invoices) == 1
+diff --git a/tests/test_recurring_schedule.py b/tests/test_recurring_schedule.py
+new file mode 100644
+index 0000000..a2e0746
+--- /dev/null
++++ b/tests/test_recurring_schedule.py
+@@ -0,0 +1,212 @@
++from datetime import date
++from decimal import Decimal
++
++import pytest
++
++from ledgerlite import BillingPeriod, CurrencyMismatchError, RecurringSchedule, ScheduleError
++
++from support import eur, usd
++
++
++def make_schedule(anchor=date(2025, 1, 31), amount="100.00", **kwargs):
++    return RecurringSchedule("sched-1", "acme", "Retainer", anchor, usd(amount), **kwargs)
++
++
++def starts(periods):
++    return [period.start for period in periods]
++
++
++def test_a_schedule_anchored_on_the_31st_returns_to_the_31st_after_a_short_month():
++    schedule = make_schedule()
++    assert [schedule.period(k) for k in range(4)] == [
++        BillingPeriod(date(2025, 1, 31), date(2025, 2, 27)),
++        BillingPeriod(date(2025, 2, 28), date(2025, 3, 30)),
++        BillingPeriod(date(2025, 3, 31), date(2025, 4, 29)),
++        BillingPeriod(date(2025, 4, 30), date(2025, 5, 30)),
++    ]
++
++
++def test_a_leap_day_anchor_lands_on_the_last_day_of_february_in_other_years():
++    schedule = make_schedule(anchor=date(2024, 2, 29))
++    assert schedule.period(12).start == date(2025, 2, 28)
++
++
++def test_an_anchor_on_the_first_of_the_month_gives_calendar_months():
++    schedule = make_schedule(anchor=date(2025, 1, 1))
++    assert schedule.period(0) == BillingPeriod(date(2025, 1, 1), date(2025, 1, 31))
++    assert schedule.period(1) == BillingPeriod(date(2025, 2, 1), date(2025, 2, 28))
++
++
++def test_days_count_both_ends():
++    schedule = make_schedule()
++    assert schedule.period(0).days == 28
++    assert schedule.period(1).days == 31
++
++
++def test_a_schedule_that_ends_inside_a_period_still_reports_the_full_period():
++    schedule = make_schedule(ends_on=date(2025, 3, 10))
++    period = schedule.period(1)
++    assert (period.start, period.end) == (date(2025, 2, 28), date(2025, 3, 30))
++    assert period.days == 31
++
++
++def test_a_period_inside_the_schedule_is_returned():
++    assert make_schedule().period(0).start == date(2025, 1, 31)
++
++
++def test_a_negative_index_is_refused():
++    with pytest.raises(ValueError):
++        make_schedule().period(-1)
++
++
++def test_a_period_that_would_start_after_the_last_day_is_refused():
++    with pytest.raises(ValueError):
++        make_schedule(ends_on=date(2025, 3, 15)).period(2)
++
++
++def test_a_period_that_starts_on_the_last_day_exists():
++    schedule = make_schedule(ends_on=date(2025, 3, 31))
++    assert schedule.period(2).start == date(2025, 3, 31)
++
++
++def test_both_ends_of_the_range_are_inclusive():
++    found = make_schedule().periods(date(2025, 1, 31), date(2025, 3, 31))
++    assert starts(found) == [date(2025, 1, 31), date(2025, 2, 28), date(2025, 3, 31)]
++
++
++def test_a_period_that_started_before_the_range_is_left_out():
++    found = make_schedule().periods(date(2025, 2, 1), date(2025, 3, 31))
++    assert starts(found) == [date(2025, 2, 28), date(2025, 3, 31)]
++
++
++def test_a_range_before_the_anchor_finds_only_the_periods_that_exist():
++    found = make_schedule().periods(date(2024, 1, 1), date(2025, 2, 28))
++    assert starts(found) == [date(2025, 1, 31), date(2025, 2, 28)]
++
++
++def test_periods_after_the_last_day_are_left_out():
++    schedule = make_schedule(ends_on=date(2025, 3, 15))
++    found = schedule.periods(date(2025, 1, 1), date(2025, 12, 31))
++    assert starts(found) == [date(2025, 1, 31), date(2025, 2, 28)]
++
++
++def test_a_range_with_no_period_start_is_empty():
++    assert make_schedule().periods(date(2025, 2, 1), date(2025, 2, 27)) == []
++
++
++def test_a_range_that_ends_before_it_starts_is_refused():
++    with pytest.raises(ValueError):
++        make_schedule().periods(date(2025, 3, 1), date(2025, 2, 28))
++
++
++def test_creation_values_can_be_read_back():
++    schedule = RecurringSchedule(
++        "sched-9",
++        "blue",
++        "Hosting",
++        date(2025, 4, 15),
++        usd("25.00"),
++        tax_rate=Decimal("0.20"),
++        ends_on=date(2025, 12, 31),
++    )
++    assert schedule.schedule_id == "sched-9"
++    assert schedule.customer_id == "blue"
++    assert schedule.description == "Hosting"
++    assert schedule.anchor == date(2025, 4, 15)
++    assert schedule.tax_rate == Decimal("0.20")
++    assert schedule.ends_on == date(2025, 12, 31)
++
++
++def test_defaults_apply_when_the_optional_values_are_left_out():
++    schedule = make_schedule()
++    assert schedule.tax_rate == Decimal("0")
++    assert schedule.ends_on is None
++
++
++@pytest.mark.parametrize("amount", ["0.00", "-5.00"])
++def test_a_zero_or_negative_amount_is_refused_at_creation(amount):
++    with pytest.raises(ScheduleError):
++        make_schedule(amount=amount)
++
++
++def test_a_last_day_before_the_anchor_is_refused():
++    with pytest.raises(ScheduleError):
++        make_schedule(anchor=date(2025, 3, 1), ends_on=date(2025, 2, 28))
++
++
++def test_a_last_day_on_the_anchor_is_allowed():
++    schedule = make_schedule(anchor=date(2025, 3, 1), ends_on=date(2025, 3, 1))
++    assert schedule.period(0).start == date(2025, 3, 1)
++    with pytest.raises(ValueError):
++        schedule.period(1)
++
++
++def test_a_schedule_without_a_last_day_never_ends():
++    assert make_schedule().period(600).start == date(2075, 1, 31)
++
++
++def test_an_effective_date_before_the_anchor_is_refused_and_changes_nothing():
++    schedule = make_schedule()
++    with pytest.raises(ScheduleError):
++        schedule.change_amount(date(2025, 1, 30), usd("500.00"))
++    for day in (date(2025, 1, 30), date(2025, 1, 31), date(2025, 6, 1)):
++        assert schedule.amount_on(day) == usd("100.00")
++
++
++def test_a_change_on_the_anchor_is_allowed():
++    schedule = make_schedule()
++    schedule.change_amount(date(2025, 1, 31), usd("150.00"))
++    assert schedule.amount_on(date(2025, 1, 31)) == usd("150.00")
++
++
++@pytest.mark.parametrize("amount", ["0.00", "-1.00"])
++def test_a_zero_or_negative_change_is_refused_and_changes_nothing(amount):
++    schedule = make_schedule()
++    with pytest.raises(ScheduleError):
++        schedule.change_amount(date(2025, 3, 1), usd(amount))
++    assert schedule.amount_on(date(2025, 3, 1)) == usd("100.00")
++
++
++def test_an_amount_in_another_currency_is_refused_with_a_schedule_error():
++    schedule = make_schedule()
++    with pytest.raises(ScheduleError) as raised:
++        schedule.change_amount(date(2025, 3, 1), eur("90.00"))
++    assert not isinstance(raised.value, CurrencyMismatchError)
++    assert schedule.amount_on(date(2025, 3, 1)) == usd("100.00")
++
++
++def test_a_second_change_on_the_same_day_replaces_the_first():
++    schedule = make_schedule()
++    schedule.change_amount(date(2025, 3, 1), usd("200.00"))
++    schedule.change_amount(date(2025, 3, 1), usd("300.00"))
++    assert schedule.amount_on(date(2025, 2, 28)) == usd("100.00")
++    assert schedule.amount_on(date(2025, 3, 1)) == usd("300.00")
++    assert schedule.amount_on(date(2025, 3, 2)) == usd("300.00")
++
++
++def test_before_any_change_the_original_amount_applies():
++    schedule = make_schedule(amount="100.00")
++    schedule.change_amount(date(2025, 3, 1), usd("200.00"))
++    assert schedule.amount_on(date(2025, 2, 28)) == usd("100.00")
++    assert schedule.amount_on(date(2024, 12, 1)) == usd("100.00")
++
++
++def test_a_change_takes_effect_on_its_own_date():
++    schedule = make_schedule()
++    schedule.change_amount(date(2025, 3, 1), usd("200.00"))
++    assert schedule.amount_on(date(2025, 2, 28)) == usd("100.00")
++    assert schedule.amount_on(date(2025, 3, 1)) == usd("200.00")
++    assert schedule.amount_on(date(2025, 3, 2)) == usd("200.00")
++
++
++@pytest.mark.parametrize("reverse", [False, True])
++def test_the_latest_change_on_or_before_the_day_wins_whatever_order_changes_were_added_in(
++    reverse,
++):
++    schedule = make_schedule(anchor=date(2025, 3, 1), amount="310.00")
++    changes = [(date(2025, 3, 11), usd("620.00")), (date(2025, 3, 21), usd("930.00"))]
++    for effective, amount in reversed(changes) if reverse else changes:
++        schedule.change_amount(effective, amount)
++    assert schedule.amount_on(date(2025, 3, 15)) == usd("620.00")
++    assert schedule.amount_on(date(2025, 3, 21)) == usd("930.00")
++    assert schedule.amount_on(date(2025, 3, 30)) == usd("930.00")

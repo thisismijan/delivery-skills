@@ -115,6 +115,31 @@ Three habits keep that output small:
   under 12 hours old and not empty, so a run reuses it instead of listing every
   host tool again.
 
+## Red gate verdicts
+
+A red gate report's `evaluation.kind` says why the gate passed or refused, so
+a skill can route on it without parsing the reason. The gate is satisfied only
+when the new tests load, run, and fail on an assertion.
+
+| Kind | Meaning |
+|---|---|
+| `satisfied` | The named new tests ran and an assertion failed |
+| `did-not-load` | A test file failed to import or compile, so no assertion ran. The gate detects this for pytest, javac with Maven or Gradle, bun, jest, vitest, go, and cargo |
+| `passed-without-implementation` | The new tests passed before any implementation exists |
+| `unexpected-exit` | The command exited with something other than 0 or 1 |
+| `unnamed` | The output never named an expected test file |
+| `no-assertion` | Nothing in the output shows an assertion failing |
+| `timed-out` | The command ran past its timeout |
+| `no-expected-tests` | The command listed no expected test paths |
+
+An expected test counts as named when the output holds its relative path, its
+absolute path under the gate's working directory, or, for a file under
+`src/test/java` or `src/test/kotlin`, its fully qualified class name.
+
+`/execute` answers `did-not-load` once. The test writer declares the
+interface the tests call, each body only raising not-implemented, and the gate
+runs again. Every other refusal stops the run.
+
 ## Review rounds
 
 ```text

@@ -2853,9 +2853,18 @@ test("execute names when to read each reference file it moved out", () => {
 		"do not dispatch the implementer for that test; read `reference/test-contradicts-spec.md`",
 		"read `reference/held-out-samples.md` once the green gate passes",
 		"**`fix`** or **`escalate`** → read `reference/verdict-routes.md`",
+		"Non-zero → follow `reference/red-gate.md`",
 	]) {
 		expect(flat).toContain(pointer);
 	}
+	const redGate = read("../skills/execute/reference/red-gate.md");
+	expect(redGate).toContain(
+		"## `did-not-load`, on the first red run of the change",
+	);
+	expect(redGate).toContain("## Every other kind, or a second `did-not-load`");
+	expect(read("agents/test-writer.md")).toContain(
+		"- **Scaffold:** each production file and the symbols you declared in it, or `none`.",
+	);
 	expect(executeScriptedEdit).toContain("## Before the test writer");
 	expect(executeScriptedEdit).toContain("## Before an implementer dispatch");
 	const moved = readdirSync(join(ROOT, "../skills/execute/reference"));

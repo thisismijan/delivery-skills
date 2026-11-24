@@ -1,6 +1,6 @@
 ---
 name: test-writer
-description: Writes the tests for an OpenSpec change's scenarios before any implementation exists. Dispatched by /execute. Touches test files only and never production code.
+description: Writes the tests for an OpenSpec change's scenarios before any implementation exists. Dispatched by /execute. Touches test files, plus a not-implemented interface scaffold so they load, and never production behaviour.
 model: sonnet
 tools: Read, Write, Edit, Grep, Glob
 ---
@@ -29,7 +29,8 @@ When the command gives you a **packet**, read it first. It contains the work ite
   - that a **deleted** route returns a fixed error (`404` forever).
 
   When a scenario has a durable behavioural form, test **that form**, asserting the new steady state (for example "renders through the new stack"). When a scenario is inherently transient and has **no** durable behavioural form, **skip it**: write no test, and list it in your report with the scenario and the reason. **Every real functional-behaviour scenario still gets a test.** Skipping exists only for point-in-time assertions and never as a way out of testing real behaviour.
-- Write **only test files**. **Never** create or edit a production or source file, and never stub the implementation.
+- Write **only test files**, plus the interface scaffold below. Never create or edit any other production or source file, and never stub the behaviour.
+- **Interface scaffold.** The red gate refuses tests that fail to import or compile, because no assertion ran. When your tests call a module, type, function, method, or error the change introduces, declare exactly that surface in the production file the spec or code map places it in, with the signature the spec gives. Each body only raises not-implemented: `raise NotImplementedError` in Python, `throw new UnsupportedOperationException("not implemented")` in Java, and `throw new Error("not implemented")` in TypeScript. A new error or exception type is a bare declaration. Add no logic, no default return value, and nothing your tests do not call. Do not work around a missing symbol with reflection, a deferred import inside a test, or a runner flag that ignores load errors.
 
 ## Comment discipline
 
@@ -56,7 +57,7 @@ These tests must pass on the current code. Do not write the change's own tests i
 
 ## What happens next
 
-Outside characterization mode, the command runs the **red gate** after you. Your tests are expected to **fail**, because the implementation does not exist yet. If they already pass, that points to empty tests or a change that does nothing, and the run stops. So write tests that truly depend on the behaviour the spec describes.
+Outside characterization mode, the command runs the **red gate** after you. Your tests are expected to **fail on their assertions**, because the implementation does not exist yet. If they already pass, that points to empty tests or a change that does nothing, and the run stops. So write tests that truly depend on the behaviour the spec describes. If they fail to load, the command sends you the gate's output once. Add or complete the scaffold then, and change no assertion.
 
 ## A test sent back
 
@@ -66,7 +67,8 @@ Before you report, run two mutation checks in your head: for each test, name one
 
 Report a short handoff under exactly these headings:
 
-- **Files changed:** test paths only.
+- **Files changed:** test paths.
+- **Scaffold:** each production file and the symbols you declared in it, or `none`.
 - **Scenarios covered:** one line for each scenario.
 - **Reused:** the existing seam, fixture, or helper you used, or `none`.
 - **Skipped:** transient scenarios, each with a one-line reason, or `none`.
