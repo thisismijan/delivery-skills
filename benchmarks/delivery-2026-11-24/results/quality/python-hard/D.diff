@@ -1,0 +1,458 @@
+diff --git a/src/ledgerlite/errors.py b/src/ledgerlite/errors.py
+index c0b8b54..0ed613b 100644
+--- a/src/ledgerlite/errors.py
++++ b/src/ledgerlite/errors.py
+@@ -6,6 +6,8 @@ so callers can catch the whole family in one place.
+ 
+ from __future__ import annotations
+ 
++from datetime import date
++
+ 
+ class LedgerError(Exception):
+     """Base class for every error ledgerlite raises deliberately."""
+@@ -52,6 +54,15 @@ class PaymentError(LedgerError):
+     """A payment could not be recorded against an invoice."""
+ 
+ 
++class MissingRateError(LedgerError):
++    """No exchange rate exists on or before the requested date."""
++
++    def __init__(self, currency: str, on: date) -> None:
++        super().__init__(f"no exchange rate for {currency} on or before {on}")
++        self.currency = currency
++        self.on = on
++
++
+ class CsvImportError(LedgerError):
+     """A CSV file of line items could not be read.
+ 
+diff --git a/src/ledgerlite/fx.py b/src/ledgerlite/fx.py
+new file mode 100644
+index 0000000..477d592
+--- /dev/null
++++ b/src/ledgerlite/fx.py
+@@ -0,0 +1,51 @@
++"""Exchange rates into a home currency."""
++
++from __future__ import annotations
++
++from dataclasses import dataclass, field
++from datetime import date
++from decimal import Decimal
++
++from ledgerlite.errors import MissingRateError
++from ledgerlite.money import Money, round_half_up, validate_currency
++
++
++@dataclass
++class RateTable:
++    """Rates converting foreign currencies into one base currency."""
++
++    base_currency: str
++    _rates: dict[tuple[str, date], Decimal] = field(default_factory=dict)
++
++    def __init__(self, base_currency: str) -> None:
++        self.base_currency = validate_currency(base_currency)
++        self._rates = {}
++
++    def add_rate(self, currency: str, on: date, rate: Decimal) -> None:
++        currency = validate_currency(currency)
++        if currency == self.base_currency:
++            raise ValueError(f"cannot store a rate for the base currency {currency}")
++        if rate <= 0:
++            raise ValueError(f"rate must be positive, got {rate}")
++        self._rates[(currency, on)] = rate
++
++    def rate_for(self, currency: str, on: date) -> Decimal:
++        currency = validate_currency(currency)
++        if currency == self.base_currency:
++            return Decimal("1")
++        best: date | None = None
++        best_rate: Decimal | None = None
++        for (stored_currency, stored_on), stored_rate in self._rates.items():
++            if stored_currency != currency or stored_on > on:
++                continue
++            if best is None or stored_on > best:
++                best = stored_on
++                best_rate = stored_rate
++        if best_rate is None:
++            raise MissingRateError(currency, on)
++        return best_rate
++
++    def convert(self, money: Money, on: date) -> Money:
++        rate = self.rate_for(money.currency, on)
++        amount = round_half_up(money.amount * rate)
++        return Money(amount, self.base_currency)
+\ No newline at end of file
+diff --git a/src/ledgerlite/reports.py b/src/ledgerlite/reports.py
+index 53ca5ad..40ba9b4 100644
+--- a/src/ledgerlite/reports.py
++++ b/src/ledgerlite/reports.py
+@@ -5,9 +5,10 @@ from __future__ import annotations
+ from dataclasses import dataclass
+ from datetime import date
+ 
++from ledgerlite.fx import RateTable
+ from ledgerlite.invoice import InvoiceStatus
+ from ledgerlite.ledger import Ledger
+-from ledgerlite.money import Money, validate_currency
++from ledgerlite.money import Money, validate_currency, sum_money
+ 
+ 
+ @dataclass(frozen=True)
+@@ -43,6 +44,52 @@ def outstanding_balances(ledger: Ledger) -> list[OutstandingBalance]:
+     return rows
+ 
+ 
++@dataclass(frozen=True)
++class CustomerRevenue:
++    customer_id: str
++    customer_name: str
++    total: Money
++    payment_count: int
++
++
++@dataclass(frozen=True)
++class MonthlyRevenueReport:
++    year: int
++    month: int
++    currency: str
++    rows: tuple[CustomerRevenue, ...]
++    total: Money
++
++
++def monthly_revenue(
++    ledger: Ledger, year: int, month: int, rates: RateTable
++) -> MonthlyRevenueReport:
++    if month < 1 or month > 12:
++        raise ValueError(f"month must be between 1 and 12, got {month}")
++
++    totals: dict[str, tuple[Money, int]] = {}
++    for payment in ledger.payments:
++        if payment.received_on.year != year or payment.received_on.month != month:
++            continue
++        invoice = ledger.invoice(payment.invoice_number)
++        converted = rates.convert(payment.amount, payment.received_on)
++        existing = totals.get(invoice.customer_id)
++        if existing is None:
++            totals[invoice.customer_id] = (converted, 1)
++        else:
++            totals[invoice.customer_id] = (existing[0] + converted, existing[1] + 1)
++
++    rows = []
++    for customer_id, (total, count) in totals.items():
++        customer = ledger.customer(customer_id)
++        rows.append(CustomerRevenue(customer_id, customer.name, total, count))
++    rows.sort(key=lambda row: (-row.total.amount, row.customer_id))
++
++    base = rates.base_currency
++    report_total = sum_money((row.total for row in rows), base)
++    return MonthlyRevenueReport(year, month, base, tuple(rows), report_total)
++
++
+ def payments_by_month(ledger: Ledger, year: int, currency: str) -> dict[int, Money]:
+     """Cash received in ``currency`` in each month of ``year``.
+ 
+diff --git a/tests/support.py b/tests/support.py
+index 9af1a45..bfc7607 100644
+--- a/tests/support.py
++++ b/tests/support.py
+@@ -7,3 +7,7 @@ def usd(amount: str) -> Money:
+ 
+ def eur(amount: str) -> Money:
+     return Money.of(amount, "EUR")
++
++
++def gbp(amount: str) -> Money:
++    return Money.of(amount, "GBP")
+diff --git a/tests/test_errors.py b/tests/test_errors.py
+new file mode 100644
+index 0000000..76f501d
+--- /dev/null
++++ b/tests/test_errors.py
+@@ -0,0 +1,47 @@
++"""Pins deliberate error types raised by ledgerlite today."""
++
++import pytest
++
++from ledgerlite.errors import (
++    CurrencyMismatchError,
++    CsvImportError,
++    DuplicateCustomerError,
++    LedgerError,
++    UnknownCustomerError,
++    UnknownInvoiceError,
++)
++
++
++def test_ledger_error_is_an_exception():
++    assert issubclass(LedgerError, Exception)
++
++
++def test_currency_mismatch_records_expected_and_actual():
++    error = CurrencyMismatchError("USD", "EUR")
++    assert error.expected == "USD"
++    assert error.actual == "EUR"
++    assert "USD" in str(error)
++    assert "EUR" in str(error)
++
++
++def test_unknown_customer_records_customer_id():
++    error = UnknownCustomerError("missing")
++    assert error.customer_id == "missing"
++    assert "missing" in str(error)
++
++
++def test_unknown_invoice_records_invoice_number():
++    error = UnknownInvoiceError("INV-0099")
++    assert error.number == "INV-0099"
++
++
++def test_duplicate_customer_records_customer_id():
++    error = DuplicateCustomerError("acme")
++    assert error.customer_id == "acme"
++
++
++def test_csv_import_error_records_line_and_message():
++    error = CsvImportError(4, "bad amount")
++    assert error.line == 4
++    assert error.message == "bad amount"
++    assert "line 4" in str(error)
+\ No newline at end of file
+diff --git a/tests/test_fx.py b/tests/test_fx.py
+new file mode 100644
+index 0000000..bca2525
+--- /dev/null
++++ b/tests/test_fx.py
+@@ -0,0 +1,90 @@
++from datetime import date
++from decimal import Decimal
++
++import pytest
++
++from support import eur, usd
++
++
++def test_rate_table_rejects_invalid_base_currency():
++    from ledgerlite.fx import RateTable
++
++    with pytest.raises(ValueError):
++        RateTable("usd")
++
++
++def test_base_currency_rate_is_one_without_stored_rates():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    assert rates.rate_for("USD", date(2025, 3, 15)) == Decimal("1")
++    assert rates.convert(usd("42.50"), date(2025, 3, 15)) == usd("42.50")
++
++
++def test_weekend_uses_latest_earlier_business_day_rate():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 7), Decimal("1.10"))
++    converted = rates.convert(eur("100"), date(2025, 3, 9))
++    assert converted == usd("110.00")
++
++
++def test_future_dated_rate_is_not_used():
++    from ledgerlite.errors import MissingRateError
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 20), Decimal("1.20"))
++    with pytest.raises(MissingRateError) as caught:
++        rates.rate_for("EUR", date(2025, 3, 10))
++    assert caught.value.currency == "EUR"
++    assert caught.value.on == date(2025, 3, 10)
++
++
++def test_unknown_currency_on_date_raises_missing_rate_error():
++    from ledgerlite.errors import LedgerError, MissingRateError
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    with pytest.raises(MissingRateError) as caught:
++        rates.convert(eur("10"), date(2025, 3, 1))
++    assert caught.value.currency == "EUR"
++    assert caught.value.on == date(2025, 3, 1)
++    assert isinstance(caught.value, LedgerError)
++
++
++def test_convert_rounds_half_up_to_cents():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.005"))
++    converted = rates.convert(eur("10"), date(2025, 3, 1))
++    assert converted == usd("10.05")
++
++
++def test_zero_or_negative_rate_refused():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    with pytest.raises(ValueError):
++        rates.add_rate("EUR", date(2025, 3, 1), Decimal("0"))
++    with pytest.raises(ValueError):
++        rates.add_rate("EUR", date(2025, 3, 2), Decimal("-1"))
++
++
++def test_adding_rate_for_base_currency_refused():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    with pytest.raises(ValueError):
++        rates.add_rate("USD", date(2025, 3, 1), Decimal("1"))
++
++
++def test_duplicate_date_replaces_earlier_rate():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.10"))
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.25"))
++    assert rates.rate_for("EUR", date(2025, 3, 1)) == Decimal("1.25")
+\ No newline at end of file
+diff --git a/tests/test_reports.py b/tests/test_reports.py
+index e492e44..d5946df 100644
+--- a/tests/test_reports.py
++++ b/tests/test_reports.py
+@@ -1,11 +1,13 @@
+ from datetime import date
+ from decimal import Decimal
+ 
++import pytest
++
+ from ledgerlite import Customer, LineItem
+ from ledgerlite.render import render_invoice
+ from ledgerlite.reports import customer_statement, outstanding_balances, payments_by_month
+ 
+-from support import eur, usd
++from support import eur, gbp, usd
+ 
+ 
+ def test_outstanding_balances_group_by_customer_and_currency(ledger, issued, design_line):
+@@ -58,3 +60,119 @@ def test_render_invoice(ledger, issued):
+     assert text.startswith("Invoice INV-0001\nBill to: Acme Corp\n")
+     assert "Design work x 10" in text
+     assert text.splitlines()[-1].split() == ["Balance", "due", "1,000.00"]
++
++
++def _march_rates():
++    from ledgerlite.fx import RateTable
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.10"))
++    rates.add_rate("GBP", date(2025, 3, 1), Decimal("1.25"))
++    return rates
++
++
++def test_monthly_revenue_ignores_payments_in_other_months(ledger, issued, design_line):
++    from ledgerlite.reports import monthly_revenue
++
++    rates = _march_rates()
++    ledger.record_payment(issued.number, usd("100"), date(2025, 3, 10))
++    ledger.record_payment(issued.number, usd("50"), date(2025, 4, 1))
++    report = monthly_revenue(ledger, 2025, 3, rates)
++    assert report.total == usd("100.00")
++    assert report.rows[0].payment_count == 1
++
++
++def test_monthly_revenue_converts_and_rounds_each_payment_before_summing(ledger, issued, design_line):
++    from ledgerlite.fx import RateTable
++    from ledgerlite.reports import monthly_revenue
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.005"))
++    first_euro = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Copy", Decimal("1"), eur("10"))], currency="EUR"
++    )
++    second_euro = ledger.create_invoice(
++        "acme", date(2025, 3, 2), [LineItem("Edit", Decimal("1"), eur("10"))], currency="EUR"
++    )
++    ledger.record_payment(issued.number, usd("10"), date(2025, 3, 5))
++    ledger.record_payment(first_euro.number, eur("10"), date(2025, 3, 6))
++    ledger.record_payment(second_euro.number, eur("10"), date(2025, 3, 7))
++    report = monthly_revenue(ledger, 2025, 3, rates)
++    acme = next(row for row in report.rows if row.customer_id == "acme")
++    assert acme.total == usd("30.10")
++
++
++def test_monthly_revenue_aggregates_payments_per_customer(ledger, issued, design_line):
++    from ledgerlite.reports import monthly_revenue
++
++    rates = _march_rates()
++    second = ledger.create_invoice("acme", date(2025, 3, 2), [design_line])
++    ledger.record_payment(issued.number, usd("40"), date(2025, 3, 3))
++    ledger.record_payment(second.number, usd("80"), date(2025, 3, 4))
++    euro_only = ledger.create_invoice("blue", date(2025, 3, 2), [LineItem("Edit", Decimal("1"), eur("20"))])
++    ledger.record_payment(euro_only.number, eur("20"), date(2025, 3, 5))
++    report = monthly_revenue(ledger, 2025, 3, rates)
++    by_id = {row.customer_id: row for row in report.rows}
++    assert by_id["acme"].payment_count == 2
++    assert by_id["acme"].total == usd("120.00")
++    assert by_id["blue"].payment_count == 1
++    assert by_id["blue"].total == usd("22.00")
++
++
++def test_monthly_revenue_sorts_by_total_then_customer_id(ledger, design_line):
++    from ledgerlite.fx import RateTable
++    from ledgerlite.reports import monthly_revenue
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("2"))
++    ledger.add_customer(Customer("zebra", "Zebra LLC", currency="USD"))
++    ledger.add_customer(Customer("alpha", "Alpha LLC", currency="USD"))
++    z_inv = ledger.create_invoice("zebra", date(2025, 3, 1), [design_line])
++    a_inv = ledger.create_invoice("alpha", date(2025, 3, 1), [design_line])
++    ledger.record_payment(z_inv.number, usd("50"), date(2025, 3, 10))
++    ledger.record_payment(a_inv.number, usd("50"), date(2025, 3, 11))
++    euro = ledger.create_invoice("blue", date(2025, 3, 1), [LineItem("X", Decimal("1"), eur("100"))])
++    ledger.record_payment(euro.number, eur("100"), date(2025, 3, 12))
++    report = monthly_revenue(ledger, 2025, 3, rates)
++    assert [row.customer_id for row in report.rows] == ["blue", "alpha", "zebra"]
++
++
++def test_monthly_revenue_empty_month_has_zero_total_and_no_rows(ledger, issued):
++    from ledgerlite.reports import monthly_revenue
++
++    rates = _march_rates()
++    ledger.record_payment(issued.number, usd("25"), date(2025, 4, 1))
++    report = monthly_revenue(ledger, 2025, 3, rates)
++    assert report.rows == ()
++    assert report.total == usd("0")
++    assert report.currency == "USD"
++    assert report.year == 2025
++    assert report.month == 3
++
++
++def test_monthly_revenue_raises_when_any_in_month_payment_lacks_a_rate(ledger, issued):
++    from ledgerlite.errors import MissingRateError
++    from ledgerlite.fx import RateTable
++    from ledgerlite.reports import monthly_revenue
++
++    rates = RateTable("USD")
++    rates.add_rate("EUR", date(2025, 3, 1), Decimal("1.10"))
++    gbp_invoice = ledger.create_invoice(
++        "blue", date(2025, 3, 1), [LineItem("X", Decimal("1"), gbp("10"))], currency="GBP"
++    )
++    ledger.record_payment(issued.number, usd("10"), date(2025, 3, 5))
++    ledger.record_payment(gbp_invoice.number, gbp("10"), date(2025, 3, 6))
++    with pytest.raises(MissingRateError) as caught:
++        monthly_revenue(ledger, 2025, 3, rates)
++    assert caught.value.currency == "GBP"
++    assert caught.value.on == date(2025, 3, 6)
++
++
++def test_monthly_revenue_rejects_month_outside_calendar_range(ledger):
++    from ledgerlite.reports import monthly_revenue
++
++    rates = _march_rates()
++    with pytest.raises(ValueError):
++        monthly_revenue(ledger, 2025, 0, rates)
++    with pytest.raises(ValueError):
++        monthly_revenue(ledger, 2025, 13, rates)

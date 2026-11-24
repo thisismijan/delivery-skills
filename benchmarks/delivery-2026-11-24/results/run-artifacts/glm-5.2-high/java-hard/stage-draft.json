@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/java-hard/repo/openspec/changes/local-1-reservations-that-actually-hold-the-returned",
+  "branch": "local-1-reservations-that-actually-hold-the-returned",
+  "reason": "The ticket was good and feasible; the OpenSpec change is authored, verified, committed on its branch, and linked to LOCAL-1 via a spec-ready note, so it is ready for /execute."
+}

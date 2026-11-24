@@ -1,0 +1,533 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..5f407c7 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -6,7 +6,7 @@ import {
+   ValidationError,
+   WipLimitError,
+ } from "./errors";
+-import { EventLog } from "./events";
++import { EventLog, type HistoryOperation } from "./events";
+ import {
+   applyPatch,
+   cloneTask,
+@@ -40,6 +40,8 @@ export interface BoardOptions {
+   clock?: Clock;
+   /** Turns a task's creation number into its id. Defaults to `T-<number>`. */
+   idForNumber?: (taskNumber: number) => string;
++  /** Maximum number of operations kept for undo. Defaults to 100. */
++  historyLimit?: number;
+ }
+ 
+ /** Everything needed to rebuild a board. Tasks are listed column by column, top to bottom. */
+@@ -71,6 +73,16 @@ function validateWipLimit(limit: number | null | undefined): number | null {
+   return limit;
+ }
+ 
++function validateHistoryLimit(limit: number | undefined): number {
++  if (limit === undefined) {
++    return 100;
++  }
++  if (!Number.isInteger(limit) || limit < 0) {
++    throw new ValidationError(`history limit must be a non-negative integer, got ${limit}`);
++  }
++  return limit;
++}
++
+ function makeColumn(input: ColumnInput): Column {
+   if (!COLUMN_ID_PATTERN.test(input.id)) {
+     throw new ValidationError(`invalid column id: ${JSON.stringify(input.id)}`);
+@@ -82,13 +94,29 @@ function makeColumn(input: ColumnInput): Column {
+   return { id: input.id, name, wipLimit: validateWipLimit(input.wipLimit), done: input.done ?? false };
+ }
+ 
++interface TaskState {
++  tasks: Task[];
++  order: Map<string, string[]>;
++}
++
++interface HistoryEntry {
++  operation: HistoryOperation;
++  taskId: string;
++  before: TaskState;
++  after: TaskState;
++  eventAt: string;
++}
++
+ export class Board {
+   readonly events: EventLog;
+   private readonly clock: Clock;
+   private readonly idForNumber: (taskNumber: number) => string;
++  private readonly historyLimit: number;
+   private readonly columnList: Column[] = [];
+   private readonly order = new Map<string, string[]>();
+   private readonly tasks = new Map<string, Task>();
++  private readonly undoHistory: HistoryEntry[] = [];
++  private readonly redoHistory: HistoryEntry[] = [];
+   private nextNumber = 1;
+ 
+   constructor(columns: readonly ColumnInput[] = DEFAULT_COLUMNS, options: BoardOptions = {}) {
+@@ -97,6 +125,7 @@ export class Board {
+     }
+     this.clock = options.clock ?? systemClock;
+     this.idForNumber = options.idForNumber ?? defaultIdForNumber;
++    this.historyLimit = validateHistoryLimit(options.historyLimit);
+     this.events = new EventLog(this.clock);
+     for (const input of columns) {
+       this.insertColumn(makeColumn(input), this.columnList.length);
+@@ -145,6 +174,7 @@ export class Board {
+     }
+     this.insertColumn(column, position);
+     this.events.record({ type: "column.added", columnId: column.id });
++    this.clearHistory();
+     return { ...column };
+   }
+ 
+@@ -158,6 +188,7 @@ export class Board {
+       column.name = trimmed;
+       this.events.record({ type: "column.renamed", columnId, name: trimmed });
+     }
++    this.clearHistory();
+     return { ...column };
+   }
+ 
+@@ -169,6 +200,7 @@ export class Board {
+       column.wipLimit = next;
+       this.events.record({ type: "column.limit-changed", columnId, limit: next });
+     }
++    this.clearHistory();
+     return { ...column };
+   }
+ 
+@@ -184,6 +216,7 @@ export class Board {
+     this.columnList.splice(this.columnIndex(columnId), 1);
+     this.order.delete(columnId);
+     this.events.record({ type: "column.removed", columnId });
++    this.clearHistory();
+   }
+ 
+   // Tasks
+@@ -224,10 +257,45 @@ export class Board {
+     return this.requireColumn(this.requireTask(taskId).columnId).done;
+   }
+ 
++  canUndo(): boolean {
++    return this.undoHistory.length > 0;
++  }
++
++  canRedo(): boolean {
++    return this.redoHistory.length > 0;
++  }
++
++  undo(): boolean {
++    const entry = this.undoHistory.pop();
++    if (entry === undefined) {
++      return false;
++    }
++    this.restoreTaskState(entry.before);
++    this.redoHistory.push(entry);
++    this.events.record({ type: "history.undone", operation: entry.operation, taskId: entry.taskId });
++    return true;
++  }
++
++  redo(): boolean {
++    const entry = this.redoHistory.pop();
++    if (entry === undefined) {
++      return false;
++    }
++    this.restoreTaskState(entry.after);
++    this.undoHistory.push(entry);
++    this.events.record(
++      { type: "history.redone", operation: entry.operation, taskId: entry.taskId },
++      entry.eventAt,
++    );
++    return true;
++  }
++
+   /** Adds a task at the bottom of its column. */
+   createTask(input: NewTaskInput): Task {
+     const columnId = input.columnId ?? this.firstColumn().id;
+     const column = this.requireColumn(columnId);
++    this.assertRoomIn(column);
++    const before = this.captureTaskState();
+     const now = this.clock.now().toISOString();
+     const task: Task = {
+       id: "",
+@@ -245,12 +313,12 @@ export class Board {
+     if (this.tasks.has(task.id)) {
+       throw new DuplicateIdError("task", task.id);
+     }
+-    this.assertRoomIn(column);
+ 
+     this.nextNumber += 1;
+     this.tasks.set(task.id, task);
+     this.columnOrder(columnId).push(task.id);
+-    this.events.record({ type: "task.created", taskId: task.id, columnId });
++    const event = this.events.record({ type: "task.created", taskId: task.id, columnId });
++    this.recordHistory("create", task.id, before, event.at);
+     return cloneTask(task);
+   }
+ 
+@@ -261,9 +329,11 @@ export class Board {
+     if (changed.length === 0) {
+       return cloneTask(current);
+     }
++    const before = this.captureTaskState();
+     next.updatedAt = this.clock.now().toISOString();
+     this.tasks.set(taskId, next);
+-    this.events.record({ type: "task.edited", taskId, fields: changed });
++    const event = this.events.record({ type: "task.edited", taskId, fields: changed });
++    this.recordHistory("edit", taskId, before, event.at);
+     return cloneTask(next);
+   }
+ 
+@@ -289,21 +359,25 @@ export class Board {
+     if (from !== columnId) {
+       this.assertRoomIn(target);
+     }
++    const before = this.captureTaskState();
+ 
+     source.splice(sourceIndex, 1);
+     this.columnOrder(columnId).splice(index, 0, taskId);
+     const moved = { ...cloneTask(task), columnId, updatedAt: this.clock.now().toISOString() };
+     this.tasks.set(taskId, moved);
+-    this.events.record({ type: "task.moved", taskId, from, to: columnId, position: index });
++    const event = this.events.record({ type: "task.moved", taskId, from, to: columnId, position: index });
++    this.recordHistory("move", taskId, before, event.at);
+     return cloneTask(moved);
+   }
+ 
+   deleteTask(taskId: string): Task {
+     const task = this.requireTask(taskId);
++    const before = this.captureTaskState();
+     const column = this.columnOrder(task.columnId);
+     column.splice(column.indexOf(taskId), 1);
+     this.tasks.delete(taskId);
+-    this.events.record({ type: "task.deleted", taskId, columnId: task.columnId });
++    const event = this.events.record({ type: "task.deleted", taskId, columnId: task.columnId });
++    this.recordHistory("delete", taskId, before, event.at);
+     return cloneTask(task);
+   }
+ 
+@@ -358,4 +432,43 @@ export class Board {
+       throw new WipLimitError(column.id, column.wipLimit);
+     }
+   }
++
++  private captureTaskState(): TaskState {
++    return {
++      tasks: Array.from(this.tasks.values(), (task) => cloneTask(task)),
++      order: new Map(Array.from(this.order, ([columnId, taskIds]) => [columnId, [...taskIds]])),
++    };
++  }
++
++  private restoreTaskState(state: TaskState): void {
++    this.tasks.clear();
++    for (const task of state.tasks) {
++      this.tasks.set(task.id, cloneTask(task));
++    }
++    for (const [columnId, taskIds] of state.order) {
++      const order = this.columnOrder(columnId);
++      order.splice(0, order.length, ...taskIds);
++    }
++  }
++
++  private recordHistory(
++    operation: HistoryOperation,
++    taskId: string,
++    before: TaskState,
++    eventAt: string,
++  ): void {
++    if (this.historyLimit === 0) {
++      return;
++    }
++    this.redoHistory.splice(0);
++    this.undoHistory.push({ operation, taskId, before, after: this.captureTaskState(), eventAt });
++    if (this.undoHistory.length > this.historyLimit) {
++      this.undoHistory.shift();
++    }
++  }
++
++  private clearHistory(): void {
++    this.undoHistory.splice(0);
++    this.redoHistory.splice(0);
++  }
+ }
+diff --git a/src/events.ts b/src/events.ts
+index 547d762..1dbc1d3 100644
+--- a/src/events.ts
++++ b/src/events.ts
+@@ -1,11 +1,15 @@
+ import { systemClock, type Clock } from "./clock";
+ import type { EditableField } from "./task";
+ 
++export type HistoryOperation = "create" | "edit" | "move" | "delete";
++
+ export type BoardEvent =
+   | { type: "task.created"; taskId: string; columnId: string }
+   | { type: "task.edited"; taskId: string; fields: EditableField[] }
+   | { type: "task.moved"; taskId: string; from: string; to: string; position: number }
+   | { type: "task.deleted"; taskId: string; columnId: string }
++  | { type: "history.undone"; operation: HistoryOperation; taskId: string }
++  | { type: "history.redone"; operation: HistoryOperation; taskId: string }
+   | { type: "column.added"; columnId: string }
+   | { type: "column.renamed"; columnId: string; name: string }
+   | { type: "column.limit-changed"; columnId: string; limit: number | null }
+@@ -25,8 +29,8 @@ export class EventLog {
+ 
+   constructor(private readonly clock: Clock = systemClock) {}
+ 
+-  record(event: BoardEvent): RecordedEvent {
+-    const entry = { ...event, seq: this.nextSeq++, at: this.clock.now().toISOString() } as RecordedEvent;
++  record(event: BoardEvent, at: string = this.clock.now().toISOString()): RecordedEvent {
++    const entry = { ...event, seq: this.nextSeq++, at } as RecordedEvent;
+     this.recorded.push(entry);
+     for (const listener of [...this.listeners]) {
+       listener(entry);
+diff --git a/test/board.test.ts b/test/board.test.ts
+index 60f31fa..84c339b 100644
+--- a/test/board.test.ts
++++ b/test/board.test.ts
+@@ -106,3 +106,176 @@ describe("moveTask", () => {
+     expect(() => board.createTask({ title: "C", columnId: "doing" })).toThrow(WipLimitError);
+   });
+ });
++
++describe("task operation history", () => {
++  test("undo and redo restore create, edit, move, and delete states", () => {
++    const board = makeBoard();
++    const beforeCreate = board.snapshot();
++    const created = board.createTask({ title: "Created" });
++    const afterCreate = board.snapshot();
++    expect(board.undo()).toBe(true);
++    expect(board.allTasks()).toEqual(beforeCreate.tasks);
++    expect(board.columns).toEqual(beforeCreate.columns);
++    expect(board.snapshot().nextNumber).toBe(afterCreate.nextNumber);
++    expect(board.redo()).toBe(true);
++    expect(board.snapshot()).toEqual(afterCreate);
++
++    const beforeEdit = board.snapshot();
++    board.editTask(created.id, { title: "Edited", priority: "high" });
++    const afterEdit = board.snapshot();
++    expect(board.undo()).toBe(true);
++    expect(board.snapshot()).toEqual(beforeEdit);
++    expect(board.redo()).toBe(true);
++    expect(board.snapshot()).toEqual(afterEdit);
++
++    const beforeMove = board.snapshot();
++    board.moveTask(created.id, "doing");
++    const afterMove = board.snapshot();
++    expect(board.undo()).toBe(true);
++    expect(board.snapshot()).toEqual(beforeMove);
++    expect(board.redo()).toBe(true);
++    expect(board.snapshot()).toEqual(afterMove);
++
++    const second = board.createTask({ title: "Second", columnId: "doing" });
++    const beforeDelete = board.snapshot();
++    board.deleteTask(created.id);
++    const afterDelete = board.snapshot();
++    expect(board.undo()).toBe(true);
++    expect(board.snapshot()).toEqual(beforeDelete);
++    expect(board.positionOf(created.id)).toBe(0);
++    expect(board.redo()).toBe(true);
++    expect(board.snapshot()).toEqual(afterDelete);
++    expect(board.tasksIn("doing").map((task) => task.id)).toEqual([second.id]);
++  });
++
++  test("redo restores the originally recorded task values without reading the clock", () => {
++    let available = true;
++    let reads = 0;
++    const clock = {
++      now() {
++        if (!available) {
++          throw new Error("clock must not be read during redo");
++        }
++        reads += 1;
++        return new Date(`2024-03-01T09:00:0${reads}.000Z`);
++      },
++    };
++    const board = new Board(undefined, { clock });
++    const task = board.createTask({ title: "Original" });
++    const created = board.getTask(task.id);
++    board.editTask(task.id, { title: "Changed" });
++    const edited = board.getTask(task.id);
++
++    board.undo();
++    expect(board.getTask(task.id)).toEqual(created);
++    const readsBeforeRedo = reads;
++    available = false;
++    board.redo();
++    expect(reads).toBe(readsBeforeRedo);
++    expect(board.getTask(task.id)).toEqual(edited);
++  });
++
++  test("undoing a creation does not reuse its number", () => {
++    const board = makeBoard();
++    const first = board.createTask({ title: "First" });
++    expect(board.undo()).toBe(true);
++    const second = board.createTask({ title: "Second" });
++    expect(second.number).toBe(first.number + 1);
++    expect(second.id).not.toBe(first.id);
++  });
++
++  test("reports availability as history is navigated", () => {
++    const board = makeBoard();
++    expect(board.canUndo()).toBe(false);
++    expect(board.canRedo()).toBe(false);
++    expect(board.undo()).toBe(false);
++    expect(board.redo()).toBe(false);
++
++    const task = board.createTask({ title: "A" });
++    expect(board.canUndo()).toBe(true);
++    expect(board.canRedo()).toBe(false);
++    expect(board.undo()).toBe(true);
++    expect(board.canUndo()).toBe(false);
++    expect(board.canRedo()).toBe(true);
++    expect(board.redo()).toBe(true);
++    expect(board.canUndo()).toBe(true);
++    expect(board.canRedo()).toBe(false);
++    expect(board.getTask(task.id).title).toBe("A");
++  });
++
++  test("new work clears redo while failed and no-op operations preserve it", () => {
++    const board = makeBoard();
++    const task = board.createTask({ title: "A" });
++    board.editTask(task.id, { title: "B" });
++    board.undo();
++    expect(board.canUndo()).toBe(true);
++    expect(board.canRedo()).toBe(true);
++
++    board.editTask(task.id, { title: "A" });
++    board.moveTask(task.id, "todo", 0);
++    expect(board.canUndo()).toBe(true);
++    expect(board.canRedo()).toBe(true);
++    expect(() => board.moveTask(task.id, "missing")).toThrow(NotFoundError);
++    expect(board.canUndo()).toBe(true);
++    expect(board.canRedo()).toBe(true);
++
++    board.createTask({ title: "New work" });
++    expect(board.canRedo()).toBe(false);
++  });
++
++  test("keeps only the newest operations within the configured history limit", () => {
++    const board = makeBoard(undefined, { historyLimit: 2 });
++    const first = board.createTask({ title: "First" });
++    const second = board.createTask({ title: "Second" });
++    const third = board.createTask({ title: "Third" });
++
++    expect(board.undo()).toBe(true);
++    expect(board.undo()).toBe(true);
++    expect(board.undo()).toBe(false);
++    expect(board.hasTask(first.id)).toBe(true);
++    expect(board.hasTask(second.id)).toBe(false);
++    expect(board.hasTask(third.id)).toBe(false);
++
++    const disabled = makeBoard(undefined, { historyLimit: 0 });
++    disabled.createTask({ title: "Never recorded" });
++    expect(disabled.undo()).toBe(false);
++  });
++
++  test("rejects invalid history limits", () => {
++    for (const historyLimit of [-1, 1.5, Number.NaN]) {
++      expect(() => makeBoard(undefined, { historyLimit })).toThrow(ValidationError);
++    }
++  });
++
++  test("successful column changes clear history", () => {
++    const cases = [
++      {
++        board: () => makeBoard([{ id: "todo" }, { id: "doing" }]),
++        change: (board: Board) => board.addColumn({ id: "added" }),
++      },
++      {
++        board: () => makeBoard([{ id: "todo" }, { id: "doing" }]),
++        change: (board: Board) => board.renameColumn("todo", "To do"),
++      },
++      {
++        board: () => makeBoard([{ id: "todo" }, { id: "doing" }]),
++        change: (board: Board) => board.setWipLimit("doing", 1),
++      },
++      {
++        board: () => makeBoard([{ id: "todo" }, { id: "doing" }, { id: "empty" }]),
++        change: (board: Board) => board.removeColumn("empty"),
++      },
++    ];
++
++    for (const { board: createBoard, change } of cases) {
++      const board = createBoard();
++      board.createTask({ title: "A" });
++      board.undo();
++      expect(board.canRedo()).toBe(true);
++      change(board);
++      expect(board.canUndo()).toBe(false);
++      expect(board.canRedo()).toBe(false);
++    }
++  });
++
++});
+diff --git a/test/events.test.ts b/test/events.test.ts
+index 128af11..c3b47f6 100644
+--- a/test/events.test.ts
++++ b/test/events.test.ts
+@@ -55,4 +55,29 @@ describe("board events", () => {
+     board.moveTask(task.id, "done");
+     expect(board.events.ofType("task.moved")[0]).toMatchObject({ from: "todo", to: "done", position: 0 });
+   });
++
++  test("successful history navigation records only its matching history event", () => {
++    const board = makeBoard();
++    const task = board.createTask({ title: "A" });
++    const beforeUndo = board.events.size;
++
++    expect(board.undo()).toBe(true);
++    expect(board.events.since(beforeUndo)).toMatchObject([
++      { type: "history.undone", operation: "create", taskId: task.id },
++    ]);
++
++    const beforeRedo = board.events.size;
++    expect(board.redo()).toBe(true);
++    expect(board.events.since(beforeRedo)).toMatchObject([
++      { type: "history.redone", operation: "create", taskId: task.id },
++    ]);
++  });
++
++  test("unavailable history navigation records no event", () => {
++    const board = makeBoard();
++    const before = board.events.size;
++    expect(board.undo()).toBe(false);
++    expect(board.redo()).toBe(false);
++    expect(board.events.size).toBe(before);
++  });
+ });
+diff --git a/test/persistence.test.ts b/test/persistence.test.ts
+index 34eabb0..35aa795 100644
+--- a/test/persistence.test.ts
++++ b/test/persistence.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, expect, test } from "bun:test";
++import { Board } from "../src/board";
+ import { PersistenceError, UnsupportedSchemaVersionError } from "../src/errors";
+ import { fromDocument, parseBoard, serializeBoard, toDocument } from "../src/persistence";
+ import { makeBoard } from "./helpers";
+@@ -30,6 +31,21 @@ describe("persistence", () => {
+     expect(restored.createTask({ title: "D" }).id).toBe("T-4");
+   });
+ 
++  test("reconstructed boards start without task operation history", () => {
++    const board = populated();
++    expect(board.canUndo()).toBe(true);
++
++    const fromSnapshot = Board.fromSnapshot(board.snapshot());
++    const parsed = parseBoard(serializeBoard(board));
++    const fromPersistedDocument = fromDocument(toDocument(board));
++    for (const restored of [fromSnapshot, parsed, fromPersistedDocument]) {
++      expect(restored.canUndo()).toBe(false);
++      expect(restored.canRedo()).toBe(false);
++      expect(restored.undo()).toBe(false);
++      expect(restored.redo()).toBe(false);
++    }
++  });
++
+   test("an unknown schema version is refused", () => {
+     const doc = { ...toDocument(populated()), schemaVersion: 7 };
+     expect(() => fromDocument(doc)).toThrow(UnsupportedSchemaVersionError);

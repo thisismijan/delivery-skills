@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The OpenSpec change captures every term-parsing, normalization, matching, combination, error, and interface requirement in LOCAL-1 while keeping filterTasks untouched. The single-pass scanner and matcher in src/query.ts (re-exported from src/index.ts) implement all specified behavior and all six QuerySyntaxError cases without scope creep or rejected alternatives. All 26 spec scenarios have durable, public-API tests in test/query.test.ts (unchanged between red and green gates), and both bun test (62/62 passing) and tsc --noEmit pass."
+}

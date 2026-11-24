@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The OpenSpec tracks all twelve ticket rules and acceptance criteria without expanding scope. Every named scenario in specs/invoice-discounts/spec.md has a durable unit test on Invoice and the discount types, including independent tax/total oracles on the issued fixture (85/153/918) and rollback snapshots on error paths; skips.md is empty. The implementation matches validation, combination, capping, proportional tax, and editable-state rules; public exports in __init__.py match the stated API. Green gate passed all 56 tests."
+}

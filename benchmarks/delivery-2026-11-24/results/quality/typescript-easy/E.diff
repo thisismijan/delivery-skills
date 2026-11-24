@@ -1,0 +1,158 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..c28c8ba 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -36,6 +36,15 @@ export interface ColumnInput {
+   done?: boolean;
+ }
+ 
++export interface ColumnCount {
++  columnId: string;
++  name: string;
++  count: number;
++  wipLimit: number | null;
++  /** True only when the column has a limit and its count has reached or passed it. */
++  atLimit: boolean;
++}
++
+ export interface BoardOptions {
+   clock?: Clock;
+   /** Turns a task's creation number into its id. Defaults to `T-<number>`. */
+@@ -186,6 +195,20 @@ export class Board {
+     this.events.record({ type: "column.removed", columnId });
+   }
+ 
++  /** Per-column task counts and at-limit state, in column order, derived at call time. */
++  columnCounts(): ColumnCount[] {
++    return this.columnList.map((column) => {
++      const count = this.columnOrder(column.id).length;
++      return {
++        columnId: column.id,
++        name: column.name,
++        count,
++        wipLimit: column.wipLimit,
++        atLimit: column.wipLimit !== null && count >= column.wipLimit,
++      };
++    });
++  }
++
+   // Tasks
+ 
+   get size(): number {
+diff --git a/test/column-counts.test.ts b/test/column-counts.test.ts
+new file mode 100644
+index 0000000..bf7690c
+--- /dev/null
++++ b/test/column-counts.test.ts
+@@ -0,0 +1,86 @@
++import { describe, expect, test } from "bun:test";
++import type { ColumnCount } from "../src/index";
++import { makeBoard } from "./helpers";
++
++describe("columnCounts", () => {
++  test("several columns, some empty: one entry per column in board order", () => {
++    const board = makeBoard([
++      { id: "backlog", name: "Backlog" },
++      { id: "doing", name: "Doing", wipLimit: 2 },
++      { id: "done", name: "Done", done: true },
++    ]);
++    board.createTask({ title: "A", columnId: "backlog" });
++    board.createTask({ title: "B", columnId: "backlog" });
++    board.createTask({ title: "C", columnId: "done" });
++
++    const counts: ColumnCount[] = board.columnCounts();
++
++    expect(counts).toEqual([
++      { columnId: "backlog", name: "Backlog", count: 2, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "Doing", count: 0, wipLimit: 2, atLimit: false },
++      { columnId: "done", name: "Done", count: 1, wipLimit: null, atLimit: false },
++    ]);
++  });
++
++  test("limited and unlimited columns: atLimit only for a limited column at or over its limit", () => {
++    const board = makeBoard([
++      { id: "open", name: "Open" },
++      { id: "doing", name: "Doing", wipLimit: 2 },
++      { id: "review", name: "Review", wipLimit: 3 },
++    ]);
++    board.createTask({ title: "A", columnId: "open" });
++    board.createTask({ title: "B", columnId: "open" });
++    board.createTask({ title: "C", columnId: "open" });
++    board.createTask({ title: "D", columnId: "doing" });
++    board.createTask({ title: "E", columnId: "doing" });
++    board.createTask({ title: "F", columnId: "review" });
++
++    expect(board.columnCounts()).toEqual([
++      { columnId: "open", name: "Open", count: 3, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "Doing", count: 2, wipLimit: 2, atLimit: true },
++      { columnId: "review", name: "Review", count: 1, wipLimit: 3, atLimit: false },
++    ]);
++  });
++
++  test("a limit lowered below the current count reports at limit", () => {
++    const board = makeBoard([{ id: "doing", name: "Doing", wipLimit: 3 }]);
++    board.createTask({ title: "A", columnId: "doing" });
++    board.createTask({ title: "B", columnId: "doing" });
++    board.setWipLimit("doing", 1);
++
++    expect(board.columnCounts()).toEqual([
++      { columnId: "doing", name: "Doing", count: 2, wipLimit: 1, atLimit: true },
++    ]);
++  });
++
++  test("changes since the last call are reflected, and the call records nothing and changes nothing", () => {
++    const board = makeBoard([
++      { id: "todo", name: "To do" },
++      { id: "doing", name: "Doing", wipLimit: 1 },
++    ]);
++    const task = board.createTask({ title: "A" });
++
++    const eventsBeforeFirstCall = board.events.size;
++    const before = board.columnCounts();
++    expect(board.events.size).toBe(eventsBeforeFirstCall);
++    expect(before.map((entry) => entry.count)).toEqual([1, 0]);
++
++    board.moveTask(task.id, "doing");
++    const dropped = board.createTask({ title: "B" });
++    board.deleteTask(dropped.id);
++    board.addColumn({ id: "review", name: "Review" }, 1);
++    board.renameColumn("todo", "Ideas");
++
++    const eventsBeforeSecondCall = board.events.size;
++    const snapshotBeforeCall = board.snapshot();
++    const after = board.columnCounts();
++
++    expect(board.events.size).toBe(eventsBeforeSecondCall);
++    expect(board.snapshot()).toEqual(snapshotBeforeCall);
++    expect(after).toEqual([
++      { columnId: "todo", name: "Ideas", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "review", name: "Review", count: 0, wipLimit: null, atLimit: false },
++      { columnId: "doing", name: "Doing", count: 1, wipLimit: 1, atLimit: true },
++    ]);
++  });
++});
+diff --git a/test/index.test.ts b/test/index.test.ts
+new file mode 100644
+index 0000000..66c0607
+--- /dev/null
++++ b/test/index.test.ts
+@@ -0,0 +1,19 @@
++import { describe, expect, test } from "bun:test";
++import * as board from "../src/board";
++import * as clock from "../src/clock";
++import * as errors from "../src/errors";
++import * as events from "../src/events";
++import * as filter from "../src/filter";
++import * as barrel from "../src/index";
++import * as persistence from "../src/persistence";
++import * as task from "../src/task";
++
++describe("index barrel", () => {
++  test("re-exports every module's runtime exports", () => {
++    for (const mod of [board, clock, errors, events, filter, persistence, task]) {
++      for (const key of Object.keys(mod)) {
++        expect(barrel).toHaveProperty(key);
++      }
++    }
++  });
++});

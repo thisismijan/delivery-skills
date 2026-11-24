@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/python-medium/repo/openspec/changes/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "The OpenSpec change for invoice discount codes is authored, verified, and committed on its branch, and the spec-ready note is linked from LOCAL-1."
+}

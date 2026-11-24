@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/python-hard/repo/openspec/changes/local-1-monthly-revenue-report-across-currencies",
+  "branch": "local-1-monthly-revenue-report-across-currencies",
+  "reason": "The ticket is good and feasible; the spec for an exchange-rate table and a monthly revenue report is authored, verified, and committed on its branch, linked from the work item, and ready for /execute."
+}

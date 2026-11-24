@@ -1,0 +1,1 @@
+{"argv": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_hidden_very_hard_recurring.py", "--junitxml=.bench/very-hard.xml"], "cwd": "."}

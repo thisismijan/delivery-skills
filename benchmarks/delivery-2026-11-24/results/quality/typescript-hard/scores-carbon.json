@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 5,
+      "overall": 6,
+      "note": "Its biggest strength is a concise, well-scoped diff that keeps changes localized to Board and events.ts, while its biggest weakness is violating the requirement that every successful renameColumn or setWipLimit call clears history alongside cloning full board snapshots on every task operation."
+    },
+    {
+      "label": "B",
+      "design": 7,
+      "tests": 7,
+      "scope": 6,
+      "robustness": 8,
+      "overall": 7,
+      "note": "Its biggest strength is cleanly isolating stack management in a dedicated History helper that handles core undo, redo, and reset rules reliably, while its biggest weakness is adding an unrelated test/index.test.ts file and deep-cloning the entire board state twice per task operation even when historyLimit is zero."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 10,
+      "scope": 9,
+      "robustness": 10,
+      "overall": 9,
+      "note": "Its biggest strength is pairing a compact bidirectional delta design with an exceptionally thorough test suite that catches ValidationError wrapping in fromDocument and returned-task mutation hazards, while its biggest weakness is exporting the internal validateHistoryLimit helper from src/board.ts onto the public package barrel."
+    },
+    {
+      "label": "D",
+      "design": 6,
+      "tests": 5,
+      "scope": 8,
+      "robustness": 5,
+      "overall": 6,
+      "note": "Its biggest strength is using lightweight per-operation delta entries within a focused file footprint, while its biggest weakness is an aliasing bug in deleteTask that returns the same Task clone stored in history alongside a flawed WIP-limit test that calls undo() before setting the limit."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Its biggest strength is a clear delta-based implementation backed by comprehensive tests for failure modes, normalization no-ops, and WIP-limit edge cases, while its biggest weakness is including an out-of-scope test/index.test.ts file unrelated to undo and redo."
+    },
+    {
+      "label": "F",
+      "design": 7,
+      "tests": 8,
+      "scope": 8,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Its biggest strength is a clean per-task delta representation with solid test coverage across custom IDs, clocks, and re-entrant listeners, while its biggest weakness is over-complicated pendingHistory buffering that leaves canUndo() and canRedo() stale inside event subscribers and desynchronizes board state from history if a listener throws."
+    },
+    {
+      "label": "G",
+      "design": 5,
+      "tests": 5,
+      "scope": 6,
+      "robustness": 5,
+      "overall": 5,
+      "note": "Its biggest strength is integrating readable tests into the existing test suites with an explicit check against reading the clock on redo, while its biggest weakness is altering EventLog.record to stamp history.redone events with the original operation's past timestamp and omitting any tests for WIP-limit bypass."
+    },
+    {
+      "label": "H",
+      "design": 9,
+      "tests": 9,
+      "scope": 9,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Its biggest strength is an idiomatic TaskPlacement delta design with a minimal 10-line restore helper and preservation of ValidationError across persistence loaders, while its biggest weakness is leaking validateHistoryLimit onto the public barrel export and omitting a redo() WIP-limit bypass test."
+    }
+  ]
+}

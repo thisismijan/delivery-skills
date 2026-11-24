@@ -1,0 +1,148 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..a796d8e 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -28,6 +28,14 @@ export interface Column {
+   done: boolean;
+ }
+ 
++export interface ColumnCount {
++  columnId: string;
++  name: string;
++  count: number;
++  wipLimit: number | null;
++  atLimit: boolean;
++}
++
+ export interface ColumnInput {
+   id: string;
+   /** Defaults to the id. */
+@@ -129,6 +137,19 @@ export class Board {
+     return this.columnList.map((column) => ({ ...column }));
+   }
+ 
++  columnCounts(): ColumnCount[] {
++    return this.columnList.map((column) => {
++      const count = this.columnOrder(column.id).length;
++      return {
++        columnId: column.id,
++        name: column.name,
++        count,
++        wipLimit: column.wipLimit,
++        atLimit: column.wipLimit !== null && count >= column.wipLimit,
++      };
++    });
++  }
++
+   hasColumn(columnId: string): boolean {
+     return this.order.has(columnId);
+   }
+diff --git a/test/board.test.ts b/test/board.test.ts
+index 60f31fa..f5b2866 100644
+--- a/test/board.test.ts
++++ b/test/board.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test";
+-import { Board } from "../src/board";
++import { Board, type ColumnCount } from "../src/index";
+ import { ColumnNotEmptyError, DuplicateIdError, NotFoundError, ValidationError, WipLimitError } from "../src/errors";
+ import { ids, makeBoard } from "./helpers";
+ 
+@@ -29,6 +29,81 @@ describe("columns", () => {
+   });
+ });
+ 
++describe("columnCounts", () => {
++  test("reports populated and empty columns in board order", () => {
++    const board = makeBoard([
++      { id: "todo", name: "To do", wipLimit: 3 },
++      { id: "doing", name: "In progress", wipLimit: 2 },
++      { id: "done", name: "Done", done: true },
++    ]);
++    board.createTask({ title: "A" });
++    board.createTask({ title: "B" });
++    board.createTask({ title: "C", columnId: "done" });
++
++    const expected: ColumnCount[] = [
++      { columnId: "todo", name: "To do", count: 2, wipLimit: 3, atLimit: false },
++      { columnId: "doing", name: "In progress", count: 0, wipLimit: 2, atLimit: false },
++      { columnId: "done", name: "Done", count: 1, wipLimit: null, atLimit: false },
++    ];
++    expect(board.columnCounts()).toEqual(expected);
++  });
++
++  test("distinguishes below, at, over, and unlimited columns", () => {
++    const board = makeBoard([
++      { id: "below", wipLimit: 2 },
++      { id: "at", wipLimit: 1 },
++      { id: "over" },
++      { id: "unlimited" },
++    ]);
++    board.createTask({ title: "Below", columnId: "below" });
++    board.createTask({ title: "At", columnId: "at" });
++    board.createTask({ title: "Over one", columnId: "over" });
++    board.createTask({ title: "Over two", columnId: "over" });
++    board.setWipLimit("over", 1);
++    board.createTask({ title: "Unlimited", columnId: "unlimited" });
++
++    expect(board.columnCounts().map(({ columnId, atLimit }) => ({ columnId, atLimit }))).toEqual([
++      { columnId: "below", atLimit: false },
++      { columnId: "at", atLimit: true },
++      { columnId: "over", atLimit: true },
++      { columnId: "unlimited", atLimit: false },
++    ]);
++  });
++
++  test("reflects task and column changes on the next request", () => {
++    const board = makeBoard();
++    const first = board.createTask({ title: "First" });
++    const deleted = board.createTask({ title: "Delete" });
++    board.createTask({ title: "Already doing", columnId: "doing" });
++    board.columnCounts();
++
++    board.createTask({ title: "New todo" });
++    board.moveTask(first.id, "doing");
++    board.deleteTask(deleted.id);
++    board.addColumn({ id: "review", name: "Review" }, 2);
++    board.renameColumn("doing", "Active");
++
++    expect(board.columnCounts().map(({ columnId, name, count }) => ({ columnId, name, count }))).toEqual([
++      { columnId: "todo", name: "To do", count: 1 },
++      { columnId: "doing", name: "Active", count: 2 },
++      { columnId: "review", name: "Review", count: 0 },
++      { columnId: "done", name: "Done", count: 0 },
++    ]);
++  });
++
++  test("preserves board state and event history", () => {
++    const board = makeBoard();
++    board.createTask({ title: "Existing" });
++    const snapshot = board.snapshot();
++    const events = board.events.all();
++
++    board.columnCounts();
++
++    expect(board.snapshot()).toEqual(snapshot);
++    expect(board.events.all()).toEqual(events);
++  });
++});
++
+ describe("tasks", () => {
+   test("createTask fills defaults and numbers tasks from 1", () => {
+     const board = makeBoard();
+diff --git a/test/index.test.ts b/test/index.test.ts
+new file mode 100644
+index 0000000..92fe01d
+--- /dev/null
++++ b/test/index.test.ts
+@@ -0,0 +1,10 @@
++import { expect, test } from "bun:test";
++import { Board } from "../src/index";
++
++test("the package entry point exposes the board API", () => {
++  const board = new Board([{ id: "backlog", name: "Backlog" }]);
++
++  expect(board.columns).toEqual([
++    { id: "backlog", name: "Backlog", wipLimit: null, done: false },
++  ]);
++});

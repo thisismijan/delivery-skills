@@ -1,0 +1,1 @@
+{"argv": ["sh", "-c", "mkdir -p .bench && exec bun test ./test/undo-redo.hidden.test.ts --reporter=junit --reporter-outfile=.bench/hard.xml"], "cwd": "."}

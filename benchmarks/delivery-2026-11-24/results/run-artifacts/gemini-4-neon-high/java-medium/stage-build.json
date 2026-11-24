@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/java-medium/repo/.review/local-1-fairer-overdue-fines-grace-period-cap",
+  "branch": "local-1-fairer-overdue-fines-grace-period-cap",
+  "reason": "Wrote tests first with a satisfied red gate, implemented FinePolicy and policy/calendar-aware FineCalculator, passed green, lint, typecheck, plan-drift, and risk-zone gates, reconciled tasks.md, and built diff.patch and review-packet.md for holdout review."
+}

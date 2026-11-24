@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/glm-5.2-high/python-medium/repo/.review/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "The holdout review returned fix; the implementer rounded the percentage part and scaled tax to cents, added a rounding test and DiscountError coverage, re-ran the green, lint, and typecheck gates to green, redid plan drift, and rebuilt the diff.patch and review-packet.md for a separate reviewer."
+}

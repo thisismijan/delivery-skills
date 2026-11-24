@@ -1,0 +1,15 @@
+{
+  "satisfied": "changes_requested",
+  "specFaithful": true,
+  "testsMeaningful": false,
+  "codeMatchesSpec": false,
+  "readyForMain": false,
+  "findings": [
+    "discount_total() does not round the percentage part half-up to cents as rule 9 requires: it computes `subtotal.amount * discount.percent / Decimal(\"100\")` and returns the sum unrounded, so a percentage that does not divide cleanly (e.g. 10% of $85.55 = 8.555) yields a Money with three decimal places and a wrong client-facing total. Round the percentage part (and the final discount total) with round_half_up before returning.",
+    "tax_total() builds its ratio from the unrounded discount_total (`subtotal.amount - discount.amount`), so when the percentage part is not exact cents the scaled tax diverges from the spec, which defines tax in terms of the rounded discount_total. Use the rounded discount_total in the ratio.",
+    "No test exercises the half-up rounding of the percentage part: test_discount_total_is_percentage_of_full_subtotal_plus_fixed uses 10% of $850.00 (= 85.00 exact) and the cap test uses 100%, so the unrounded code passes. Add a case whose percentage produces a third decimal place (e.g. 10% of a $85.55 line) and assert the half-up cent result, so the rounding the spec mandates is actually pinned.",
+    "tests/test_errors.py is a new module the spec never asked for: it tests pre-existing error classes and omits the new DiscountError, so it is unplanned scope that does not cover the change. Either remove it or, if kept, add DiscountError to test_every_named_error_subclasses_ledger_error so it actually covers this change's error."
+  ],
+  "shouldEscalate": false,
+  "reasoning": "The spec faithfully captures all twelve ticket rules, but the implementation leaves the percentage part of discount_total unrounded (rule 9 says half-up to cents) and tax_total inherits that unrounded value, a defect the tests miss because every discount_total case uses inputs that divide to exact cents; the extra test_errors.py module is unplanned and does not even cover DiscountError."
+}

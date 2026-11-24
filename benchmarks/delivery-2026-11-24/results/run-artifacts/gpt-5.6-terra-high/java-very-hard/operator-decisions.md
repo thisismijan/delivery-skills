@@ -1,0 +1,4 @@
+# Operator decisions
+
+- Question: Approve the smallest complete test seam set before drafting the specification?
+  Answer: Approved. Use the existing JUnit public `LoanService` seam: extend `src/test/java/com/example/library/LoanServiceTest.java` for deterministic checkout, renewal, rule-precedence, and CSV-history behaviours; add `src/test/java/com/example/library/LoanServiceConcurrencyTest.java` for coordinated multi-threaded calls through the same public API. The first catches ordinary service behaviour and ordered failures but cannot expose races; the second catches race outcomes and identifier integrity but uses controlled finite contention rather than proving every scheduler interleaving. No fake is needed beyond the existing mutable `Clock`; executor/barrier coordination is the controlled concurrency boundary.

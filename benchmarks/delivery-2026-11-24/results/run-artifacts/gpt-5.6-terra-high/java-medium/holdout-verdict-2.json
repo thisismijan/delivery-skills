@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The policy calculator counts only open dates after the due date, applies grace before a single total rounding, caps and scales the result, and preserves the legacy path. Direct calculator and LoanService tests exercise every specified scenario through public behavior, and the captured full suite, lint, and compilation checks pass."
+}

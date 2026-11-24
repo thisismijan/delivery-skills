@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/java-medium/repo/.review/local-1-fairer-overdue-fines-grace-period-cap",
+  "branch": "local-1-fairer-overdue-fines-grace-period-cap",
+  "reason": "Addressed the holdout cap-scale finding, green lint and typecheck passed again, and the review packet was rebuilt for attempt 2."
+}

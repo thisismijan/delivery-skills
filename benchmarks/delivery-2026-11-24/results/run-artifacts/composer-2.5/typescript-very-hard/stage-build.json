@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/typescript-very-hard/repo/.review/local-1-task-dependencies-a-work-order-and",
+  "branch": "local-1-task-dependencies-a-work-order-and",
+  "reason": "Implementation is green; holdout review packet and diff are ready for an external reviewer."
+}

@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 7,
+      "scope": 8,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Explicit null checks, O(1) flat-rate date math, and downward cap scaling prevent exceeding fractional caps, but mutating capPerLoan to scale 2 inside FinePolicy breaks equality for unscaled inputs like zero and FineCalculator keeps its outdated flat-rate Javadoc."
+    },
+    {
+      "label": "B",
+      "design": 5,
+      "tests": 6,
+      "scope": 7,
+      "robustness": 4,
+      "overall": 5,
+      "note": "Validation and core policy rules are cleanly tested in dedicated test classes, but leaving fields null across constructors causes flat-rate fineFor(LocalDate, LocalDate) to throw NullPointerException on late returns and policy dailyRate() to return null."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 10,
+      "scope": 10,
+      "robustness": 10,
+      "overall": 10,
+      "note": "Exhaustive edge-case testing (including even-digit HALF_UP ties, null guards, and per-loan caps in outstandingFines) pairs with rock-solid null, scale, and O(1) flat-rate handling, with only the minor organizational drawback of placing FinePolicy tests inside FineCalculatorTest."
+    },
+    {
+      "label": "D",
+      "design": 9,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Unifying flat-rate calculation as an always-open zero-grace policy produces remarkably concise, idiomatic code that matches the codebase's style, though fineFor omits explicit requireNonNull guards and the diff includes an unrequested README edit."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Clear documentation and readable policy logic support both constructors across all methods, but fineFor(Loan, LocalDate) duplicates flat-rate branching unnecessarily and both fineFor overloads omit explicit null guards."
+    },
+    {
+      "label": "F",
+      "design": 10,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Modelling the flat-rate constructor as an uncapped always-open policy yields the cleanest, most idiomatic design alongside thorough tests (including even-digit HALF_UP ties and multi-loan caps), lacking only explicit null-input tests on FineCalculator and O(1) flat-rate day counting."
+    },
+    {
+      "label": "G",
+      "design": 8,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Clean delegation from fineFor(Loan, LocalDate) with lazy null checking on asOf and O(1) flat-rate math makes the implementation solid and tightly scoped, though its test suite omits return-before-due-date, closed weekdays, and flat-rate fineFor(LocalDate, LocalDate) cases."
+    },
+    {
+      "label": "H",
+      "design": 5,
+      "tests": 5,
+      "scope": 8,
+      "robustness": 3,
+      "overall": 4,
+      "note": "Policy validation and basic open-day counting are straightforward to read, but leaving policy, calendar, and dailyRate null across constructors causes flat-rate fineFor(LocalDate, LocalDate) to always throw NullPointerException and policy dailyRate() to return null."
+    }
+  ]
+}

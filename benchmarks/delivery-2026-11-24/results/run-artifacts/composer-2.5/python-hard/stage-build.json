@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/python-hard/repo/.review/local-1-monthly-revenue-report-across-currencies",
+  "branch": "local-1-monthly-revenue-report-across-currencies",
+  "reason": "Red and green gates passed; holdout review packet and diff are ready for an external reviewer."
+}

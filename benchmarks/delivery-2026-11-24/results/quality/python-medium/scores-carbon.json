@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 8,
+      "tests": 7,
+      "scope": 7,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Its production code fits the existing invoice module's style and error conventions cleanly, but it adds two unrelated test files while missing non-finite percentage validation and multiply-before-divide precision in tax scaling."
+    },
+    {
+      "label": "B",
+      "design": 8,
+      "tests": 8,
+      "scope": 8,
+      "robustness": 8,
+      "overall": 8,
+      "note": "It idiomatically uses Money operations and converts non-finite percentages into DiscountError with thorough snapshot-based tests, but it checks duplicate codes before currency mismatches and loses precision on repeating fractions by dividing before multiplying in tax_total."
+    },
+    {
+      "label": "C",
+      "design": 7,
+      "tests": 6,
+      "scope": 7,
+      "robustness": 6,
+      "overall": 6,
+      "note": "It delivers a clean and minimal production diff for the core discount rules, but it leaves ImportError fallback scaffolding in its tests, adds unrelated error tests, and unnecessarily re-rounds fixed discount amounts."
+    },
+    {
+      "label": "D",
+      "design": 8,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "It pairs comprehensive edge-case testing with strong runtime type guards and exact multiply-before-divide tax scaling, but it introduces avoidable scope churn by modifying untouched LineItem code and adding unrelated error tests while missing NaN percentage handling."
+    },
+    {
+      "label": "E",
+      "design": 1,
+      "tests": 1,
+      "scope": 1,
+      "robustness": 1,
+      "overall": 1,
+      "note": "It introduces zero churn only by making no changes at all, completely failing to implement any part of the ticket or its tests."
+    },
+    {
+      "label": "F",
+      "design": 6,
+      "tests": 5,
+      "scope": 9,
+      "robustness": 5,
+      "overall": 6,
+      "note": "It keeps the tightest scope with zero unrelated files or edits, but it wrongly strips whitespace when matching discount codes and leaves major test gaps around rounding, zero subtotals, and invoice status."
+    },
+    {
+      "label": "G",
+      "design": 1,
+      "tests": 8,
+      "scope": 3,
+      "robustness": 1,
+      "overall": 2,
+      "note": "It provides a thorough and well-structured discount test suite covering subtle rounding and editability edge cases, but it completely omits all production src changes so none of the feature actually exists."
+    },
+    {
+      "label": "H",
+      "design": 10,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 9,
+      "note": "It matches the codebase's idioms and numerical model best—multiplying before dividing in tax scaling and turning non-finite percentages into DiscountError while preserving float TypeError—with its main blemish being an unrelated test file for pre-existing errors."
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+{"outcome":"ready-for-review","reviewDir":"/tmp/dbench/runs/gpt-5.6-sol-high/python-hard/repo/.review/local-1-monthly-revenue-report-across-currencies","branch":"local-1-monthly-revenue-report-across-currencies","reason":"The committed implementation passed the red, green, lint, typecheck, and risk gates, and the holdout review packet is ready."}
