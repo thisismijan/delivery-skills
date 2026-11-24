@@ -1,0 +1,13 @@
+{"run": "claude-opus-5-5-high/python-medium", "stage": "build", "attempt": 1, "agent": "bc-ec9a4659-ced0-5ddf-97bd-77aaf419587d"}
+{"run": "claude-opus-5-5-high/python-hard", "stage": "build", "attempt": 1, "agent": "bc-32ec5aa9-a8ca-565c-966e-9b655f68f8b1"}
+{"run": "claude-opus-5-5-high/python-very-hard", "stage": "build", "attempt": 1, "agent": "bc-c1c9f2c9-19d1-5c8f-acb4-6bf378cae0c8"}
+{"run": "gpt-5.6-terra-high/python-hard", "stage": "build", "attempt": 1, "agent": "bc-f8d1ee62-4f86-54e9-be50-5b719c5d63b2"}
+{"run": "gpt-5.6-sol-high/java-hard", "stage": "build", "attempt": 1, "agent": "bc-0343b7dd-9c87-5599-9a07-a3dee92fac69"}
+{"run": "gpt-5.6-terra-high/python-hard", "stage": "build", "attempt": 1, "agent": "bc-b0b5998e-2abd-58a4-9e90-0d934a0bdc9d"}
+{"run": "gpt-5.6-sol-high/java-hard", "stage": "review", "attempt": 1, "agent": "bc-e927469b-7460-58a2-bbc5-f159978eb45b"}
+{"run": "gpt-5.6-terra-high/python-hard", "stage": "review", "attempt": 1, "agent": "bc-c932a5c7-9f33-5576-a0ae-d84a5185b604"}
+{"run": "gpt-5.6-sol-high/java-hard", "stage": "fix", "attempt": 2, "agent": "bc-0343b7dd-9c87-5599-9a07-a3dee92fac69"}
+{"run": "claude-opus-5-5-high/python-medium", "stage": "review", "attempt": 1, "agent": "bc-2cc25129-27c3-516e-bf08-b479cf329074"}
+{"run": "gpt-5.6-sol-high/java-hard", "stage": "review", "attempt": 2, "agent": "bc-9caff78b-0238-5aed-b2f1-770d03c70eea"}
+{"run": "claude-opus-5-5-high/python-hard", "stage": "review", "attempt": 1, "agent": "bc-061a95d5-3a8f-5181-b982-212ca547a7d8"}
+{"run": "claude-opus-5-5-high/python-very-hard", "stage": "review", "attempt": 1, "agent": "bc-e4a134ec-85c1-55f8-bfeb-f441531c28ce"}

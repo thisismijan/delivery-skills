@@ -1,0 +1,45 @@
+- **Files changed:** tests/test_fx.py (new), tests/test_reports.py
+- **Scaffold:**
+  - src/ledgerlite/errors.py: MissingRateError (bare declaration, subclass of LedgerError)
+  - src/ledgerlite/fx.py (new): RateTable with base_currency, __init__, add_rate, rate_for, convert, each raising NotImplementedError
+  - src/ledgerlite/reports.py: CustomerRevenue and MonthlyRevenueReport (field declarations only), monthly_revenue raising NotImplementedError
+- **Scenarios covered:**
+  - 1.1 A table is created for a valid base currency: test_a_table_is_created_for_a_valid_base_currency
+  - 1.2 An invalid base currency code is refused (usd, EURO): test_an_invalid_base_currency_code_is_refused
+  - 1.3 A zero or negative rate is refused (0, -1.08): test_a_zero_or_negative_rate_is_refused
+  - 1.4 A rate for the base currency is refused: test_a_rate_for_the_base_currency_is_refused
+  - 1.5 A second rate for the same currency and date replaces the first: test_a_second_rate_for_the_same_currency_and_date_replaces_the_first
+  - 1.6 The base currency rate needs no recorded rates: test_the_base_currency_rate_needs_no_recorded_rates
+  - 1.7 A day with its own rate uses that rate: test_a_day_with_its_own_rate_uses_that_rate
+  - 1.8 A day without its own rate uses the latest earlier rate (2025-03-08 and 2025-03-09): test_a_day_without_its_own_rate_uses_the_latest_earlier_rate
+  - 1.9 A date before the first rate has no rate, caught as LedgerError: test_a_date_before_the_first_rate_has_no_rate
+  - 1.10 A currency with no rates at all has no rate: test_a_currency_with_no_rates_at_all_has_no_rate
+  - 1.11 An amount converts at the rate for the day: test_an_amount_converts_at_the_rate_for_the_day
+  - 1.12 A half cent rounds up: test_a_half_cent_rounds_up
+  - 1.13 Base currency money converts unchanged without any rates: test_base_currency_money_converts_unchanged_without_any_rates
+  - 1.14 Converting without an applicable rate fails: test_converting_without_an_applicable_rate_fails
+  - 1.15 First and last day included, neighbouring days not: test_monthly_revenue_includes_first_and_last_day_but_not_neighbouring_days
+  - 1.16 Same month of another year not included: test_monthly_revenue_leaves_out_the_same_month_of_another_year
+  - 1.17 December ends on the 31st, next January not included: test_monthly_revenue_december_ends_on_the_31st_and_leaves_out_next_january
+  - 1.18 Leap-year February includes the 29th: test_monthly_revenue_leap_year_february_includes_the_29th
+  - 1.19 A payment in another month needs no rate: test_monthly_revenue_needs_no_rate_for_a_payment_in_another_month
+  - 1.20 Each payment uses the rate for the day it arrived: test_monthly_revenue_converts_each_payment_at_the_rate_for_the_day_it_arrived
+  - 1.21 Payments are rounded before they are added up: test_monthly_revenue_rounds_each_payment_before_adding_up
+  - 1.22 Payments in different currencies for one customer make one row: test_monthly_revenue_gives_one_row_for_payments_in_different_currencies
+  - 1.23 A customer with no payment in the month has no row: test_monthly_revenue_has_no_row_for_a_customer_not_paid_in_the_month
+  - 1.24 Larger totals first, equal totals by customer id: test_monthly_revenue_orders_by_total_then_customer_id
+  - 1.25 Report total is the sum of the rows in the base currency, with currency, year and month: test_monthly_revenue_total_is_the_sum_of_the_rows_in_the_base_currency
+  - 1.26 A month with no payments is an empty report: test_monthly_revenue_for_a_month_without_payments_is_empty
+  - 1.27 A missing rate raises instead of a partial report: test_monthly_revenue_raises_for_a_missing_rate_instead_of_a_partial_report
+  - 1.28 Month 0 and month 13 are refused: test_monthly_revenue_refuses_a_month_outside_1_to_12
+- **Reused:** the `ledger` fixture (tests/conftest.py, customers acme in USD and blue in EUR) and the `usd`/`eur` helpers (tests/support.py); ledgers are built only through add_customer, create_invoice and record_payment, with a real RateTable.
+- **Skipped:** none
+- **Decisions:**
+  - Invoices for report tests are issued on 2024-01-01 with one 100000-unit line, so every scenario's payment dates and amounts fit (a payment cannot predate its invoice or exceed its balance).
+  - "From N payments" in the month-boundary scenarios is asserted as the sum of the rows' payment_count.
+  - In 1.23 the paid-in-March customer is acme and blue's April payment is against a dollar invoice, so the test isolates row membership from rate lookups.
+  - In 1.24 and 1.25 customer names are the ids title-cased (the spec names only ids), and all four payments fall on 2025-03-12.
+  - In 1.27 the pound payment is against a GBP invoice for acme and the euro payment against a EUR invoice for blue.
+  - The rate added in 1.4 for the base currency is 1, a valid positive rate, so only the base-currency rule can refuse it.
+- **Not checked:** I could not run the tests; the red gate runs them.
+- **Residual risks:** Representation of a rounded amount (for example 108.00 against 108.0000) is not pinned because Money equality compares Decimal values; the half-cent scenario is what proves rounding to cents.

@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 6,
+      "scope": 9,
+      "robustness": 4,
+      "overall": 5,
+      "note": "Changes stay tightly scoped to the requested files and encapsulate ledger state behind helper methods, but invoice generation omits the schedule currency when calling create_invoice and fails whenever a schedule's currency differs from the customer's default."
+    },
+    {
+      "label": "B",
+      "design": 9,
+      "tests": 7,
+      "scope": 6,
+      "robustness": 8,
+      "overall": 7,
+      "note": "Production code fits ledgerlite's idioms, docstrings, and Ledger encapsulation cleanly, but the diff adds two unrelated test files covering only pre-existing errors and exports."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 9,
+      "scope": 6,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Strong encapsulation with a dedicated part model and an exhaustive recurring-billing test suite cover subtle edge cases thoroughly, but the diff includes a large unrequested test file for pre-existing errors and reimplements half-up rounding with Fraction instead of reusing round_half_up."
+    },
+    {
+      "label": "D",
+      "design": 5,
+      "tests": 5,
+      "scope": 8,
+      "robustness": 4,
+      "overall": 5,
+      "note": "Proration and period-splitting logic handles mid-period changes and early end dates accurately, but period lookup fails to reject the first period starting after ends_on due to a buggy test and RecurringBiller monkey-patches private state onto Ledger instances."
+    },
+    {
+      "label": "E",
+      "design": 9,
+      "tests": 8,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Day-by-day part coalescing across bounded monthly periods makes the implementation remarkably simple and bug-resistant, though the diff includes an unrequested test file for pre-existing errors and omits ScheduleError from package re-exports."
+    },
+    {
+      "label": "F",
+      "design": 8,
+      "tests": 9,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Edge-case handling and test coverage are comprehensive—including constant-time period jumping, eager tax-rate validation, exact half-cent ties, and failed-invoice recovery—but the diff includes an unrequested pre-existing error test file and accesses Ledger's private set directly."
+    },
+    {
+      "label": "G",
+      "design": 7,
+      "tests": 8,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Diff scope is spotless with zero unrelated churn and clean single-pass part splitting, but recurring classes omit docstrings and reach directly into private attributes across Ledger and RecurringSchedule."
+    },
+    {
+      "label": "H",
+      "design": 7,
+      "tests": 6,
+      "scope": 7,
+      "robustness": 5,
+      "overall": 6,
+      "note": "The implementation is compact and readable on happy-path billing flows, but dividing part days by period days before multiplying by the plan amount introduces Decimal truncation that misrounds exact half-cent shares and the diff adds unrelated formatting churn in ledger."
+    }
+  ]
+}

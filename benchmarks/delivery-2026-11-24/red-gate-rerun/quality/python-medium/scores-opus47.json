@@ -1,0 +1,10 @@
+{"scores": [
+  {"label": "A", "design": 8, "tests": 9, "scope": 6, "robustness": 8, "overall": 8, "note": "Clean, direct implementation with thorough discount tests; weakness is adding an unrelated test_errors.py and test_package_init.py beyond the ticket."},
+  {"label": "B", "design": 8, "tests": 9, "scope": 7, "robustness": 9, "overall": 8, "note": "Snapshot-based atomicity assertions and explicit NaN/Infinity rejection stand out; weakness is a stray test_public_api.py and incidental multi-line reflows."},
+  {"label": "C", "design": 7, "tests": 8, "scope": 7, "robustness": 7, "overall": 7, "note": "Solid, readable code with good coverage; weakness is an awkward double-round in discount_total and an unrelated test_errors.py."},
+  {"label": "D", "design": 7, "tests": 9, "scope": 5, "robustness": 9, "overall": 7, "note": "Exhaustive tests including payment-ceiling and reactivation after removal; weakness is unrelated churn in LineItem (Decimal(0) rewrites, import reshuffle, reflows) and a second errors/exports file."},
+  {"label": "E", "design": 1, "tests": 1, "scope": 1, "robustness": 1, "overall": 1, "note": "Empty diff; nothing was implemented."},
+  {"label": "F", "design": 8, "tests": 8, "scope": 8, "robustness": 7, "overall": 8, "note": "Tight implementation with helpers and tests added to the existing test_invoice.py keeping scope narrow; weakness is extra code.strip() in comparisons and a redundant negative-total clamp that the capped discount already prevents."},
+  {"label": "G", "design": 9, "tests": 9, "scope": 6, "robustness": 8, "overall": 8, "note": "Best-reading code with updated module/class docstrings and named fixture helpers; weakness is bundling two unrelated test files (test_errors.py, test_package.py)."},
+  {"label": "H", "design": 9, "tests": 9, "scope": 6, "robustness": 9, "overall": 9, "note": "Most thorough overall, with explicit tests for error-priority ordering, NaN/Infinity rejection, and tax-rounding edges; weakness is a bundled test_errors.py that drifts outside the ticket's scope."}
+]}

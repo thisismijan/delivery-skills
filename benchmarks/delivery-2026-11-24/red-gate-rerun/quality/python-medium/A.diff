@@ -1,0 +1,569 @@
+diff --git a/src/ledgerlite/__init__.py b/src/ledgerlite/__init__.py
+index 4a9908b..f42663a 100644
+--- a/src/ledgerlite/__init__.py
++++ b/src/ledgerlite/__init__.py
+@@ -4,6 +4,7 @@ from ledgerlite.customer import Customer
+ from ledgerlite.errors import (
+     CsvImportError,
+     CurrencyMismatchError,
++    DiscountError,
+     DuplicateCustomerError,
+     InvoiceStateError,
+     LedgerError,
+@@ -11,7 +12,7 @@ from ledgerlite.errors import (
+     UnknownCustomerError,
+     UnknownInvoiceError,
+ )
+-from ledgerlite.invoice import Invoice, InvoiceStatus, LineItem
++from ledgerlite.invoice import FixedDiscount, Invoice, InvoiceStatus, LineItem, PercentageDiscount
+ from ledgerlite.ledger import Ledger
+ from ledgerlite.money import Money
+ from ledgerlite.payment import Payment
+@@ -22,7 +23,9 @@ __all__ = [
+     "CsvImportError",
+     "CurrencyMismatchError",
+     "Customer",
++    "DiscountError",
+     "DuplicateCustomerError",
++    "FixedDiscount",
+     "Invoice",
+     "InvoiceStateError",
+     "InvoiceStatus",
+@@ -32,6 +35,7 @@ __all__ = [
+     "Money",
+     "Payment",
+     "PaymentError",
++    "PercentageDiscount",
+     "UnknownCustomerError",
+     "UnknownInvoiceError",
+ ]
+diff --git a/src/ledgerlite/errors.py b/src/ledgerlite/errors.py
+index c0b8b54..7f602ca 100644
+--- a/src/ledgerlite/errors.py
++++ b/src/ledgerlite/errors.py
+@@ -48,6 +48,10 @@ class InvoiceStateError(LedgerError):
+     """The operation is not allowed in the invoice's current state."""
+ 
+ 
++class DiscountError(LedgerError):
++    """A discount code could not be constructed, applied, or removed."""
++
++
+ class PaymentError(LedgerError):
+     """A payment could not be recorded against an invoice."""
+ 
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..acdc056 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -15,8 +15,8 @@ from decimal import Decimal
+ from enum import Enum
+ from typing import Iterable
+ 
+-from ledgerlite.errors import CurrencyMismatchError, InvoiceStateError, PaymentError
+-from ledgerlite.money import Money, sum_money, to_decimal, validate_currency
++from ledgerlite.errors import CurrencyMismatchError, DiscountError, InvoiceStateError, PaymentError
++from ledgerlite.money import Money, round_half_up, sum_money, to_decimal, validate_currency
+ from ledgerlite.payment import Payment
+ 
+ 
+@@ -58,6 +58,35 @@ class LineItem:
+         return self.net() + self.tax()
+ 
+ 
++@dataclass(frozen=True)
++class PercentageDiscount:
++    """A percentage-off discount code applied to the whole invoice."""
++
++    code: str
++    percent: Decimal
++
++    def __post_init__(self) -> None:
++        object.__setattr__(self, "percent", to_decimal(self.percent))
++        if not self.code.strip():
++            raise DiscountError("a discount code cannot be blank")
++        if not Decimal("0") < self.percent <= Decimal("100"):
++            raise DiscountError("a percentage discount must be greater than 0 and at most 100")
++
++
++@dataclass(frozen=True)
++class FixedDiscount:
++    """A fixed-amount discount code applied to the whole invoice."""
++
++    code: str
++    amount: Money
++
++    def __post_init__(self) -> None:
++        if not self.code.strip():
++            raise DiscountError("a discount code cannot be blank")
++        if not self.amount.is_positive():
++            raise DiscountError("a fixed discount amount must be greater than zero")
++
++
+ class InvoiceStatus(str, Enum):
+     OPEN = "open"
+     PARTIALLY_PAID = "partially_paid"
+@@ -91,6 +120,7 @@ class Invoice:
+         self.due_date = due_date
+         self._lines: list[LineItem] = []
+         self._payments: list[Payment] = []
++        self._discounts: list[PercentageDiscount | FixedDiscount] = []
+         self._voided = False
+         for line in lines:
+             self.add_line(line)
+@@ -106,6 +136,10 @@ class Invoice:
+     def payments(self) -> tuple[Payment, ...]:
+         return tuple(self._payments)
+ 
++    @property
++    def discounts(self) -> tuple[PercentageDiscount | FixedDiscount, ...]:
++        return tuple(self._discounts)
++
+     @property
+     def voided(self) -> bool:
+         return self._voided
+@@ -131,14 +165,56 @@ class Invoice:
+         except IndexError:
+             raise IndexError(f"invoice {self.number} has no line {index}") from None
+ 
++    def apply_discount(self, discount: PercentageDiscount | FixedDiscount) -> None:
++        self._require_editable()
++        if isinstance(discount, FixedDiscount) and discount.amount.currency != self.currency:
++            raise CurrencyMismatchError(self.currency, discount.amount.currency)
++        if any(d.code.casefold() == discount.code.casefold() for d in self._discounts):
++            raise DiscountError(
++                f"invoice {self.number} already has a discount with code {discount.code!r}"
++            )
++        if isinstance(discount, PercentageDiscount) and any(
++            isinstance(d, PercentageDiscount) for d in self._discounts
++        ):
++            raise DiscountError(f"invoice {self.number} already has a percentage discount")
++        self._discounts.append(discount)
++
++    def remove_discount(self, code: str) -> None:
++        self._require_editable()
++        for index, discount in enumerate(self._discounts):
++            if discount.code.casefold() == code.casefold():
++                del self._discounts[index]
++                return
++        raise DiscountError(f"invoice {self.number} has no discount with code {code!r}")
++
+     def subtotal(self) -> Money:
+         return sum_money((line.net() for line in self._lines), self.currency)
+ 
++    def discount_total(self) -> Money:
++        subtotal = self.subtotal()
++        percentage = Money.zero(self.currency)
++        fixed = Money.zero(self.currency)
++        for discount in self._discounts:
++            if isinstance(discount, PercentageDiscount):
++                percentage = Money(
++                    round_half_up(subtotal.amount * discount.percent / Decimal("100")),
++                    self.currency,
++                )
++            else:
++                fixed = fixed + discount.amount
++        total = percentage + fixed
++        return subtotal if total > subtotal else total
++
+     def tax_total(self) -> Money:
+-        return sum_money((line.tax() for line in self._lines), self.currency)
++        line_tax = sum_money((line.tax() for line in self._lines), self.currency)
++        subtotal = self.subtotal()
++        if subtotal.is_zero():
++            return Money.zero(self.currency)
++        discounted_ratio = (subtotal.amount - self.discount_total().amount) / subtotal.amount
++        return Money(round_half_up(line_tax.amount * discounted_ratio), self.currency)
+ 
+     def total(self) -> Money:
+-        return self.subtotal() + self.tax_total()
++        return self.subtotal() - self.discount_total() + self.tax_total()
+ 
+     def amount_paid(self) -> Money:
+         return sum_money((payment.amount for payment in self._payments), self.currency)
+diff --git a/tests/test_errors.py b/tests/test_errors.py
+new file mode 100644
+index 0000000..b0abf0b
+--- /dev/null
++++ b/tests/test_errors.py
+@@ -0,0 +1,74 @@
++import pytest
++
++from ledgerlite.errors import (
++    CsvImportError,
++    CurrencyMismatchError,
++    DuplicateCustomerError,
++    InvoiceStateError,
++    LedgerError,
++    PaymentError,
++    UnknownCustomerError,
++    UnknownInvoiceError,
++)
++
++
++def test_ledger_error_is_an_exception():
++    assert issubclass(LedgerError, Exception)
++
++
++@pytest.mark.parametrize(
++    "error_class",
++    [
++        CsvImportError,
++        CurrencyMismatchError,
++        DuplicateCustomerError,
++        InvoiceStateError,
++        PaymentError,
++        UnknownCustomerError,
++        UnknownInvoiceError,
++    ],
++)
++def test_every_error_derives_from_ledger_error(error_class):
++    assert issubclass(error_class, LedgerError)
++
++
++def test_currency_mismatch_error_message_and_fields():
++    err = CurrencyMismatchError("USD", "EUR")
++    assert str(err) == "currency mismatch: expected USD, got EUR"
++    assert err.expected == "USD"
++    assert err.actual == "EUR"
++
++
++def test_unknown_customer_error_message_and_fields():
++    err = UnknownCustomerError("acme")
++    assert str(err) == "no customer with id 'acme'"
++    assert err.customer_id == "acme"
++
++
++def test_duplicate_customer_error_message_and_fields():
++    err = DuplicateCustomerError("acme")
++    assert str(err) == "customer 'acme' already exists"
++    assert err.customer_id == "acme"
++
++
++def test_unknown_invoice_error_message_and_fields():
++    err = UnknownInvoiceError("INV-0009")
++    assert str(err) == "no invoice numbered 'INV-0009'"
++    assert err.number == "INV-0009"
++
++
++def test_invoice_state_error_carries_its_message():
++    assert str(InvoiceStateError("invoice INV-0001 is void")) == "invoice INV-0001 is void"
++
++
++def test_payment_error_carries_its_message():
++    assert str(PaymentError("a payment must be greater than zero")) == (
++        "a payment must be greater than zero"
++    )
++
++
++def test_csv_import_error_message_and_fields():
++    err = CsvImportError(4, "not a number")
++    assert str(err) == "line 4: not a number"
++    assert err.line == 4
++    assert err.message == "not a number"
+diff --git a/tests/test_invoice_discounts.py b/tests/test_invoice_discounts.py
+new file mode 100644
+index 0000000..b18f2f7
+--- /dev/null
++++ b/tests/test_invoice_discounts.py
+@@ -0,0 +1,242 @@
++from datetime import date
++from decimal import Decimal
++
++import pytest
++
++from ledgerlite import (
++    CurrencyMismatchError,
++    DiscountError,
++    FixedDiscount,
++    InvoiceStateError,
++    InvoiceStatus,
++    LineItem,
++    PercentageDiscount,
++)
++
++from support import eur, usd
++
++
++@pytest.mark.parametrize("percent", ["0", "-5", "100.01"])
++def test_percentage_discount_rejects_out_of_range_percents(percent):
++    with pytest.raises(DiscountError):
++        PercentageDiscount("SAVE10", Decimal(percent))
++
++
++@pytest.mark.parametrize("amount", ["0.00", "-10.00"])
++def test_fixed_discount_rejects_non_positive_amounts(amount):
++    with pytest.raises(DiscountError):
++        FixedDiscount("SAVE10", usd(amount))
++
++
++@pytest.mark.parametrize("code", ["", "   ", "\t\n"])
++def test_blank_codes_are_rejected(code):
++    with pytest.raises(DiscountError):
++        PercentageDiscount(code, Decimal("10"))
++    with pytest.raises(DiscountError):
++        FixedDiscount(code, usd("10.00"))
++
++
++def test_valid_codes_construct():
++    for percent in ("0.01", "10", "100"):
++        discount = PercentageDiscount("SAVE10", Decimal(percent))
++        assert discount.code == "SAVE10"
++        assert discount.percent == Decimal(percent)
++    by_keyword = PercentageDiscount(code="SAVE10", percent=Decimal("10"))
++    assert by_keyword == PercentageDiscount("SAVE10", Decimal("10"))
++    fixed = FixedDiscount("REF50", usd("50.00"))
++    assert fixed.code == "REF50"
++    assert fixed.amount == usd("50.00")
++
++
++def test_discounts_are_listed_in_application_order(issued):
++    percentage = PercentageDiscount("NEW10", Decimal("10"))
++    first_fixed = FixedDiscount("REF25", usd("25.00"))
++    second_fixed = FixedDiscount("REF15", usd("15.00"))
++    issued.apply_discount(percentage)
++    issued.apply_discount(first_fixed)
++    issued.apply_discount(second_fixed)
++    assert issued.discounts == (percentage, first_fixed, second_fixed)
++
++
++def test_duplicate_code_is_rejected_case_insensitively(issued):
++    issued.apply_discount(FixedDiscount("SAVE10", usd("10.00")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(PercentageDiscount("save10", Decimal("10")))
++
++
++def test_same_code_on_the_same_kind_is_rejected(issued):
++    issued.apply_discount(FixedDiscount("SAVE10", usd("10.00")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(FixedDiscount("save10", usd("5.00")))
++
++
++def test_second_percentage_code_is_rejected(issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    with pytest.raises(DiscountError):
++        issued.apply_discount(PercentageDiscount("OTHER20", Decimal("20")))
++
++
++def test_mismatched_currency_is_rejected(issued):
++    with pytest.raises(CurrencyMismatchError):
++        issued.apply_discount(FixedDiscount("EURO10", eur("10.00")))
++
++
++def test_applying_after_a_payment_is_rejected(ledger, issued):
++    ledger.record_payment(issued.number, usd("1.00"), date(2025, 3, 2))
++    with pytest.raises(InvoiceStateError):
++        issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++
++
++def test_removing_after_a_payment_is_rejected(ledger, issued):
++    issued.apply_discount(FixedDiscount("SAVE10", usd("10.00")))
++    ledger.record_payment(issued.number, usd("1.00"), date(2025, 3, 2))
++    with pytest.raises(InvoiceStateError):
++        issued.remove_discount("SAVE10")
++
++
++def test_applying_or_removing_on_a_void_invoice_is_rejected(issued):
++    issued.apply_discount(FixedDiscount("SAVE10", usd("10.00")))
++    issued.void()
++    with pytest.raises(InvoiceStateError):
++        issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    with pytest.raises(InvoiceStateError):
++        issued.remove_discount("SAVE10")
++
++
++def test_a_rejected_application_leaves_the_invoice_untouched(issued):
++    fixed = FixedDiscount("SAVE10", usd("25.00"))
++    issued.apply_discount(fixed)
++    discounts_before = issued.discounts
++    subtotal_before = issued.subtotal()
++    tax_before = issued.tax_total()
++    total_before = issued.total()
++    status_before = issued.status
++    with pytest.raises(DiscountError):
++        issued.apply_discount(FixedDiscount("save10", usd("5.00")))
++    assert issued.discounts == discounts_before
++    assert issued.subtotal() == subtotal_before
++    assert issued.tax_total() == tax_before
++    assert issued.total() == total_before
++    assert issued.status is status_before
++
++
++def test_a_rejected_removal_leaves_the_invoice_untouched(issued):
++    issued.apply_discount(FixedDiscount("SAVE10", usd("25.00")))
++    discounts_before = issued.discounts
++    subtotal_before = issued.subtotal()
++    tax_before = issued.tax_total()
++    total_before = issued.total()
++    status_before = issued.status
++    with pytest.raises(DiscountError):
++        issued.remove_discount("UNKNOWN")
++    assert issued.discounts == discounts_before
++    assert issued.subtotal() == subtotal_before
++    assert issued.tax_total() == tax_before
++    assert issued.total() == total_before
++    assert issued.status is status_before
++
++
++def test_removal_matches_ignoring_case(issued):
++    subtotal_before = issued.subtotal()
++    tax_before = issued.tax_total()
++    total_before = issued.total()
++    issued.apply_discount(FixedDiscount("SAVE10", usd("25.00")))
++    issued.remove_discount("save10")
++    assert issued.discounts == ()
++    assert issued.subtotal() == subtotal_before
++    assert issued.tax_total() == tax_before
++    assert issued.total() == total_before
++
++
++def test_unknown_code_is_rejected(issued):
++    with pytest.raises(DiscountError):
++        issued.remove_discount("NOPE")
++
++
++def test_percentage_and_fixed_parts_combine(issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    issued.apply_discount(FixedDiscount("REF25", usd("25.00")))
++    issued.apply_discount(FixedDiscount("REF15", usd("15.00")))
++    assert issued.discount_total() == usd("125.00")
++
++
++def test_the_percentage_part_rounds_half_up_to_cents(ledger):
++    invoice = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Odd job", Decimal("1"), usd("50.05"))]
++    )
++    invoice.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    assert invoice.discount_total() == usd("5.01")
++
++
++def test_the_discount_total_is_capped_at_the_subtotal(ledger):
++    invoice = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Project", Decimal("1"), usd("200.00"))]
++    )
++    invoice.apply_discount(PercentageDiscount("BIG60", Decimal("60")))
++    invoice.apply_discount(FixedDiscount("EXTRA", usd("100.00")))
++    assert invoice.discount_total() == usd("200.00")
++
++
++def test_the_percentage_part_ignores_fixed_discounts(ledger):
++    invoice = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Project", Decimal("1"), usd("200.00"))]
++    )
++    invoice.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    invoice.apply_discount(FixedDiscount("REF50", usd("50.00")))
++    assert invoice.discount_total() == usd("70.00")
++
++
++def test_no_discounts_means_zero(issued):
++    assert issued.discount_total() == usd("0.00")
++
++
++def test_subtotal_is_unchanged_by_discounts(issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    issued.apply_discount(FixedDiscount("REF25", usd("25.00")))
++    assert issued.subtotal() == usd("850.00")
++
++
++def test_tax_is_scaled_to_the_discounted_subtotal(issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    assert issued.tax_total() == usd("153.00")
++
++
++def test_zero_subtotal_means_zero_tax(ledger):
++    invoice = ledger.create_invoice("acme", date(2025, 3, 1))
++    assert invoice.tax_total() == usd("0.00")
++    invoice.apply_discount(PercentageDiscount("QUIET", Decimal("10")))
++    assert invoice.tax_total() == usd("0.00")
++
++
++def test_undiscounted_tax_is_the_line_tax_sum(issued):
++    assert issued.tax_total() == usd("170.00")
++
++
++def test_total_reflects_the_discount_and_scaled_tax(issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    assert issued.total() == usd("918.00")
++    assert issued.balance_due() == usd("918.00")
++
++
++def test_total_never_goes_below_zero(ledger):
++    invoice = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Voucher base", Decimal("1"), usd("100.00"))]
++    )
++    invoice.apply_discount(FixedDiscount("FULL", usd("100.00")))
++    assert invoice.total() == usd("0.00")
++    assert invoice.balance_due() == usd("0.00")
++
++
++def test_payment_status_follows_the_discounted_total(ledger, issued):
++    issued.apply_discount(PercentageDiscount("NEW10", Decimal("10")))
++    ledger.record_payment(issued.number, usd("918.00"), date(2025, 3, 10))
++    assert issued.status is InvoiceStatus.PAID
++
++
++def test_a_fully_discounted_invoice_reads_paid(ledger):
++    invoice = ledger.create_invoice(
++        "acme", date(2025, 3, 1), [LineItem("Voucher base", Decimal("1"), usd("100.00"))]
++    )
++    invoice.apply_discount(FixedDiscount("FULL", usd("100.00")))
++    assert invoice.balance_due() == usd("0.00")
++    assert invoice.status is InvoiceStatus.PAID
+diff --git a/tests/test_package_init.py b/tests/test_package_init.py
+new file mode 100644
+index 0000000..ce1675f
+--- /dev/null
++++ b/tests/test_package_init.py
+@@ -0,0 +1,52 @@
++import ledgerlite
++from ledgerlite import customer, errors, invoice, ledger, money, payment
++
++CURRENT_EXPORTS = [
++    "CsvImportError",
++    "CurrencyMismatchError",
++    "Customer",
++    "DuplicateCustomerError",
++    "Invoice",
++    "InvoiceStateError",
++    "InvoiceStatus",
++    "Ledger",
++    "LedgerError",
++    "LineItem",
++    "Money",
++    "Payment",
++    "PaymentError",
++    "UnknownCustomerError",
++    "UnknownInvoiceError",
++]
++
++
++def test_current_exports_remain_importable_from_the_package_root():
++    for name in CURRENT_EXPORTS:
++        assert hasattr(ledgerlite, name), name
++
++
++def test_current_exports_remain_listed_in_all():
++    assert set(CURRENT_EXPORTS) <= set(ledgerlite.__all__)
++
++
++def test_version_is_a_non_empty_string():
++    assert isinstance(ledgerlite.__version__, str)
++    assert ledgerlite.__version__
++
++
++def test_package_root_exposes_the_module_objects():
++    assert ledgerlite.Customer is customer.Customer
++    assert ledgerlite.Invoice is invoice.Invoice
++    assert ledgerlite.InvoiceStatus is invoice.InvoiceStatus
++    assert ledgerlite.LineItem is invoice.LineItem
++    assert ledgerlite.Ledger is ledger.Ledger
++    assert ledgerlite.Money is money.Money
++    assert ledgerlite.Payment is payment.Payment
++    assert ledgerlite.LedgerError is errors.LedgerError
++    assert ledgerlite.CurrencyMismatchError is errors.CurrencyMismatchError
++    assert ledgerlite.CsvImportError is errors.CsvImportError
++    assert ledgerlite.DuplicateCustomerError is errors.DuplicateCustomerError
++    assert ledgerlite.InvoiceStateError is errors.InvoiceStateError
++    assert ledgerlite.PaymentError is errors.PaymentError
++    assert ledgerlite.UnknownCustomerError is errors.UnknownCustomerError
++    assert ledgerlite.UnknownInvoiceError is errors.UnknownInvoiceError

@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 6,
+      "tests": 5,
+      "scope": 5,
+      "robustness": 8,
+      "overall": 6,
+      "note": "Its biggest strength is thorough currency and Decimal rate validation in RateTable, whereas its biggest weakness is reformatting untouched code and omitting docstrings as well as tests for multi-payment customer aggregation."
+    },
+    {
+      "label": "B",
+      "design": 8,
+      "tests": 8,
+      "scope": 10,
+      "robustness": 8,
+      "overall": 8,
+      "note": "Its biggest strength is a cleanly documented, strictly scoped implementation backed by thorough tests for every ticket rule, whereas its biggest weakness is calling is_finite directly on rate without to_decimal validation and leaving deferred-import wrappers across the test suite."
+    },
+    {
+      "label": "C",
+      "design": 7,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 6,
+      "overall": 7,
+      "note": "Its biggest strength is clean, strictly scoped report logic and readable test files, whereas its biggest weakness is maintaining a sorted rate list that lookups still scan linearly while leaving non-finite or float rates unchecked."
+    },
+    {
+      "label": "D",
+      "design": 5,
+      "tests": 5,
+      "scope": 7,
+      "robustness": 6,
+      "overall": 5,
+      "note": "Its biggest strength is clear and accurate monthly aggregation and sorting logic in reports, whereas its biggest weakness is combining a redundant dataclass decorator with a custom initializer on RateTable and writing rounding tests that produce exact cents without exercising rounding."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 8,
+      "scope": 8,
+      "robustness": 5,
+      "overall": 7,
+      "note": "Its biggest strength is idiomatic, well-documented code paired with strong calendar and multi-rate report tests, whereas its biggest weakness is omitting currency validation in add_rate and rate_for so invalid currency codes are silently accepted."
+    },
+    {
+      "label": "F",
+      "design": 9,
+      "tests": 9,
+      "scope": 8,
+      "robustness": 10,
+      "overall": 9,
+      "note": "Its biggest strength is comprehensive input validation and edge-case test coverage including boolean months, non-finite rates, and non-USD base currencies, whereas its biggest weakness is adding an unrelated test module that pins pre-existing error strings and the package version."
+    },
+    {
+      "label": "G",
+      "design": 10,
+      "tests": 10,
+      "scope": 9,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Its biggest strength is seamless adherence to the codebase's design, documentation style, and focused testing conventions across a thorough edge-case suite, whereas its biggest weakness is not validating currency codes in rate_for or rejecting boolean month arguments."
+    },
+    {
+      "label": "H",
+      "design": 8,
+      "tests": 7,
+      "scope": 7,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Its biggest strength is clean, idiomatic production code that reuses existing money and date-range helpers with genuine half-up rounding tests, whereas its biggest weakness is adding an unrequested baseline error test file and never testing multiple rate dates within a month in the report."
+    }
+  ]
+}
