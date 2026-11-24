@@ -1,0 +1,44 @@
+diff --git a/src/ledgerlite/invoice.py b/src/ledgerlite/invoice.py
+index fbf1456..31d5d8a 100644
+--- a/src/ledgerlite/invoice.py
++++ b/src/ledgerlite/invoice.py
+@@ -149,6 +149,18 @@ class Invoice:
+     def is_paid(self) -> bool:
+         return self.status is InvoiceStatus.PAID
+ 
++    def is_overdue(self, on: date) -> bool:
++        """Whether the invoice is past due on ``on``.
++
++        The due date is the last day to pay. Void invoices and invoices with
++        nothing left to pay are never overdue.
++        """
++        if self._voided:
++            return False
++        if not self.balance_due().is_positive():
++            return False
++        return on > self.due_date
++
+     @property
+     def status(self) -> InvoiceStatus:
+         if self._voided:
+diff --git a/tests/test_overdue.py b/tests/test_overdue.py
+new file mode 100644
+index 0000000..af9258c
+--- /dev/null
++++ b/tests/test_overdue.py
+@@ -0,0 +1,15 @@
++from datetime import date
++
++from support import usd
++
++
++def test_overdue_only_after_due_date_with_a_balance(ledger, issued):
++    assert not issued.is_overdue(issued.due_date)
++    assert issued.is_overdue(date(2025, 4, 1))
++    ledger.record_payment(issued.number, usd("1020.00"), date(2025, 4, 2))
++    assert not issued.is_overdue(date(2025, 4, 3))
++
++
++def test_void_invoice_is_not_overdue(issued):
++    issued.void()
++    assert not issued.is_overdue(date(2026, 1, 1))

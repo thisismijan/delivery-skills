@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/typescript-hard/repo/.review/local-1-undo-and-redo-for-task-operations", "branch": "local-1-undo-and-redo-for-task-operations", "reason": "The red gate failed as expected, the full suite and type check pass on the committed branch, and the holdout reviewer's diff and review packet are built."}

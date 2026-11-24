@@ -1,0 +1,1 @@
+{"outcome":"ready-for-review","reviewDir":"/tmp/dbench/runs/gpt-5.6-sol-high/python-very-hard/repo/.review/local-1-recurring-invoices-for-retainer-clients","branch":"local-1-recurring-invoices-for-retainer-clients","reason":"The committed implementation passed the red, green, lint, typecheck, plan-drift, and risk-zone gates, and the holdout review packet is ready."}

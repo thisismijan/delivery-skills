@@ -1,0 +1,73 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..d48efce 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -70,6 +70,20 @@ public class Catalog {
+                 .findFirst();
+     }
+ 
++    /**
++     * Books whose author equals the given name, ignoring case, sorted by title (ignoring case) then id.
++     */
++    public List<Book> findByAuthor(String author) {
++        if (author == null || author.isBlank()) {
++            throw new IllegalArgumentException("author must not be blank");
++        }
++        String wanted = author.trim();
++        return books.values().stream()
++                .filter(b -> b.author().equalsIgnoreCase(wanted))
++                .sorted(BY_TITLE)
++                .toList();
++    }
++
+     /**
+      * Books whose title contains the fragment, ignoring case, sorted by title (ignoring case) then id.
+      * A blank fragment matches nothing.
+diff --git a/src/test/java/com/example/library/CatalogTest.java b/src/test/java/com/example/library/CatalogTest.java
+index e453b5c..cec93e7 100644
+--- a/src/test/java/com/example/library/CatalogTest.java
++++ b/src/test/java/com/example/library/CatalogTest.java
+@@ -84,4 +84,43 @@ class CatalogTest {
+ 
+         assertThrows(CopyUnavailableException.class, () -> catalog.sendToRepair("c1"));
+     }
++
++    @Test
++    void findByAuthorMatchesWholeNameIgnoringCaseAndSortsByTitleThenId() {
++        List<Book> found = catalog.findByAuthor("ursula k. le guin");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorIgnoresLeadingAndTrailingSpacesOnInput() {
++        List<Book> found = catalog.findByAuthor("  Ursula K. Le Guin  ");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void partialAuthorNameDoesNotMatch() {
++        assertTrue(catalog.findByAuthor("Le Guin").isEmpty());
++    }
++
++    @Test
++    void findByAuthorReturnsEmptyWhenNoBooksMatch() {
++        List<Book> before = catalog.allBooks();
++        List<Book> found = catalog.findByAuthor("Terry Pratchett");
++
++        assertTrue(found.isEmpty());
++        assertEquals(before.stream().map(Book::id).toList(), catalog.allBooks().stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorRejectsNullAuthor() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(null));
++    }
++
++    @Test
++    void findByAuthorRejectsBlankAuthor() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(""));
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor("   "));
++    }
+ }

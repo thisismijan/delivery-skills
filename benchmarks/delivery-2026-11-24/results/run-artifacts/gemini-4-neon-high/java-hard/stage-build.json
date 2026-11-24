@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/java-hard/repo/.review/local-1-reservations-that-actually-hold-the-returned",
+  "branch": "local-1-reservations-that-actually-hold-the-returned",
+  "reason": "Completed characterization, tests-first red gate, implementation, passing green/lint/typecheck gates, task reconciliation, plan-drift and risk-zone checks, and assembled diff.patch and review-packet.md for holdout review."
+}

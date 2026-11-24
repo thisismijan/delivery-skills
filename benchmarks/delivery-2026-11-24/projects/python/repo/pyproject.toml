@@ -1,0 +1,14 @@
+[project]
+name = "ledgerlite"
+version = "0.4.0"
+description = "Invoicing for a small freelance business"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"

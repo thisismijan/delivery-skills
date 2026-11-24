@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "openspec/changes/local-1-discount-codes-on-invoices",
+  "branch": "local-1-discount-codes-on-invoices",
+  "reason": "Drafted, challenged, explained back, readiness-checked, and strictly validated the OpenSpec change for LOCAL-1 on branch local-1-discount-codes-on-invoices, and linked it via the spec-ready provider note (board status sync skipped because no board map is confirmed)."
+}

@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/glm-5.2-high/typescript-easy/repo/.review/local-1-report-how-many-tasks-each-column",
+  "branch": "local-1-report-how-many-tasks-each-column",
+  "reason": "LOCAL-1 implemented test-first (red gate then green gate, typecheck, lint-not-applicable) with no plan drift or red zones; holdout review inputs (diff.patch and review-packet.md with all gate artifacts) are built and ready for the separate reviewer."
+}

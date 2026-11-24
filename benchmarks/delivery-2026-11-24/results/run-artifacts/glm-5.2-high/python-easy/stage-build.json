@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/glm-5.2-high/python-easy/repo/.review/local-1-an-invoice-can-tell-whether-it", "branch": "local-1-an-invoice-can-tell-whether-it", "reason": "Tests written red, implementation committed green, lint and typecheck pass, plan-drift recorded, and the holdout review packet is built with all gate artifacts."}

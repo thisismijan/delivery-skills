@@ -1,0 +1,1 @@
+{"argv": ["mvn", "-q", "-B", "-o", "clean", "test", "-Dtest=CatalogFindByAuthorAcceptanceTest", "-Dsurefire.failIfNoSpecifiedTests=false"], "cwd": "."}

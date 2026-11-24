@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/composer-2.5/typescript-hard/repo/.review/local-1-undo-and-redo-for-task-operations",
+  "branch": "local-1-undo-and-redo-for-task-operations",
+  "reason": "Tests, typecheck, and implementation gates passed; holdout review packet and diff are ready."
+}

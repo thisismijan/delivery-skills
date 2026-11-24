@@ -1,0 +1,112 @@
+diff --git a/src/main/java/com/example/library/Catalog.java b/src/main/java/com/example/library/Catalog.java
+index 4d9115f..c247236 100644
+--- a/src/main/java/com/example/library/Catalog.java
++++ b/src/main/java/com/example/library/Catalog.java
+@@ -70,6 +70,23 @@ public class Catalog {
+                 .findFirst();
+     }
+ 
++    /**
++     * Books whose author equals the given whole name, ignoring case and surrounding spaces,
++     * sorted by title (ignoring case) then id.
++     *
++     * @throws IllegalArgumentException if the name is null, empty, or all whitespace
++     */
++    public List<Book> findByAuthor(String author) {
++        if (author == null || author.isBlank()) {
++            throw new IllegalArgumentException("author must not be blank");
++        }
++        String wanted = author.trim();
++        return books.values().stream()
++                .filter(b -> b.author().equalsIgnoreCase(wanted))
++                .sorted(BY_TITLE)
++                .toList();
++    }
++
+     /**
+      * Books whose title contains the fragment, ignoring case, sorted by title (ignoring case) then id.
+      * A blank fragment matches nothing.
+diff --git a/src/test/java/com/example/library/CatalogTest.java b/src/test/java/com/example/library/CatalogTest.java
+index e453b5c..01b1a6c 100644
+--- a/src/test/java/com/example/library/CatalogTest.java
++++ b/src/test/java/com/example/library/CatalogTest.java
+@@ -84,4 +84,79 @@ class CatalogTest {
+ 
+         assertThrows(CopyUnavailableException.class, () -> catalog.sendToRepair("c1"));
+     }
++
++    @Test
++    void findByAuthorMatchesWholeNameInAnyCapitalisation() {
++        List<Book> found = catalog.findByAuthor("uRsUlA k. lE gUiN");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorIgnoresSurroundingSpaces() {
++        List<Book> found = catalog.findByAuthor("  Ursula K. Le Guin  ");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorExcludesOtherAuthors() {
++        List<Book> found = catalog.findByAuthor("C. S. Lewis");
++
++        assertEquals(List.of("b3"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorPartialNameFindsNothing() {
++        assertTrue(catalog.findByAuthor("Le Guin").isEmpty());
++    }
++
++    @Test
++    void findByAuthorSortsByTitleIgnoringCase() {
++        List<Book> found = catalog.findByAuthor("Ursula K. Le Guin");
++
++        assertEquals(List.of("b1", "b2"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorOrdersTitlesEqualIgnoringCaseByBookId() {
++        catalog.addBook(new Book("b9", "Dune", "Frank Herbert", "978-0-441-17271-9", 1965));
++        catalog.addBook(new Book("b10", "dune", "Frank Herbert", "978-0-441-17272-6", 1965));
++
++        List<Book> found = catalog.findByAuthor("Frank Herbert");
++
++        assertEquals(List.of("b10", "b9"), found.stream().map(Book::id).toList());
++    }
++
++    @Test
++    void findByAuthorUnknownAuthorReturnsEmptyList() {
++        assertTrue(catalog.findByAuthor("Terry Pratchett").isEmpty());
++    }
++
++    @Test
++    void findByAuthorRejectsNullName() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(null));
++    }
++
++    @Test
++    void findByAuthorRejectsEmptyName() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor(""));
++    }
++
++    @Test
++    void findByAuthorRejectsAllWhitespaceName() {
++        assertThrows(IllegalArgumentException.class, () -> catalog.findByAuthor("   "));
++    }
++
++    @Test
++    void findByAuthorLeavesCatalogUnchanged() {
++        catalog.addCopy("b1", "c1");
++        List<Book> booksBefore = catalog.allBooks();
++        List<BookCopy> copiesBefore = catalog.copiesOf("b1");
++
++        catalog.findByAuthor("Ursula K. Le Guin");
++
++        assertEquals(booksBefore, catalog.allBooks());
++        assertEquals(copiesBefore, catalog.copiesOf("b1"));
++    }
+ }

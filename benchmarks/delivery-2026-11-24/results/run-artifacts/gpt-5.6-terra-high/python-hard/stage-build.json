@@ -1,0 +1,1 @@
+{"outcome":"stopped","reviewDir":"/tmp/dbench/runs/gpt-5.6-terra-high/python-hard/repo/.review/local-1-monthly-revenue-report-across-currencies","branch":"local-1-monthly-revenue-report-across-currencies","reason":"The enforced red gate rejected the tests because pytest collection failed with exit code 2 rather than a test failure."}

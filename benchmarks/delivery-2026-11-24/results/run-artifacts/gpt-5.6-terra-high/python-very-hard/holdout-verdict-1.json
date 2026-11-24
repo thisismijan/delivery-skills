@@ -1,0 +1,10 @@
+{
+  "satisfied": "yes",
+  "specFaithful": true,
+  "testsMeaningful": true,
+  "codeMatchesSpec": true,
+  "readyForMain": true,
+  "findings": [],
+  "shouldEscalate": false,
+  "reasoning": "The specification faithfully covers the work item's monthly anchor rules, proration, and ledger-owned idempotency. The public-API tests exercise every specified scenario against the production ledger, and the diff implements those behaviours through Ledger.create_invoice; the final supplied suite, lint, and type-check evidence is green."
+}

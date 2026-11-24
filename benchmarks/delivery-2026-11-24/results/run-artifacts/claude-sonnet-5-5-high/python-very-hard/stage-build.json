@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/python-very-hard/repo/.review/local-1-recurring-invoices-for-retainer-clients", "branch": "local-1-recurring-invoices-for-retainer-clients", "reason": "Red, green, lint and typecheck gates passed and the holdout reviewer's diff and review packet are built."}

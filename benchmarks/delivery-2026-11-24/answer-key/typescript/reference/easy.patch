@@ -1,0 +1,41 @@
+diff --git a/src/board.ts b/src/board.ts
+index 5b0d6f3..9fd3055 100644
+--- a/src/board.ts
++++ b/src/board.ts
+@@ -42,6 +42,15 @@ export interface BoardOptions {
+   idForNumber?: (taskNumber: number) => string;
+ }
+ 
++export interface ColumnCount {
++  columnId: string;
++  name: string;
++  count: number;
++  wipLimit: number | null;
++  /** True when the column has a limit and holds at least that many tasks. */
++  atLimit: boolean;
++}
++
+ /** Everything needed to rebuild a board. Tasks are listed column by column, top to bottom. */
+ export interface BoardSnapshot {
+   columns: Column[];
+@@ -172,6 +181,20 @@ export class Board {
+     return { ...column };
+   }
+ 
++  /** One entry per column, in column order, including empty columns. */
++  columnCounts(): ColumnCount[] {
++    return this.columnList.map((column) => {
++      const count = this.columnOrder(column.id).length;
++      return {
++        columnId: column.id,
++        name: column.name,
++        count,
++        wipLimit: column.wipLimit,
++        atLimit: column.wipLimit !== null && count >= column.wipLimit,
++      };
++    });
++  }
++
+   removeColumn(columnId: string): void {
+     this.requireColumn(columnId);
+     const count = this.columnOrder(columnId).length;

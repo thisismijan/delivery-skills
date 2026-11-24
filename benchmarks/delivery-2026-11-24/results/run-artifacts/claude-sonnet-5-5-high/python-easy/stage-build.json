@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/python-easy/repo/.review/local-1-an-invoice-can-tell-whether-it", "branch": "local-1-an-invoice-can-tell-whether-it", "reason": "Red and green gates, lint, typecheck and plan-drift check are persisted and the holdout review packet and diff are built, awaiting the separate reviewer."}

@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/typescript-very-hard/repo/.review/local-1-task-dependencies-a-work-order-and", "branch": "local-1-task-dependencies-a-work-order-and", "reason": "Red gate failed as expected, green gate and typecheck passed (92 tests), plan drift is clear, and the holdout review packet and diff are built."}

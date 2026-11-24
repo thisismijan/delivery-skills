@@ -1,0 +1,1 @@
+{"action":"approve","state":"APPROVED","reason":"The spec preserves the ticket's parser, matching, grouping, and six error contracts. The public-API tests exercise every durable scenario, and the diff implements those behaviors without altering filterTasks or adding a rejected abstraction; the final full suite and typecheck pass."}

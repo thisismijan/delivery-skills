@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/java-medium/repo/.review/local-1-fairer-overdue-fines-grace-period-cap", "branch": "local-1-fairer-overdue-fines-grace-period-cap", "reason": "Red, green, lint and typecheck gates passed, and the diff and review packet are built for the holdout reviewer."}

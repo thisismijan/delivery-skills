@@ -1,0 +1,790 @@
+diff --git a/src/main/java/com/example/library/Loan.java b/src/main/java/com/example/library/Loan.java
+index 3618cb2..597ca0b 100644
+--- a/src/main/java/com/example/library/Loan.java
++++ b/src/main/java/com/example/library/Loan.java
+@@ -16,8 +16,9 @@ public final class Loan {
+     private final String bookId;
+     private final String memberId;
+     private final LocalDate borrowedOn;
+-    private final LocalDate dueOn;
++    private LocalDate dueOn;
+     private LocalDate returnedOn;
++    private int renewals;
+ 
+     Loan(String id, String copyId, String bookId, String memberId, LocalDate borrowedOn, LocalDate dueOn) {
+         this.id = Objects.requireNonNull(id, "id");
+@@ -55,6 +56,10 @@ public final class Loan {
+         return dueOn;
+     }
+ 
++  public int renewals() {
++        return renewals;
++    }
++
+     public Optional<LocalDate> returnedOn() {
+         return Optional.ofNullable(returnedOn);
+     }
+@@ -77,6 +82,17 @@ public final class Loan {
+         return Math.max(0, ChronoUnit.DAYS.between(dueOn, end));
+     }
+ 
++    void renewFromDueDate(LocalDate newDue) {
++        if (returnedOn != null) {
++            throw new IllegalStateException("loan " + id + " is not active");
++        }
++        if (newDue.isBefore(borrowedOn)) {
++            throw new IllegalArgumentException("due date is before the borrow date");
++        }
++        dueOn = newDue;
++        renewals++;
++    }
++
+     void markReturned(LocalDate date) {
+         if (returnedOn != null) {
+             throw new IllegalStateException("loan " + id + " is already returned");
+diff --git a/src/main/java/com/example/library/LoanLimitExceededException.java b/src/main/java/com/example/library/LoanLimitExceededException.java
+new file mode 100644
+index 0000000..ca94b3e
+--- /dev/null
++++ b/src/main/java/com/example/library/LoanLimitExceededException.java
+@@ -0,0 +1,9 @@
++package com.example.library;
++
++/** Raised when a member already has the maximum number of active loans for their membership type. */
++public class LoanLimitExceededException extends LibraryException {
++
++    public LoanLimitExceededException(String memberId, int limit) {
++        super("member " + memberId + " already has " + limit + " active loans");
++    }
++}
+\ No newline at end of file
+diff --git a/src/main/java/com/example/library/LoanService.java b/src/main/java/com/example/library/LoanService.java
+index b98f829..77f198e 100644
+--- a/src/main/java/com/example/library/LoanService.java
++++ b/src/main/java/com/example/library/LoanService.java
+@@ -19,6 +19,14 @@ public class LoanService {
+     static final Comparator<Loan> BY_DUE_DATE =
+             Comparator.comparing(Loan::dueOn).thenComparingLong(LoanService::loanNumber);
+ 
++    private static final String EXPORT_HEADER =
++            "loan_id,member_id,book_id,copy_id,title,borrowed_on,due_on,returned_on,renewals";
++
++    private static final Comparator<Loan> EXPORT_ORDER =
++            Comparator.comparing(Loan::borrowedOn)
++                    .thenComparing(Loan::memberId)
++                    .thenComparingLong(LoanService::loanNumber);
++
+     private final Catalog catalog;
+     private final MemberRegistry members;
+     private final DueDatePolicy dueDates;
+@@ -37,7 +45,7 @@ public class LoanService {
+         this.clock = Objects.requireNonNull(clock, "clock");
+     }
+ 
+-    public LocalDate today() {
++    public synchronized LocalDate today() {
+         return LocalDate.now(clock);
+     }
+ 
+@@ -46,31 +54,94 @@ public class LoanService {
+      *
+      * @throws NotFoundException if the member or the copy does not exist
+      * @throws MemberSuspendedException if the member is suspended
++     * @throws LoanLimitExceededException if the member is at their active-loan limit
+      * @throws CopyUnavailableException if the copy is not on the shelf
+      */
+-    public Loan checkout(String memberId, String copyId) {
++    public synchronized Loan checkout(String memberId, String copyId) {
+         Member member = members.get(memberId);
+         BookCopy copy = catalog.getCopy(copyId);
+         if (members.isSuspended(memberId)) {
+             throw new MemberSuspendedException(memberId);
+         }
++        if (atLoanLimit(member)) {
++            throw new LoanLimitExceededException(memberId, member.type().maxActiveLoans());
++        }
+         if (!copy.isAvailable()) {
+             throw new CopyUnavailableException(copyId, copy.status());
+         }
++        return createLoan(member, copy);
++    }
++
++  public synchronized Loan checkoutAny(String memberId, String bookId) {
++        Member member = members.get(memberId);
++        catalog.getBook(bookId);
++        if (members.isSuspended(memberId)) {
++            throw new MemberSuspendedException(memberId);
++        }
++        if (atLoanLimit(member)) {
++            throw new LoanLimitExceededException(memberId, member.type().maxActiveLoans());
++        }
++        BookCopy copy = catalog.copiesOf(bookId).stream()
++                .filter(BookCopy::isAvailable)
++                .min(Comparator.comparing(BookCopy::id))
++                .orElseThrow(() -> new CopyUnavailableException(bookId, CopyStatus.ON_LOAN));
++        return createLoan(member, copy);
++    }
++
++    public synchronized Loan renew(String loanId) {
++        Loan loan = loans.findById(loanId)
++                .orElseThrow(() -> new NotFoundException("loan", loanId));
++        if (!loan.isActive()) {
++            throw new RenewalRefusedException(RenewalRefusedException.Reason.NOT_ACTIVE);
++        }
+         LocalDate today = today();
+-        Loan loan = new Loan(nextLoanId(), copy.id(), copy.bookId(), member.id(), today,
+-                dueDates.dueDate(member.type(), today));
+-        loans.save(loan);
+-        catalog.markOnLoan(copy);
++        if (today.isAfter(loan.dueOn())) {
++            throw new RenewalRefusedException(RenewalRefusedException.Reason.OVERDUE);
++        }
++        if (loan.renewals() >= 2) {
++            throw new RenewalRefusedException(RenewalRefusedException.Reason.LIMIT_REACHED);
++        }
++        if (!reservations.queueFor(loan.bookId()).isEmpty()) {
++            throw new RenewalRefusedException(RenewalRefusedException.Reason.BOOK_RESERVED);
++        }
++        Member member = members.get(loan.memberId());
++        LocalDate newDue = dueDates.dueDate(member.type(), loan.dueOn());
++        loan.renewFromDueDate(newDue);
+         return loan;
+     }
+ 
++    public synchronized String exportHistory(LocalDate from, LocalDate to) {
++        if (from.isAfter(to)) {
++            throw new IllegalArgumentException("from is after to");
++        }
++        List<Loan> matched = loans.all().stream()
++                .filter(loan -> !loan.borrowedOn().isBefore(from) && !loan.borrowedOn().isAfter(to))
++                .sorted(EXPORT_ORDER)
++                .toList();
++        StringBuilder out = new StringBuilder(EXPORT_HEADER).append('\n');
++        for (Loan loan : matched) {
++            Book book = catalog.getBook(loan.bookId());
++            out.append(csvLine(
++                    loan.id(),
++                    loan.memberId(),
++                    loan.bookId(),
++                    loan.copyId(),
++                    book.title(),
++                    loan.borrowedOn(),
++                    loan.dueOn(),
++                    loan.returnedOn().orElse(null),
++                    String.valueOf(loan.renewals())));
++            out.append('\n');
++        }
++        return out.toString();
++    }
++
+     /**
+      * Takes a copy back, closes its loan as of today and works out any fine.
+      *
+      * @throws NotFoundException if the copy does not exist or is not on loan
+      */
+-    public ReturnReceipt returnCopy(String copyId) {
++    public synchronized ReturnReceipt returnCopy(String copyId) {
+         BookCopy copy = catalog.getCopy(copyId);
+         Loan loan = loans.findActiveByCopy(copyId)
+                 .orElseThrow(() -> new NotFoundException("active loan for copy", copyId));
+@@ -80,28 +151,28 @@ public class LoanService {
+         return new ReturnReceipt(loan, fines.fineFor(loan, today));
+     }
+ 
+-    public Optional<Loan> findLoan(String loanId) {
++    public synchronized Optional<Loan> findLoan(String loanId) {
+         return loans.findById(loanId);
+     }
+ 
+-    public Optional<Loan> activeLoanFor(String copyId) {
++    public synchronized Optional<Loan> activeLoanFor(String copyId) {
+         return loans.findActiveByCopy(copyId);
+     }
+ 
+     /** The member's loans that are still out, soonest due first. */
+-    public List<Loan> activeLoans(String memberId) {
++    public synchronized List<Loan> activeLoans(String memberId) {
+         members.get(memberId);
+         return loans.findActiveByMember(memberId).stream().sorted(BY_DUE_DATE).toList();
+     }
+ 
+     /** Every loan the member has ever had, oldest first. */
+-    public List<Loan> loanHistory(String memberId) {
++    public synchronized List<Loan> loanHistory(String memberId) {
+         members.get(memberId);
+         return loans.findByMember(memberId);
+     }
+ 
+     /** Loans still out whose due date has passed, most overdue first. */
+-    public List<Loan> overdueLoans() {
++    public synchronized List<Loan> overdueLoans() {
+         LocalDate today = today();
+         return loans.findActive().stream()
+                 .filter(l -> l.isOverdue(today))
+@@ -110,7 +181,7 @@ public class LoanService {
+     }
+ 
+     /** What the member would owe today if every overdue copy they hold came back now. */
+-    public BigDecimal outstandingFines(String memberId) {
++    public synchronized BigDecimal outstandingFines(String memberId) {
+         LocalDate today = today();
+         return activeLoans(memberId).stream()
+                 .map(l -> fines.fineFor(l, today))
+@@ -123,7 +194,7 @@ public class LoanService {
+      * @throws NotFoundException if the member or the book does not exist
+      * @throws DuplicateReservationException if the member is already waiting for the book
+      */
+-    public Reservation reserve(String memberId, String bookId) {
++    public synchronized Reservation reserve(String memberId, String bookId) {
+         members.get(memberId);
+         catalog.getBook(bookId);
+         Reservation reservation = new Reservation(memberId, bookId, today());
+@@ -131,16 +202,30 @@ public class LoanService {
+         return reservation;
+     }
+ 
+-    public boolean cancelReservation(String memberId, String bookId) {
++    public synchronized boolean cancelReservation(String memberId, String bookId) {
+         return reservations.cancel(memberId, bookId);
+     }
+ 
+     /** The book's waiting list, first in line first. */
+-    public List<Reservation> reservationsFor(String bookId) {
++    public synchronized List<Reservation> reservationsFor(String bookId) {
+         catalog.getBook(bookId);
+         return reservations.queueFor(bookId);
+     }
+ 
++    private Loan createLoan(Member member, BookCopy copy) {
++        LocalDate today = today();
++        Loan loan = new Loan(nextLoanId(), copy.id(), copy.bookId(), member.id(), today,
++                dueDates.dueDate(member.type(), today));
++        loans.save(loan);
++        catalog.markOnLoan(copy);
++        return loan;
++    }
++
++    private boolean atLoanLimit(Member member) {
++        int limit = member.type().maxActiveLoans();
++        return loans.findActiveByMember(member.id()).size() >= limit;
++    }
++
+     private String nextLoanId() {
+         lastLoanNumber++;
+         return "L-" + lastLoanNumber;
+@@ -149,4 +234,27 @@ public class LoanService {
+     static long loanNumber(Loan loan) {
+         return Long.parseLong(loan.id().substring(2));
+     }
+-}
++
++    private static String csvLine(String loanId, String memberId, String bookId, String copyId,
++                                  String title, LocalDate borrowedOn, LocalDate dueOn,
++                                  LocalDate returnedOn, String renewals) {
++        return String.join(",",
++                csvField(loanId),
++                csvField(memberId),
++                csvField(bookId),
++                csvField(copyId),
++                csvField(title),
++                csvField(borrowedOn.toString()),
++                csvField(dueOn.toString()),
++                csvField(returnedOn == null ? "" : returnedOn.toString()),
++                csvField(renewals));
++    }
++
++    private static String csvField(String value) {
++        if (value.indexOf(',') >= 0 || value.indexOf('"') >= 0 || value.indexOf('\n') >= 0
++                || value.indexOf('\r') >= 0) {
++            return "\"" + value.replace("\"", "\"\"") + "\"";
++        }
++        return value;
++    }
++}
+\ No newline at end of file
+diff --git a/src/main/java/com/example/library/MembershipType.java b/src/main/java/com/example/library/MembershipType.java
+index f5887ca..6ca1d32 100644
+--- a/src/main/java/com/example/library/MembershipType.java
++++ b/src/main/java/com/example/library/MembershipType.java
+@@ -16,4 +16,12 @@ public enum MembershipType {
+     public int loanPeriodDays() {
+         return loanPeriodDays;
+     }
++
++    public int maxActiveLoans() {
++        return switch (this) {
++            case ADULT -> 5;
++            case CHILD -> 3;
++            case STAFF -> 10;
++        };
++    }
+ }
+diff --git a/src/main/java/com/example/library/RenewalRefusedException.java b/src/main/java/com/example/library/RenewalRefusedException.java
+new file mode 100644
+index 0000000..ef15b24
+--- /dev/null
++++ b/src/main/java/com/example/library/RenewalRefusedException.java
+@@ -0,0 +1,23 @@
++package com.example.library;
++
++/** Raised when a loan cannot be renewed under the lending rules. */
++public class RenewalRefusedException extends LibraryException {
++
++    public enum Reason {
++        NOT_ACTIVE,
++        OVERDUE,
++        LIMIT_REACHED,
++        BOOK_RESERVED
++    }
++
++    private final Reason reason;
++
++    public RenewalRefusedException(Reason reason) {
++        super("renewal refused: " + reason);
++        this.reason = reason;
++    }
++
++    public Reason reason() {
++        return reason;
++    }
++}
+\ No newline at end of file
+diff --git a/src/test/java/com/example/library/LoanServiceTest.java b/src/test/java/com/example/library/LoanServiceTest.java
+index d872add..a5bb733 100644
+--- a/src/test/java/com/example/library/LoanServiceTest.java
++++ b/src/test/java/com/example/library/LoanServiceTest.java
+@@ -7,13 +7,23 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ import java.math.BigDecimal;
+ import java.time.LocalDate;
++import java.util.ArrayList;
+ import java.util.List;
++import java.util.Set;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicInteger;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ 
+ class LoanServiceTest {
+ 
+     private static final LocalDate START = LocalDate.of(2024, 4, 1);
++    private static final String EXPORT_HEADER =
++            "loan_id,member_id,book_id,copy_id,title,borrowed_on,due_on,returned_on,renewals";
+ 
+     private Catalog catalog;
+     private MemberRegistry members;
+@@ -32,6 +42,7 @@ class LoanServiceTest {
+         members = new MemberRegistry();
+         members.register(new Member("m1", "Ada", "ada@example.com", MembershipType.ADULT));
+         members.register(new Member("m2", "Kit", "", MembershipType.CHILD));
++        members.register(new Member("m3", "Sam", "", MembershipType.STAFF));
+ 
+         clock = new MutableClock(START);
+         service = new LoanService(catalog, members, new DueDatePolicy(LibraryCalendar.alwaysOpen()),
+@@ -119,4 +130,370 @@ class LoanServiceTest {
+         assertEquals(new BigDecimal("0.40"), service.outstandingFines("m2"));
+         assertEquals(new BigDecimal("0.00"), service.outstandingFines("m1"));
+     }
+-}
++
++    @Test
++    void membershipTypesExposeLoanLimits() {
++        assertEquals(5, MembershipType.ADULT.maxActiveLoans());
++        assertEquals(3, MembershipType.CHILD.maxActiveLoans());
++        assertEquals(10, MembershipType.STAFF.maxActiveLoans());
++    }
++
++    @Test
++    void adultAtLimitCannotBorrowAnotherCopy() {
++        catalog.addCopy("b1", "c4");
++        catalog.addCopy("b1", "c5");
++        catalog.addCopy("b1", "c6");
++        for (String copyId : List.of("c1", "c2", "c4", "c5", "c6")) {
++            service.checkout("m1", copyId);
++        }
++
++        assertThrows(LoanLimitExceededException.class, () -> service.checkout("m1", "c3"));
++        assertEquals(CopyStatus.AVAILABLE, catalog.getCopy("c3").status());
++    }
++
++    @Test
++    void returnedLoanFreesASlot() {
++        catalog.addCopy("b1", "c4");
++        catalog.addCopy("b1", "c5");
++        catalog.addCopy("b1", "c6");
++        for (String copyId : List.of("c1", "c2", "c4", "c5", "c6")) {
++            service.checkout("m1", copyId);
++        }
++        service.returnCopy("c1");
++
++        Loan loan = service.checkout("m1", "c3");
++
++        assertEquals("L-6", loan.id());
++        assertEquals("c3", loan.copyId());
++    }
++
++    @Test
++    void limitCheckedBeforeCopyAvailability() {
++        catalog.addCopy("b1", "c4");
++        catalog.addCopy("b1", "c5");
++        catalog.addCopy("b1", "c6");
++        for (String copyId : List.of("c1", "c2", "c4", "c5", "c6")) {
++            service.checkout("m1", copyId);
++        }
++        service.checkout("m2", "c3");
++
++        assertThrows(LoanLimitExceededException.class, () -> service.checkout("m1", "c3"));
++    }
++
++    @Test
++    void checkoutAnyLendsSmallestCopyIdInStringOrder() {
++        catalog.addCopy("b1", "c-10");
++        catalog.addCopy("b1", "c-2");
++
++        Loan loan = service.checkoutAny("m1", "b1");
++
++        assertEquals("c-10", loan.copyId());
++    }
++
++    @Test
++    void checkoutAnyFailsWhenNoCopyIsAvailable() {
++        service.checkout("m1", "c1");
++        service.checkout("m1", "c2");
++
++        assertThrows(CopyUnavailableException.class, () -> service.checkoutAny("m2", "b1"));
++    }
++
++    @Test
++    void activeEligibleLoanRenewsFromCurrentDueDate() {
++        Loan loan = service.checkout("m1", "c1");
++        LocalDate previousDue = loan.dueOn();
++
++        Loan renewed = service.renew(loan.id());
++
++        assertEquals(previousDue.plusDays(21), renewed.dueOn());
++        assertEquals(1, renewed.renewals());
++        assertEquals(START, renewed.borrowedOn());
++    }
++
++    @Test
++    void renewOnDueDateIsAllowed() {
++        Loan loan = service.checkout("m1", "c1");
++        clock.setDate(loan.dueOn());
++
++        Loan renewed = service.renew(loan.id());
++
++        assertEquals(1, renewed.renewals());
++    }
++
++    @Test
++    void overdueRenewalIsRefused() {
++        Loan loan = service.checkout("m1", "c1");
++        clock.setDate(loan.dueOn().plusDays(1));
++
++        RenewalRefusedException error =
++                assertThrows(RenewalRefusedException.class, () -> service.renew(loan.id()));
++
++        assertEquals(RenewalRefusedException.Reason.OVERDUE, error.reason());
++    }
++
++    @Test
++    void returnedLoanCannotRenew() {
++        Loan loan = service.checkout("m1", "c1");
++        service.returnCopy("c1");
++
++        RenewalRefusedException error =
++                assertThrows(RenewalRefusedException.class, () -> service.renew(loan.id()));
++
++        assertEquals(RenewalRefusedException.Reason.NOT_ACTIVE, error.reason());
++    }
++
++    @Test
++    void thirdRenewalIsRefused() {
++        Loan loan = service.checkout("m1", "c1");
++        String loanId = loan.id();
++        service.renew(loanId);
++        service.renew(loanId);
++
++        RenewalRefusedException error =
++                assertThrows(RenewalRefusedException.class, () -> service.renew(loanId));
++
++        assertEquals(RenewalRefusedException.Reason.LIMIT_REACHED, error.reason());
++    }
++
++    @Test
++    void reservedBookBlocksRenewal() {
++        service.reserve("m2", "b1");
++        Loan loan = service.checkout("m1", "c1");
++
++        RenewalRefusedException error =
++                assertThrows(RenewalRefusedException.class, () -> service.renew(loan.id()));
++
++        assertEquals(RenewalRefusedException.Reason.BOOK_RESERVED, error.reason());
++    }
++
++    @Test
++    void unknownLoanCannotRenew() {
++        assertThrows(NotFoundException.class, () -> service.renew("L-999"));
++    }
++
++    @Test
++    void manyThreadsCheckoutCopiesConcurrentlyWithoutViolatingInvariants() throws Exception {
++        catalog.addCopy("b1", "c4");
++        catalog.addCopy("b1", "c5");
++        members.register(new Member("m4", "Peg", "", MembershipType.ADULT));
++        members.register(new Member("m5", "Qi", "", MembershipType.CHILD));
++
++        int threads = 16;
++        ExecutorService pool = Executors.newFixedThreadPool(threads);
++        CountDownLatch ready = new CountDownLatch(threads);
++        CountDownLatch go = new CountDownLatch(1);
++        AtomicInteger successes = new AtomicInteger();
++        Set<String> loanIds = ConcurrentHashMap.newKeySet();
++        List<String> copyIds = List.of("c1", "c2", "c3", "c4", "c5");
++        List<String> memberIds = List.of("m1", "m2", "m3", "m4", "m5");
++
++        for (int i = 0; i < threads; i++) {
++            final String memberId = memberIds.get(i % memberIds.size());
++            final String copyId = copyIds.get(i % copyIds.size());
++            pool.submit(() -> {
++                ready.countDown();
++                go.await(10, TimeUnit.SECONDS);
++                try {
++                    Loan loan = service.checkout(memberId, copyId);
++                    successes.incrementAndGet();
++                    loanIds.add(loan.id());
++                } catch (LoanLimitExceededException | CopyUnavailableException | MemberSuspendedException
++                        | NotFoundException ignored) {
++                    // allowed refusals under contention
++                }
++                return null;
++            });
++        }
++        ready.await(10, TimeUnit.SECONDS);
++        go.countDown();
++        pool.shutdown();
++        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
++
++        for (String copyId : copyIds) {
++            assertTrue(service.activeLoanFor(copyId).stream().count() <= 1);
++        }
++        for (String memberId : memberIds) {
++            int limit = members.get(memberId).type().maxActiveLoans();
++            assertTrue(service.activeLoans(memberId).size() <= limit);
++        }
++        List<String> sortedIds = loanIds.stream().sorted(LoanServiceTest::loanNumberOrder).toList();
++        assertEquals(successes.get(), sortedIds.size());
++        for (int i = 0; i < sortedIds.size(); i++) {
++            assertEquals("L-" + (i + 1), sortedIds.get(i));
++        }
++    }
++
++    private static int loanNumberOrder(String left, String right) {
++        return Integer.compare(
++                Integer.parseInt(left.substring(2)),
++                Integer.parseInt(right.substring(2)));
++    }
++
++    @Test
++    void concurrentCheckoutAnyAllocatesDistinctCopies() throws Exception {
++        members.register(new Member("m4", "Peg", "", MembershipType.ADULT));
++        members.register(new Member("m5", "Qi", "", MembershipType.CHILD));
++        members.register(new Member("m6", "Rae", "", MembershipType.ADULT));
++        members.register(new Member("m7", "Sol", "", MembershipType.ADULT));
++        members.register(new Member("m8", "Tia", "", MembershipType.CHILD));
++
++        final int availableCopies = 2;
++        final int threads = 7;
++        ExecutorService pool = Executors.newFixedThreadPool(threads);
++        CountDownLatch ready = new CountDownLatch(threads);
++        CountDownLatch go = new CountDownLatch(1);
++        AtomicInteger successes = new AtomicInteger();
++        AtomicInteger unavailable = new AtomicInteger();
++        Set<String> lentCopies = ConcurrentHashMap.newKeySet();
++        List<String> memberIds = List.of("m1", "m2", "m3", "m4", "m5", "m6", "m7");
++
++        for (int i = 0; i < threads; i++) {
++            final String memberId = memberIds.get(i);
++            pool.submit(() -> {
++                ready.countDown();
++                go.await(10, TimeUnit.SECONDS);
++                try {
++                    Loan loan = service.checkoutAny(memberId, "b1");
++                    successes.incrementAndGet();
++                    lentCopies.add(loan.copyId());
++                } catch (CopyUnavailableException e) {
++                    unavailable.incrementAndGet();
++                }
++                return null;
++            });
++        }
++        ready.await(10, TimeUnit.SECONDS);
++        go.countDown();
++        pool.shutdown();
++        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
++
++        assertEquals(availableCopies, successes.get());
++        assertEquals(threads - availableCopies, unavailable.get());
++        assertEquals(availableCopies, lentCopies.size());
++        assertTrue(lentCopies.containsAll(List.of("c1", "c2")));
++    }
++
++    @Test
++    void concurrentFightForOneCopyYieldsSingleSuccess() throws Exception {
++        int threads = 8;
++        ExecutorService pool = Executors.newFixedThreadPool(threads);
++        CountDownLatch ready = new CountDownLatch(threads);
++        CountDownLatch go = new CountDownLatch(1);
++        AtomicInteger successes = new AtomicInteger();
++        AtomicInteger unavailable = new AtomicInteger();
++
++        for (int i = 0; i < threads; i++) {
++            final String memberId = i % 2 == 0 ? "m1" : "m2";
++            pool.submit(() -> {
++                ready.countDown();
++                go.await(10, TimeUnit.SECONDS);
++                try {
++                    service.checkout(memberId, "c1");
++                    successes.incrementAndGet();
++                } catch (CopyUnavailableException e) {
++                    unavailable.incrementAndGet();
++                } catch (LoanLimitExceededException | MemberSuspendedException | NotFoundException e) {
++                    throw new AssertionError(e);
++                }
++                return null;
++            });
++        }
++        ready.await(10, TimeUnit.SECONDS);
++        go.countDown();
++        pool.shutdown();
++        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
++
++        assertEquals(1, successes.get());
++        assertEquals(threads - 1, unavailable.get());
++    }
++
++    @Test
++    void concurrentRenewalsAllowAtMostTwo() throws Exception {
++        Loan loan = service.checkout("m1", "c1");
++        int threads = 10;
++        ExecutorService pool = Executors.newFixedThreadPool(threads);
++        CountDownLatch ready = new CountDownLatch(threads);
++        CountDownLatch go = new CountDownLatch(1);
++        AtomicInteger successes = new AtomicInteger();
++        AtomicInteger refused = new AtomicInteger();
++        final String loanId = loan.id();
++
++        for (int i = 0; i < threads; i++) {
++            pool.submit(() -> {
++                ready.countDown();
++                go.await(10, TimeUnit.SECONDS);
++                try {
++                    service.renew(loanId);
++                    successes.incrementAndGet();
++                } catch (RenewalRefusedException e) {
++                    refused.incrementAndGet();
++                }
++                return null;
++            });
++        }
++        ready.await(10, TimeUnit.SECONDS);
++        go.countDown();
++        pool.shutdown();
++        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS));
++
++        assertEquals(2, successes.get());
++        assertEquals(threads - 2, refused.get());
++        assertEquals(2, service.findLoan(loanId).orElseThrow().renewals());
++    }
++
++    @Test
++    void exportHistoryReturnsStableCsvForADateRange() {
++        catalog.addBook(new Book("b3", "Title, with \"quotes\"", "Someone", "", 2000));
++        catalog.addCopy("b3", "c9");
++        service.checkout("m2", "c3");
++        clock.setDate(START.plusDays(1));
++        service.checkout("m1", "c9");
++
++        String csv = service.exportHistory(START, START.plusDays(1));
++
++        assertTrue(csv.startsWith(EXPORT_HEADER + "\n"));
++        assertEquals(3, csv.lines().count());
++        assertTrue(csv.contains("\"Title, with \"\"quotes\"\"\""));
++        String[] lines = csv.split("\n", -1);
++        assertEquals("", lines[lines.length - 1]);
++    }
++
++    @Test
++    void exportHistoryRejectsInvalidRange() {
++        assertThrows(IllegalArgumentException.class,
++                () -> service.exportHistory(START.plusDays(2), START));
++    }
++
++    @Test
++    void exportHistoryWithNoLoansReturnsHeaderOnly() {
++        assertEquals(EXPORT_HEADER + "\n", service.exportHistory(START, START));
++    }
++
++    @Test
++    void exportHistoryRowOrderIsStableAcrossCalls() {
++        for (int i = 4; i <= 13; i++) {
++            catalog.addCopy("b1", "x" + i);
++        }
++        for (int i = 1; i <= 10; i++) {
++            service.checkout("m3", "x" + (i + 3));
++        }
++
++        String first = service.exportHistory(START, START);
++        String second = service.exportHistory(START, START);
++
++        assertEquals(first, second);
++        List<String> rows = first.lines().skip(1).filter(line -> !line.isEmpty()).toList();
++        int indexNine = -1;
++        int indexTen = -1;
++        for (int i = 0; i < rows.size(); i++) {
++            if (rows.get(i).startsWith("L-9,")) {
++                indexNine = i;
++            }
++            if (rows.get(i).startsWith("L-10,")) {
++                indexTen = i;
++            }
++        }
++        assertTrue(indexNine >= 0 && indexTen >= 0);
++        assertTrue(indexNine < indexTen);
++    }
++}
+\ No newline at end of file
+diff --git a/src/test/java/com/example/library/MembershipTypeTest.java b/src/test/java/com/example/library/MembershipTypeTest.java
+new file mode 100644
+index 0000000..eff377b
+--- /dev/null
++++ b/src/test/java/com/example/library/MembershipTypeTest.java
+@@ -0,0 +1,23 @@
++package com.example.library;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++
++import org.junit.jupiter.api.Test;
++
++class MembershipTypeTest {
++
++    @Test
++    void adultLoanPeriodIsTwentyOneDays() {
++        assertEquals(21, MembershipType.ADULT.loanPeriodDays());
++    }
++
++    @Test
++    void childLoanPeriodIsFourteenDays() {
++        assertEquals(14, MembershipType.CHILD.loanPeriodDays());
++    }
++
++    @Test
++    void staffLoanPeriodIsTwentyEightDays() {
++        assertEquals(28, MembershipType.STAFF.loanPeriodDays());
++    }
++}
+\ No newline at end of file

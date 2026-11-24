@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 9,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Thorough, well-factored tests with an id helper verify stored-author case variations, case-insensitive title order, and lexicographic id tie-breaking, though whitespace validation only exercises plain spaces and trimming uses trim rather than strip alongside isBlank."
+    },
+    {
+      "label": "B",
+      "design": 8,
+      "tests": 8,
+      "scope": 4,
+      "robustness": 9,
+      "overall": 7,
+      "note": "Clean Locale-aware production code and solid behavioral tests cover case-insensitive sorting, tie-breaking, and copy immutability, but the diff pollutes the repository with an unrelated bin/run-tests wrapper script."
+    },
+    {
+      "label": "C",
+      "design": 8,
+      "tests": 6,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 7,
+      "note": "The Catalog implementation is concise and idiomatic, but it omits Javadoc and compresses testing into four methods whose sorting fixture fails to distinguish case-insensitive title order from case-sensitive ASCII order or test multi-digit id tie-breaking."
+    },
+    {
+      "label": "D",
+      "design": 10,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 10,
+      "overall": 10,
+      "note": "Pairing strip with isBlank and Locale-independent lowercasing alongside focused tests for bidirectional case matching, case-insensitive title sorting, and lexicographic id tie-breaking makes this the most complete change, with only minor room to flip title casing in the tie-breaker test itself."
+    },
+    {
+      "label": "E",
+      "design": 8,
+      "tests": 5,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 6,
+      "note": "The production method is clean and properly scoped, but the thin test suite completely omits equal-title id tie-breaking and relies solely on default fixture books whose order does not distinguish title sorting from id sorting."
+    },
+    {
+      "label": "F",
+      "design": 6,
+      "tests": 6,
+      "scope": 8,
+      "robustness": 9,
+      "overall": 6,
+      "note": "The production implementation handles validation and sorting properly and tests cover equal-title tie-breaking, but every test invokes findByAuthor through unnecessary Java reflection left over from test-first scaffolding and omits Javadoc and distinct-title versus id sort verification."
+    },
+    {
+      "label": "G",
+      "design": 9,
+      "tests": 7,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 8,
+      "note": "Clear Javadoc and readable tests cover case-insensitive equal-title tie-breaking and catalog and copy immutability well, but no test adds distinct titles whose alphabetical order differs from book id order."
+    },
+    {
+      "label": "H",
+      "design": 9,
+      "tests": 9,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Idiomatic Locale-aware code with clear Javadoc is backed by strong sorting tests covering lowercase-before-uppercase titles and three-way lexicographic id ties, missing only a check for varied capitalisation in stored book authors and Unicode whitespace stripping."
+    }
+  ]
+}

@@ -1,0 +1,501 @@
+diff --git a/src/main/java/com/example/library/FineCalculator.java b/src/main/java/com/example/library/FineCalculator.java
+index 87b00c9..0a7ce98 100644
+--- a/src/main/java/com/example/library/FineCalculator.java
++++ b/src/main/java/com/example/library/FineCalculator.java
+@@ -3,15 +3,21 @@ package com.example.library;
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
+ import java.time.LocalDate;
++import java.time.temporal.ChronoUnit;
+ import java.util.Objects;
+ 
+ /**
+- * Charges a flat amount for every calendar day a loan is overdue. Amounts are in the library's
+- * currency, always with two decimal places.
++ * Calculates overdue fines either as a flat daily rate per calendar day or from a
++ * {@link FinePolicy} and {@link LibraryCalendar}. Amounts are always returned with scale 2.
+  */
+ public class FineCalculator {
+ 
++    private static final BigDecimal ZERO_FINE = new BigDecimal("0.00");
++
+     private final BigDecimal dailyRate;
++    private final int graceDays;
++    private final BigDecimal capPerLoan;
++    private final LibraryCalendar calendar;
+ 
+     public FineCalculator(BigDecimal dailyRate) {
+         Objects.requireNonNull(dailyRate, "dailyRate");
+@@ -19,6 +25,41 @@ public class FineCalculator {
+             throw new IllegalArgumentException("dailyRate must not be negative");
+         }
+         this.dailyRate = dailyRate;
++        this.graceDays = 0;
++        this.capPerLoan = null;
++        this.calendar = null;
++    }
++
++    public FineCalculator(FinePolicy policy, LibraryCalendar calendar) {
++        Objects.requireNonNull(policy, "policy");
++        Objects.requireNonNull(calendar, "calendar");
++        this.dailyRate = policy.dailyRate();
++        this.graceDays = policy.graceDays();
++        this.capPerLoan = policy.capPerLoan();
++        this.calendar = calendar;
++    }
++
++    /**
++     * The fine owed for a loan due on {@code dueOn} and returned on {@code returnedOn}.
++     */
++    public BigDecimal fineFor(LocalDate dueOn, LocalDate returnedOn) {
++        Objects.requireNonNull(dueOn, "dueOn");
++        Objects.requireNonNull(returnedOn, "returnedOn");
++        if (!returnedOn.isAfter(dueOn)) {
++            return ZERO_FINE;
++        }
++        long openOverdueDays = countOpenOverdueDays(dueOn, returnedOn);
++        long chargedDays = Math.max(0L, openOverdueDays - graceDays);
++        if (chargedDays == 0L) {
++            return ZERO_FINE;
++        }
++        BigDecimal rounded = dailyRate
++                .multiply(BigDecimal.valueOf(chargedDays))
++                .setScale(2, RoundingMode.HALF_UP);
++        if (capPerLoan != null && rounded.compareTo(capPerLoan) > 0) {
++            return capPerLoan.setScale(2, RoundingMode.DOWN);
++        }
++        return rounded;
+     }
+ 
+     /**
+@@ -26,11 +67,26 @@ public class FineCalculator {
+      * active loan it is what would be owed if it came back on {@code asOf}.
+      */
+     public BigDecimal fineFor(Loan loan, LocalDate asOf) {
+-        long days = loan.daysOverdue(asOf);
+-        return dailyRate.multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
++        Objects.requireNonNull(loan, "loan");
++        LocalDate effectiveReturn = loan.returnedOn()
++                .orElseGet(() -> Objects.requireNonNull(asOf, "asOf"));
++        return fineFor(loan.dueOn(), effectiveReturn);
+     }
+ 
+     public BigDecimal dailyRate() {
+         return dailyRate;
+     }
++
++    private long countOpenOverdueDays(LocalDate dueOn, LocalDate returnedOn) {
++        if (calendar == null) {
++            return ChronoUnit.DAYS.between(dueOn, returnedOn);
++        }
++        long openDays = 0;
++        for (LocalDate day = dueOn.plusDays(1); !day.isAfter(returnedOn); day = day.plusDays(1)) {
++            if (!calendar.isClosed(day)) {
++                openDays++;
++            }
++        }
++        return openDays;
++    }
+ }
+diff --git a/src/main/java/com/example/library/FinePolicy.java b/src/main/java/com/example/library/FinePolicy.java
+new file mode 100644
+index 0000000..1bbff75
+--- /dev/null
++++ b/src/main/java/com/example/library/FinePolicy.java
+@@ -0,0 +1,22 @@
++package com.example.library;
++
++import java.math.BigDecimal;
++import java.util.Objects;
++
++/** Overdue fine settings: daily rate, free open grace days, and maximum fine per loan. */
++public record FinePolicy(BigDecimal dailyRate, int graceDays, BigDecimal capPerLoan) {
++
++    public FinePolicy {
++        Objects.requireNonNull(dailyRate, "dailyRate");
++        Objects.requireNonNull(capPerLoan, "capPerLoan");
++        if (dailyRate.signum() < 0) {
++            throw new IllegalArgumentException("dailyRate must not be negative");
++        }
++        if (graceDays < 0) {
++            throw new IllegalArgumentException("graceDays must not be negative");
++        }
++        if (capPerLoan.signum() < 0) {
++            throw new IllegalArgumentException("capPerLoan must not be negative");
++        }
++    }
++}
+diff --git a/src/test/java/com/example/library/FineCalculatorTest.java b/src/test/java/com/example/library/FineCalculatorTest.java
+index 76fd0f7..38e8591 100644
+--- a/src/test/java/com/example/library/FineCalculatorTest.java
++++ b/src/test/java/com/example/library/FineCalculatorTest.java
+@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
+ 
+ import java.math.BigDecimal;
+ import java.time.LocalDate;
++import java.util.Set;
+ import org.junit.jupiter.api.Test;
+ 
+ class FineCalculatorTest {
+@@ -41,4 +42,300 @@ class FineCalculatorTest {
+     void rejectsNegativeRate() {
+         assertThrows(IllegalArgumentException.class, () -> new FineCalculator(new BigDecimal("-0.01")));
+     }
++
++    @Test
++    void policyAcceptsZeroValuesForAllFields() {
++        FinePolicy policy = new FinePolicy(BigDecimal.ZERO, 0, BigDecimal.ZERO);
++
++        assertEquals(BigDecimal.ZERO, policy.dailyRate());
++        assertEquals(0, policy.graceDays());
++        assertEquals(BigDecimal.ZERO, policy.capPerLoan());
++    }
++
++    @Test
++    void policyRejectsNegativeDailyRate() {
++        assertThrows(IllegalArgumentException.class,
++                () -> new FinePolicy(new BigDecimal("-0.01"), 0, new BigDecimal("5.00")));
++    }
++
++    @Test
++    void policyRejectsNegativeGraceDays() {
++        assertThrows(IllegalArgumentException.class,
++                () -> new FinePolicy(new BigDecimal("0.25"), -1, new BigDecimal("5.00")));
++    }
++
++    @Test
++    void policyRejectsNegativeCapPerLoan() {
++        assertThrows(IllegalArgumentException.class,
++                () -> new FinePolicy(new BigDecimal("0.25"), 0, new BigDecimal("-0.01")));
++    }
++
++    @Test
++    void policyRejectsNullDailyRateOrCapPerLoan() {
++        assertThrows(NullPointerException.class,
++                () -> new FinePolicy(null, 0, new BigDecimal("5.00")));
++        assertThrows(NullPointerException.class,
++                () -> new FinePolicy(new BigDecimal("0.25"), 0, null));
++    }
++
++    @Test
++    void returnOnDueDateIncursZeroFineWithScaleTwo() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.50"), 0, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE);
++
++        assertEquals(new BigDecimal("0.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void returnBeforeDueDateIncursZeroFineWithScaleTwo() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.50"), 0, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.minusDays(2));
++
++        assertEquals(new BigDecimal("0.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void closedWeekdaysAndHolidayDatesAreSkippedWithoutConsumingGraceDays() {
++        LocalDate fridayDue = LocalDate.of(2024, 5, 10);
++        LocalDate mondayHoliday = LocalDate.of(2024, 5, 13);
++        LocalDate fridayReturn = LocalDate.of(2024, 5, 17);
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of(mondayHoliday));
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 2, new BigDecimal("10.00")),
++                calendar);
++
++        BigDecimal fine = policyCalculator.fineFor(fridayDue, fridayReturn);
++
++        assertEquals(new BigDecimal("0.75"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void allOverdueDaysClosedIncursZeroFine() {
++        LocalDate saturdayDue = LocalDate.of(2024, 5, 11);
++        LocalDate mondayHoliday = LocalDate.of(2024, 5, 13);
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of(mondayHoliday));
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.50"), 0, new BigDecimal("10.00")),
++                calendar);
++
++        BigDecimal fine = policyCalculator.fineFor(saturdayDue, mondayHoliday);
++
++        assertEquals(new BigDecimal("0.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void returnDateOnClosedDayIsNotCountedAsOpenOverdueDay() {
++        LocalDate fridayDue = LocalDate.of(2024, 5, 10);
++        LocalDate sundayReturn = LocalDate.of(2024, 5, 12);
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of());
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 0, new BigDecimal("10.00")),
++                calendar);
++
++        BigDecimal fine = policyCalculator.fineFor(fridayDue, sundayReturn);
++
++        assertEquals(new BigDecimal("0.25"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void openOverdueDaysWithinOrEqualToGraceDaysIncurZeroFine() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 2, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal oneDayFine = policyCalculator.fineFor(DUE, DUE.plusDays(1));
++        BigDecimal twoDaysFine = policyCalculator.fineFor(DUE, DUE.plusDays(2));
++
++        assertEquals(new BigDecimal("0.00"), oneDayFine);
++        assertEquals(2, oneDayFine.scale());
++        assertEquals(new BigDecimal("0.00"), twoDaysFine);
++        assertEquals(2, twoDaysFine.scale());
++    }
++
++    @Test
++    void graceDaysRemainFreeWhenOpenOverdueDaysExceedGraceDays() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 2, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(5));
++
++        assertEquals(new BigDecimal("0.75"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void zeroGraceDaysChargesEveryOpenOverdueDay() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 0, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(1));
++
++        assertEquals(new BigDecimal("0.25"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void fractionalDailyRateRoundsOnceOnTotalRatherThanPerDay() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.125"), 0, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(3));
++
++        assertEquals(new BigDecimal("0.38"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void halfwayTieOnEvenHundredthsDigitRoundsUpWithHalfUp() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.125"), 0, new BigDecimal("10.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(5));
++
++        assertEquals(new BigDecimal("0.63"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void zeroDailyRateReturnsZeroWithScaleTwo() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(BigDecimal.ZERO, 0, new BigDecimal("5.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(5));
++
++        assertEquals(new BigDecimal("0.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void fineExceedingCapIsClampedToCapWithScaleTwo() {
++        FineCalculator wholeCapCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("1.00"), 0, new BigDecimal("5")),
++                LibraryCalendar.alwaysOpen());
++        FineCalculator oneDecimalCapCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("1.00"), 0, new BigDecimal("5.5")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal wholeCapFine = wholeCapCalculator.fineFor(DUE, DUE.plusDays(10));
++        BigDecimal oneDecimalCapFine = oneDecimalCapCalculator.fineFor(DUE, DUE.plusDays(10));
++
++        assertEquals(new BigDecimal("5.00"), wholeCapFine);
++        assertEquals(2, wholeCapFine.scale());
++        assertEquals(new BigDecimal("5.50"), oneDecimalCapFine);
++        assertEquals(2, oneDecimalCapFine.scale());
++    }
++
++    @Test
++    void zeroCapPerLoanCapsAllFinesAtZeroWithScaleTwo() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.50"), 0, BigDecimal.ZERO),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(5));
++
++        assertEquals(new BigDecimal("0.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void uncappedFineIsFormattedWithScaleTwo() {
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.2"), 0, new BigDecimal("5.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = policyCalculator.fineFor(DUE, DUE.plusDays(2));
++
++        assertEquals(new BigDecimal("0.40"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void returnedLoanUsesRecordedReturnDateInsteadOfAsOfUnderPolicy() {
++        LocalDate fridayDue = LocalDate.of(2024, 5, 10);
++        LocalDate tuesdayReturn = LocalDate.of(2024, 5, 14);
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of());
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 1, new BigDecimal("10.00")),
++                calendar);
++        Loan loan = new Loan("L-1", "c1", "b1", "m1", BORROWED, fridayDue);
++        loan.markReturned(tuesdayReturn);
++
++        BigDecimal fine = policyCalculator.fineFor(loan, LocalDate.of(2024, 5, 30));
++
++        assertEquals(new BigDecimal("0.50"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void activeLoanUsesAsOfDateUnderPolicy() {
++        LocalDate fridayDue = LocalDate.of(2024, 5, 10);
++        LocalDate tuesdayAsOf = LocalDate.of(2024, 5, 14);
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of());
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.25"), 1, new BigDecimal("10.00")),
++                calendar);
++        Loan loan = new Loan("L-1", "c1", "b1", "m1", BORROWED, fridayDue);
++
++        BigDecimal fine = policyCalculator.fineFor(loan, tuesdayAsOf);
++
++        assertEquals(new BigDecimal("0.50"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void nullCalculatorInputsThrowNullPointerException() {
++        FinePolicy policy = new FinePolicy(new BigDecimal("0.25"), 0, new BigDecimal("5.00"));
++        FineCalculator policyCalculator = new FineCalculator(policy, LibraryCalendar.alwaysOpen());
++        Loan activeLoan = new Loan("L-1", "c1", "b1", "m1", BORROWED, DUE);
++
++        assertThrows(NullPointerException.class, () -> new FineCalculator(null, LibraryCalendar.alwaysOpen()));
++        assertThrows(NullPointerException.class, () -> new FineCalculator(policy, null));
++        assertThrows(NullPointerException.class, () -> policyCalculator.fineFor((LocalDate) null, DUE));
++        assertThrows(NullPointerException.class, () -> policyCalculator.fineFor(DUE, null));
++        assertThrows(NullPointerException.class, () -> policyCalculator.fineFor((Loan) null, DUE));
++        assertThrows(NullPointerException.class, () -> policyCalculator.fineFor(activeLoan, null));
++    }
++
++    @Test
++    void legacyConstructorChargesEveryCalendarDayWithNoGraceCapOrClosedDays() {
++        LocalDate fridayDue = LocalDate.of(2024, 5, 10);
++        FineCalculator legacy = new FineCalculator(new BigDecimal("0.25"));
++        Loan loan = new Loan("L-1", "c1", "b1", "m1", BORROWED, fridayDue);
++
++        BigDecimal fine = legacy.fineFor(loan, fridayDue.plusDays(100));
++
++        assertEquals(new BigDecimal("25.00"), fine);
++        assertEquals(2, fine.scale());
++    }
++
++    @Test
++    void legacyConstructorSupportsFineForDatesAndDailyRate() {
++        FineCalculator legacy = new FineCalculator(new BigDecimal("0.25"));
++        FineCalculator policyCalculator = new FineCalculator(
++                new FinePolicy(new BigDecimal("0.30"), 2, new BigDecimal("5.00")),
++                LibraryCalendar.alwaysOpen());
++
++        BigDecimal fine = legacy.fineFor(DUE, DUE.plusDays(3));
++
++        assertEquals(new BigDecimal("0.75"), fine);
++        assertEquals(2, fine.scale());
++        assertEquals(new BigDecimal("0.25"), legacy.dailyRate());
++        assertEquals(new BigDecimal("0.30"), policyCalculator.dailyRate());
++    }
+ }
+diff --git a/src/test/java/com/example/library/LoanServiceTest.java b/src/test/java/com/example/library/LoanServiceTest.java
+index d872add..507040b 100644
+--- a/src/test/java/com/example/library/LoanServiceTest.java
++++ b/src/test/java/com/example/library/LoanServiceTest.java
+@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
+ import java.math.BigDecimal;
+ import java.time.LocalDate;
+ import java.util.List;
++import java.util.Set;
+ import org.junit.jupiter.api.BeforeEach;
+ import org.junit.jupiter.api.Test;
+ 
+@@ -119,4 +120,48 @@ class LoanServiceTest {
+         assertEquals(new BigDecimal("0.40"), service.outstandingFines("m2"));
+         assertEquals(new BigDecimal("0.00"), service.outstandingFines("m1"));
+     }
++
++    @Test
++    void returnCopyReportsPolicyFinesWithGraceClosedDaysRoundingAndCap() {
++        LibraryCalendar calendar = LibraryCalendar.closedSundaysAnd(Set.of(LocalDate.of(2024, 4, 25)));
++        FinePolicy policy = new FinePolicy(new BigDecimal("0.125"), 2, new BigDecimal("1.00"));
++        LoanService policyService = new LoanService(
++                catalog, members, new DueDatePolicy(calendar),
++                new FineCalculator(policy, calendar), clock);
++
++        policyService.checkout("m1", "c1");
++        policyService.checkout("m1", "c2");
++
++        clock.setDate(LocalDate.of(2024, 4, 29));
++        ReturnReceipt roundedReceipt = policyService.returnCopy("c1");
++
++        assertEquals(new BigDecimal("0.38"), roundedReceipt.fine());
++        assertEquals(2, roundedReceipt.fine().scale());
++        assertTrue(roundedReceipt.hasFine());
++
++        clock.setDate(LocalDate.of(2024, 5, 20));
++        ReturnReceipt cappedReceipt = policyService.returnCopy("c2");
++
++        assertEquals(new BigDecimal("1.00"), cappedReceipt.fine());
++        assertEquals(2, cappedReceipt.fine().scale());
++        assertTrue(cappedReceipt.hasFine());
++    }
++
++    @Test
++    void capAppliesIndependentlyPerLoanInOutstandingFines() {
++        LibraryCalendar calendar = LibraryCalendar.alwaysOpen();
++        FinePolicy policy = new FinePolicy(new BigDecimal("0.50"), 1, new BigDecimal("2.00"));
++        LoanService policyService = new LoanService(
++                catalog, members, new DueDatePolicy(calendar),
++                new FineCalculator(policy, calendar), clock);
++
++        policyService.checkout("m1", "c1");
++        policyService.checkout("m1", "c2");
++        clock.setDate(LocalDate.of(2024, 5, 2));
++
++        BigDecimal totalOutstanding = policyService.outstandingFines("m1");
++
++        assertEquals(new BigDecimal("4.00"), totalOutstanding);
++        assertEquals(2, totalOutstanding.scale());
++    }
+ }

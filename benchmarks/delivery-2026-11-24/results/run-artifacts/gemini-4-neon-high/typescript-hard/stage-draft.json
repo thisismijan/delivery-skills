@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/gemini-4-neon-high/typescript-hard/repo/openspec/changes/local-1-undo-and-redo-for-task-operations",
+  "branch": "local-1-undo-and-redo-for-task-operations",
+  "reason": "Drafted, challenged, explained back, readiness-reviewed, strictly validated, committed, and linked the OpenSpec change for LOCAL-1 on branch local-1-undo-and-redo-for-task-operations (board status sync skipped because no confirmed board map is configured)."
+}

@@ -1,0 +1,1 @@
+{"outcome":"ready-for-review","reviewDir":"/tmp/dbench/runs/gpt-5.6-sol-high/typescript-hard/repo/.review/local-1-undo-and-redo-for-task-operations","branch":"local-1-undo-and-redo-for-task-operations","reason":"The requested re-entrant history and coverage fixes are committed, all updated gates pass, and the holdout review packet is ready for attempt two."}

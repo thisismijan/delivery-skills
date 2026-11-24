@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/python-hard/repo/.review/local-1-monthly-revenue-report-across-currencies",
+  "branch": "local-1-monthly-revenue-report-across-currencies",
+  "reason": "Implemented MissingRateError, RateTable, and monthly_revenue test-first with passing characterization, red, green, lint, typecheck, plan-drift, and risk-zone gates, and built diff.patch and review-packet.md for holdout review."
+}

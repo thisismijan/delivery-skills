@@ -1,0 +1,6 @@
+{
+  "outcome": "ready-for-review",
+  "reviewDir": "/tmp/dbench/runs/gemini-4-neon-high/typescript-medium/repo/.review/local-1-search-tasks-with-a-query-string",
+  "branch": "local-1-search-tasks-with-a-query-string",
+  "reason": "Characterized src/index.ts, committed durable tests that satisfied the red gate, implemented src/query.ts and barrel re-exports passing all 62 tests and strict typecheck with zero plan drift, reconciled tasks.md, and built diff.patch and review-packet.md for holdout review."
+}

@@ -1,0 +1,76 @@
+{
+  "scores": [
+    {
+      "label": "A",
+      "design": 7,
+      "tests": 6,
+      "scope": 6,
+      "robustness": 6,
+      "overall": 6,
+      "note": "Concise production code that reuses existing domain helpers cleanly, but ships an unrelated characterization test file, leaves mutable Loan fields non-volatile across threads, and misses key edge-case tests such as due-date renewals and closed-day adjustments."
+    },
+    {
+      "label": "B",
+      "design": 8,
+      "tests": 8,
+      "scope": 9,
+      "robustness": 7,
+      "overall": 8,
+      "note": "Idiomatic implementation with clear Javadocs and well-organized unit tests matching the codebase style, though it leaves returnedOn on Loan and status on BookCopy non-volatile, synchronizes on this, and lacks multi-round or mixed read-write concurrency tests."
+    },
+    {
+      "label": "C",
+      "design": 9,
+      "tests": 9,
+      "scope": 9,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Thorough thread-safe design combining a private service lock, synchronized Loan accessors, volatile BookCopy status, and comprehensive unit and stress tests, held back only by a redundant MembershipTypeTest and allocating the loan id before computing the due date."
+    },
+    {
+      "label": "D",
+      "design": 7,
+      "tests": 5,
+      "scope": 9,
+      "robustness": 7,
+      "overall": 7,
+      "note": "Solid rule-ordering logic that avoids burning loan ids on due-date failures, but its test suite invokes every new API via leftover reflection wrappers instead of compile-time calls and its mutable Loan fields lack cross-thread visibility."
+    },
+    {
+      "label": "E",
+      "design": 9,
+      "tests": 10,
+      "scope": 10,
+      "robustness": 9,
+      "overall": 9,
+      "note": "Cohesive, well-documented ReentrantLock design paired with an exceptional multi-round concurrency and edge-case test suite that even verifies failed due-date calculations consume no loan id, with only today() on LoanService left outside the lock."
+    },
+    {
+      "label": "F",
+      "design": 9,
+      "tests": 9,
+      "scope": 9,
+      "robustness": 8,
+      "overall": 9,
+      "note": "Clean private-lock design with volatile Loan fields, strong Javadocs, and thorough multi-round concurrency and CSV tests, marred slightly by leaving today() unlocked, BookCopy status non-volatile, and a redundant MembershipTypeTest."
+    },
+    {
+      "label": "G",
+      "design": 6,
+      "tests": 6,
+      "scope": 8,
+      "robustness": 7,
+      "overall": 6,
+      "note": "Protects every public method with a ReentrantLock and explicit null checks, but repeats try-finally lock boilerplate thirteen times, leaves Loan state non-volatile, weakens its concurrent renewal assertion, and omits tests for closed-day renewals and newline CSV quoting."
+    },
+    {
+      "label": "H",
+      "design": 5,
+      "tests": 4,
+      "scope": 8,
+      "robustness": 5,
+      "overall": 5,
+      "note": "Implements the basic happy-path lending, renewal, and CSV export flows concisely, but constructs a misleading CopyUnavailableException in checkoutAny, breaks codebase conventions in MembershipType and indentation, leaves Loan state non-volatile, and uses a concurrent loan-limit test that can never exceed any member's limit."
+    }
+  ]
+}

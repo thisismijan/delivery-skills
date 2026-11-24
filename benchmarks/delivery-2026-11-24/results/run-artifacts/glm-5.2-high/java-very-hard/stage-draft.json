@@ -1,0 +1,6 @@
+{
+  "outcome": "ready",
+  "changeDir": "/tmp/dbench/runs/glm-5.2-high/java-very-hard/repo/openspec/changes/local-1-loan-limits-renewals-and-a-history",
+  "branch": "local-1-loan-limits-renewals-and-a-history",
+  "reason": "Spec for LOCAL-1 authored, verified, and committed on its branch with a spec-ready note linked from the work item; board sync skipped because the repository has no confirmed board map."
+}

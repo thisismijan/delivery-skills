@@ -1,0 +1,1 @@
+{"outcome": "ready-for-review", "reviewDir": "/tmp/dbench/runs/claude-sonnet-5-5-high/python-medium/repo/.review/local-1-discount-codes-on-invoices", "branch": "local-1-discount-codes-on-invoices", "reason": "Red and green gates, lint and typecheck passed, plan drift is clean, and the holdout reviewer's diff and review packet are written."}
