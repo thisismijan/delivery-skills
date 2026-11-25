@@ -148,6 +148,7 @@ test("adapter capability identifiers match the portable runtime contract", () =>
 		"tracker.item",
 		"review.publish",
 		"mutation.guard",
+		"usage.read",
 	]);
 });
 

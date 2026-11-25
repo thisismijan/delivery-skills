@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
+	DEFAULT_BUDGET_MODE,
+	DEFAULT_BUDGET_SOFT_FRACTION,
 	DEFAULT_MAX_FIX_ATTEMPTS,
 	DEFAULT_MAX_PARALLEL_WORKTREES,
 	DEFAULT_ROUTING_PROFILING,
@@ -32,8 +34,42 @@ describe("loadConfig", () => {
 		expect(config.maxParallelWorktrees).toBe(4);
 		expect(config.modelDefault).toBe("sonnet");
 		expect(config.routingProfiling).toBe(DEFAULT_ROUTING_PROFILING);
+		expect(config.budgetMode).toBe(DEFAULT_BUDGET_MODE);
+		expect(config.budgetMode).toBe("report");
+		expect(config.budgetSoftFraction).toBe(DEFAULT_BUDGET_SOFT_FRACTION);
+		expect(config.budgetLimit).toBeUndefined();
+		expect(config.budgetUnit).toBeUndefined();
 		expect(config.codeHost).toBeUndefined();
 		expect(config.specTool).toBeUndefined();
+	});
+
+	test("budget modes load and refuse unknowns", () => {
+		expect(loadConfig({ BUDGET_MODE: "off" }).budgetMode).toBe("off");
+		expect(
+			loadConfig({ BUDGET_MODE: "enforce", BUDGET_LIMIT: "10" }).budgetMode,
+		).toBe("enforce");
+		expect(() => loadConfig({ BUDGET_MODE: "maybe" })).toThrow();
+	});
+
+	test("enforce without a positive limit is refused", () => {
+		expect(() => loadConfig({ BUDGET_MODE: "enforce" })).toThrow(
+			/BUDGET_LIMIT/,
+		);
+	});
+
+	test("budget unit and soft fraction validate", () => {
+		const config = loadConfig({
+			BUDGET_UNIT: "tokens",
+			BUDGET_SOFT_FRACTION: "0.25",
+			BUDGET_LIMIT: "100",
+		});
+		expect(config.budgetUnit).toBe("tokens");
+		expect(config.budgetSoftFraction).toBe(0.25);
+		expect(config.budgetLimit).toBe(100);
+		expect(() => loadConfig({ BUDGET_UNIT: "euros" })).toThrow();
+		expect(() => loadConfig({ BUDGET_SOFT_FRACTION: "0" })).toThrow();
+		expect(() => loadConfig({ BUDGET_SOFT_FRACTION: "1.5" })).toThrow();
+		expect(() => loadConfig({ BUDGET_LIMIT: "0" })).toThrow();
 	});
 
 	test("provider ids pass through untouched", () => {

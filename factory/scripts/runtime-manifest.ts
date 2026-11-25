@@ -10,6 +10,7 @@ export const CAPABILITY_IDS = [
 	"tracker.item",
 	"review.publish",
 	"mutation.guard",
+	"usage.read",
 ] as const;
 export type CapabilityId = (typeof CAPABILITY_IDS)[number];
 
