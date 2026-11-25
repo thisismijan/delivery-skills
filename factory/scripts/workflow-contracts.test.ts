@@ -66,6 +66,7 @@ import { REVIEWER_SETTLE_INVOCATION } from "./reviewer-settle";
 import {
 	RUN_SPEND_CHECK_INVOCATION,
 	RUN_SPEND_CONFIRM_INVOCATION,
+	RUN_SPEND_ESTIMATE_INVOCATION,
 	RUN_SPEND_PREFLIGHT_INVOCATION,
 	RUN_SPEND_RAISE_INVOCATION,
 	RUN_SPEND_RECORD_INVOCATION,
@@ -2959,5 +2960,41 @@ describe("run spend budget gate", () => {
 		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_MODE));
 		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_SOFT_FRACTION));
 		expect(decisionBrief).toContain("Choose phase");
+	});
+
+	test("operator docs name the budget knobs, scripts, and usage capability", () => {
+		const troubleshooting = read("../docs/troubleshooting.md");
+		for (const document of [
+			rootReadme,
+			referenceDocs,
+			workflowDocs,
+			conventions,
+		]) {
+			expect(document).toContain("BUDGET_MODE");
+			expect(plain(document)).toMatch(
+				new RegExp(`defaults?(?: to)? \`?${DEFAULT_BUDGET_MODE}\`?`, "i"),
+			);
+		}
+		expect(referenceDocs).toContain("BUDGET_LIMIT");
+		expect(referenceDocs).toContain("BUDGET_UNIT");
+		expect(referenceDocs).toContain("BUDGET_SOFT_FRACTION");
+		expect(plain(referenceDocs)).toMatch(
+			new RegExp(
+				`budgetSoftFraction.*defaults? to \`?${DEFAULT_BUDGET_SOFT_FRACTION}\`?`,
+				"i",
+			),
+		);
+		const reference = referenceDocs.replace(/"\$FACTORY_ROOT\/([^"]+)"/g, "$1");
+		expect(reference).toContain(RUN_SPEND_CHECK_INVOCATION);
+		expect(reference).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(reference).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(reference).toContain(RUN_SPEND_RAISE_INVOCATION);
+		expect(reference).toContain(RUN_SPEND_CONFIRM_INVOCATION);
+		expect(reference).toContain(RUN_SPEND_ESTIMATE_INVOCATION);
+		expect(referenceDocs).toContain("usage.read");
+		expect(plain(workflowDocs)).toMatch(/Run spend budget/i);
+		expect(plain(workflowDocs)).toMatch(/\[paused: budget\]/);
+		expect(troubleshooting).toContain("[paused: budget]");
+		expect(troubleshooting).toContain("BUDGET_MODE=enforce");
 	});
 });

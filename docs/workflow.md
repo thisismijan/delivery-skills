@@ -113,6 +113,22 @@ the review chain, the frontier reviewer, every lens on a risky change,
 release readiness, the land gate, or any human decision. The root
 [README](../README.md#levels) has the full guide.
 
+## Run spend budget
+
+Separate from the level, each run can track labelled spend and pause at
+checkpoints. `BUDGET_MODE` defaults to `report`: print the spend brief and
+continue. Set `BUDGET_MODE=enforce` with a positive `BUDGET_LIMIT` to pause at
+the soft ceiling (once per ceiling), the hard ceiling, and before a fan-out
+batch that would cross the limit. `BUDGET_UNIT` is `usd`, `tokens`, or
+`dispatches`. `BUDGET_SOFT_FRACTION` defaults to `0.5`.
+
+Spend capture runs in `report` and `enforce` whether or not
+`ROUTING_PROFILING` is on. A pause sets `[paused: budget]` and asks you to
+carry on (soft only), raise the limit, or stop. It never kills the run.
+`scripts/run-spend.ts` owns `check`, `preflight-batch`, `record`,
+`raise-ceiling`, `confirm`, and `estimate`. See
+[Reference](reference.md#cost-control-scripts).
+
 ## Model spend
 
 Live dispatch still uses the required capability, then the catalogue, then an
@@ -120,7 +136,8 @@ exact advertised model. Diagnostic shadow profiling defaults off. Set
 `ROUTING_PROFILING=always` only when collecting evaluation evidence; a cheaper
 shadow recommendation is recorded, never dispatched. Scripted skipped workers
 are still recorded, and the run scorecard counts them without estimating
-tokens saved.
+tokens saved. Run spend budget checkpoints are separate from this diagnostic
+path.
 
 The retro's token cost review reads cost drivers every run already writes
 (review rounds, repairs, packet sizes), so it costs nothing extra. Profiling
