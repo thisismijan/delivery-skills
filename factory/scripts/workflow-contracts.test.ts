@@ -14,6 +14,8 @@ import {
 	UNPROVEN_SECTION,
 } from "./change-description";
 import {
+	DEFAULT_BUDGET_MODE,
+	DEFAULT_BUDGET_SOFT_FRACTION,
 	DEFAULT_MAX_AWAITING_REVIEW,
 	DEFAULT_MAX_PARALLEL_WORKTREES,
 	DEFAULT_MAX_REVIEW_ROUNDS,
@@ -61,6 +63,13 @@ import {
 } from "./review-rounds";
 import { REVIEW_SCOPE_INVOCATION } from "./review-scope";
 import { REVIEWER_SETTLE_INVOCATION } from "./reviewer-settle";
+import {
+	RUN_SPEND_CHECK_INVOCATION,
+	RUN_SPEND_CONFIRM_INVOCATION,
+	RUN_SPEND_PREFLIGHT_INVOCATION,
+	RUN_SPEND_RAISE_INVOCATION,
+	RUN_SPEND_RECORD_INVOCATION,
+} from "./run-spend";
 import { SAFE_GIT_CONFIG } from "./safe-git";
 import {
 	MAX_SANDBOX_ENV,
@@ -2924,4 +2933,31 @@ test("address-comments names when to read each reference file it moved out", () 
 	const premise = addressCommentsReference["premise-check"];
 	expect(premise).toContain("## Repeated assumption");
 	expect(premise).toContain("## Repeated fix failures");
+});
+
+describe("run spend budget gate", () => {
+	test("the conductor names the budget checkpoint and pause path", () => {
+		expect(delivery).toContain(RUN_SPEND_CHECK_INVOCATION);
+		expect(delivery).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(delivery).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(delivery).toContain(RUN_SPEND_RAISE_INVOCATION);
+		expect(delivery).toContain(RUN_SPEND_CONFIRM_INVOCATION);
+		expect(delivery).toContain("[paused: budget]");
+		expect(delivery).toMatch(/pause|pauses/);
+		expect(delivery).not.toMatch(/kill the run for budget/i);
+		expect(delivery).toContain("decision brief");
+		expect(delivery).toContain("async-answers.md");
+		expect(delivery).toMatch(/routingProfiling/);
+		expect(auto).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(auto).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(auto).toContain("[paused: budget]");
+		expect(auto).toContain("raise-ceiling");
+		expect(auto.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
+		expect(ledger).toContain("[paused: budget]");
+		expect(ledger).toMatch(/Not a terminal stop/);
+		expect(deliveryLevels).toContain("budgetMode");
+		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_MODE));
+		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_SOFT_FRACTION));
+		expect(decisionBrief).toContain("Choose phase");
+	});
 });

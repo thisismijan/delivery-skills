@@ -174,6 +174,32 @@ describe("selectNextAction stop without writing", () => {
 		if (result.kind !== "stop") return;
 		expect(result.reason).not.toMatch(/retry/i);
 	});
+
+	test("a budget pause waits until an Approval is recorded", () => {
+		const result = selectNextAction({
+			args: "ABC-1234",
+			status: "[paused: budget]",
+		});
+		expect(result.kind).toBe("wait");
+		if (result.kind !== "wait") return;
+		expect(result.reason).toMatch(/Approval/i);
+	});
+
+	test("a budget pause with Approval resumes and is not a never-retry stop", () => {
+		const result = selectNextAction({
+			args: "ABC-1234",
+			status: "[paused: budget]",
+			budgetApproval: true,
+		});
+		expect(result.kind).toBe("run");
+		if (result.kind !== "run") return;
+		expect(result.verb).toBe("auto");
+		const stopped = selectNextAction({
+			args: "execute ABC-1234",
+			status: "[paused: budget]",
+		});
+		expect(stopped.kind).not.toBe("stop");
+	});
 });
 
 const KEY = "ABC-1234";

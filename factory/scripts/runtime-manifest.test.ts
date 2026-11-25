@@ -165,6 +165,7 @@ describe("runtime manifest validation", () => {
 			"process.run",
 			"review.publish",
 			"tracker.item",
+			"usage.read",
 		]);
 		expect(runtime.capabilities["process.run"]?.available).toBe(false);
 		expect(runtime.capabilities["mutation.guard"]).toMatchObject({

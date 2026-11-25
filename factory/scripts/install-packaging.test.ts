@@ -142,8 +142,9 @@ test("--skills-dir installs generic skills and runtime beside them", async () =>
 				{ available: boolean; enforcement?: string }
 			>;
 		};
-		expect(Object.keys(runtime.capabilities)).toHaveLength(7);
+		expect(Object.keys(runtime.capabilities)).toHaveLength(8);
 		expect(runtime.capabilities["process.run"]?.available).toBe(false);
+		expect(runtime.capabilities["usage.read"]?.available).toBe(false);
 		expect(runtime.capabilities["mutation.guard"]).toMatchObject({
 			available: false,
 			enforcement: "unenforced",
@@ -378,6 +379,11 @@ printf 'sample-adapter\\n' >"$DELIVERY_SKILLS_DIR/.adapter-marker"
 					},
 					{
 						id: "review.publish",
+						available: false,
+						mode: "unavailable",
+					},
+					{
+						id: "usage.read",
 						available: false,
 						mode: "unavailable",
 					},

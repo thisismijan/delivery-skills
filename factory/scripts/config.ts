@@ -9,6 +9,8 @@ export const DEFAULT_MAX_FIX_ATTEMPTS = 2;
 export const DEFAULT_MAX_PARALLEL_WORKTREES = 4;
 export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 export const DEFAULT_ROUTING_PROFILING = "off" as const;
+export const DEFAULT_BUDGET_MODE = "report" as const;
+export const DEFAULT_BUDGET_SOFT_FRACTION = 0.5;
 export const DEFAULT_WORKER_IDLE_MINUTES = 20;
 export const DEFAULT_REVIEW_SETTLE_MINUTES = 30;
 export const DEFAULT_REVIEW_TIMEZONE = "UTC";
@@ -63,11 +65,41 @@ const settings = z.object({
 	routingProfiling: z
 		.enum(["off", "always"])
 		.default(DEFAULT_ROUTING_PROFILING),
+	budgetMode: z.enum(["off", "report", "enforce"]).default(DEFAULT_BUDGET_MODE),
+	budgetLimit: z.number().positive().optional(),
+	budgetUnit: z.enum(["usd", "tokens", "dispatches"]).optional(),
+	budgetSoftFraction: z
+		.number()
+		.gt(0)
+		.lte(1)
+		.default(DEFAULT_BUDGET_SOFT_FRACTION),
 	codeHost: z.string().min(1).optional(),
 	specTool: z.string().min(1).optional(),
 });
 
 export type Config = z.infer<typeof settings>;
+
+function parseBudgetLimit(value: string | undefined): number | undefined {
+	if (value === undefined || value.trim() === "") return undefined;
+	const parsed = Number(value);
+	if (!Number.isFinite(parsed) || parsed <= 0) {
+		throw new Error(`BUDGET_LIMIT must be a positive number, got "${value}"`);
+	}
+	return parsed;
+}
+
+function parseBudgetSoftFraction(value: string | undefined): number {
+	if (value === undefined || value.trim() === "") {
+		return DEFAULT_BUDGET_SOFT_FRACTION;
+	}
+	const parsed = Number(value);
+	if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 1) {
+		throw new Error(
+			`BUDGET_SOFT_FRACTION must be greater than 0 and at most 1, got "${value}"`,
+		);
+	}
+	return parsed;
+}
 
 export interface ReviewQueue {
 	awaiting: number;
@@ -151,11 +183,18 @@ export function loadConfig(env: Environment = process.env): Config {
 		),
 		modelDefault: env.MODEL_DEFAULT,
 		routingProfiling: env.ROUTING_PROFILING,
+		budgetMode: env.BUDGET_MODE,
+		budgetLimit: parseBudgetLimit(env.BUDGET_LIMIT),
+		budgetUnit: env.BUDGET_UNIT,
+		budgetSoftFraction: parseBudgetSoftFraction(env.BUDGET_SOFT_FRACTION),
 		codeHost: env.CODE_HOST,
 		specTool: env.SPEC_TOOL,
 	});
 	ensureKnownZone(parsed.reviewTimeZone);
 	parseQuietHours(parsed.reviewQuietHours, parsed.reviewTimeZone);
+	if (parsed.budgetMode === "enforce" && parsed.budgetLimit === undefined) {
+		throw new Error("BUDGET_MODE=enforce requires a positive BUDGET_LIMIT");
+	}
 	return parsed;
 }
 
