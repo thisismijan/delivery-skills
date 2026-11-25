@@ -38,12 +38,22 @@ Environment:
 | `REVIEW_TIMEZONE` | Time zone for `REVIEW_QUIET_HOURS` (`scripts/config.ts`, default `UTC`). An unknown zone fails closed |
 | `DELIVERY_FACTORY_AUTHORS` | Comma-separated forge usernames whose replies count as the operator's: the factory's own account and the operator's (default `factory,delivery-bot`). The change author always counts |
 | `ROUTING_PROFILING` | Diagnostic shadow-routing evidence. Defaults to `off`. Set `always` to collect evaluation evidence. Does not change live model selection, holdout review of new or changed code, or quality gates |
+| `BUDGET_MODE` | Run spend gate: `off`, `report` (default), or `enforce`. `enforce` needs a positive `BUDGET_LIMIT` |
+| `BUDGET_LIMIT` | Positive spend ceiling for the run. Required when `BUDGET_MODE=enforce`. Optional in `report` |
+| `BUDGET_UNIT` | Ceiling unit: `usd`, `tokens`, or `dispatches` (default when a record is created) |
+| `BUDGET_SOFT_FRACTION` | Soft pause fraction of the ceiling (`scripts/config.ts`, default `0.5`). Must be greater than 0 and at most 1 |
 
 ## Cost-control scripts
 
 ```text
 bun "$FACTORY_ROOT/scripts/config.ts"
 bun "$FACTORY_ROOT/scripts/config.ts" ready-wave <keys-json> [<dispatch.json> [<ledger.md>]]
+bun "$FACTORY_ROOT/scripts/run-spend.ts" check <repo-root> <run-id>
+bun "$FACTORY_ROOT/scripts/run-spend.ts" preflight-batch <repo-root> <run-id> <tiers-json>
+bun "$FACTORY_ROOT/scripts/run-spend.ts" record <repo-root> <run-id> <tier> [usage-json]
+bun "$FACTORY_ROOT/scripts/run-spend.ts" raise-ceiling <repo-root> <run-id> <new-ceiling>
+bun "$FACTORY_ROOT/scripts/run-spend.ts" confirm <repo-root> <run-id>
+bun "$FACTORY_ROOT/scripts/run-spend.ts" estimate <ticket-count> <level> [stages]
 bun "$FACTORY_ROOT/scripts/review-fanout.ts" <input.json>
 bun "$FACTORY_ROOT/scripts/review-fanout.ts" readiness <input.json>
 bun "$FACTORY_ROOT/scripts/review-fanout.ts" paths <base-or-since> <head> [--earlier <lens-coverage.json>]
@@ -79,8 +89,22 @@ outcome of each question asked, between 1 and 5, and saves it as
 lines release readiness shows. None of them changes a verdict.
 
 `config.ts` prints the validated knobs, including `level`,
-`maxParallelWorktrees`, `maxReviewRounds`, `overrides`, and
-`routingProfiling`. Unknown `ROUTING_PROFILING` values fail closed.
+`maxParallelWorktrees`, `maxReviewRounds`, `overrides`,
+`routingProfiling`, `budgetMode` (defaults to `report`), optional
+`budgetLimit` and `budgetUnit`, and `budgetSoftFraction` (defaults to `0.5`).
+Unknown `ROUTING_PROFILING` or `BUDGET_MODE` values fail closed.
+`BUDGET_MODE=enforce` without a positive `BUDGET_LIMIT` fails closed.
+
+`run-spend.ts` is the run spend gate. In `report` or `enforce` mode it keeps
+one labelled spend record per run under the ledger state root. `check` runs
+before the next stage; `preflight-batch` runs before a fan-out batch in
+`enforce` mode. Soft pauses fire once per ceiling; hard and pre-fan-out pauses
+need a raised limit or a stop. After each worker finishes, `record` appends
+usage (optional host usage JSON, else a labelled dispatch estimate). That
+capture does not require `ROUTING_PROFILING=always`. After a budget Approval,
+`raise-ceiling` or `confirm` (soft only) applies it before resume.
+`estimate` prints a labelled dry-run range from the plan and level; it writes
+no spend file.
 
 `cost-review.ts` is the retro's token-cost step. For every key in the ledger
 it reports measured tokens and cost when the run recorded them (only with
@@ -90,7 +114,8 @@ green gate attempts, the largest subagent packet, and workers scripts avoided.
 It flags three or more review rounds, three or more green gate runs, a packet
 of 60,000 characters or more, one kind of work holding half the measured
 tokens, cheaper shadow recommendations, and an unmeasured run. It never
-estimates a token figure and changes nothing.
+estimates a token figure and changes nothing. The run spend gate is separate:
+it pauses at labelled checkpoints and does not replace this retro step.
 
 `transcript-cost.ts` reads exported session transcripts after a run, so it
 costs the run nothing. It reports where the main session's tool output went:
@@ -604,7 +629,12 @@ packet; an empty diff file fails, because a review needs the complete diff.
 ## Runtime capabilities
 
 `runtime-manifest.json`: `process.run`, `agent.dispatch`, `model.inventory`,
-`forge.change`, `tracker.item`, `review.publish`, `mutation.guard`.
+`forge.change`, `tracker.item`, `review.publish`, `mutation.guard`,
+`usage.read`.
+
+`usage.read` is optional. Cursor and Claude Code list it with
+`available: false` until a host can fill it in. When it is unavailable, spend
+recording falls back to a labelled dispatch estimate.
 
 ## Forge command
 
