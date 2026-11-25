@@ -8,6 +8,7 @@
     { "id": "forge.change", "available": false, "mode": "unavailable" },
     { "id": "tracker.item", "available": false, "mode": "unavailable" },
     { "id": "review.publish", "available": false, "mode": "unavailable" },
-    { "id": "mutation.guard", "available": true, "mode": "native", "invocation": "adapters/claude-code/settings.json" }
+    { "id": "mutation.guard", "available": true, "mode": "native", "invocation": "adapters/claude-code/settings.json" },
+    { "id": "usage.read", "available": false, "mode": "unavailable" }
   ]
 }

@@ -29,6 +29,10 @@
       "available": false,
       "mode": "unavailable",
       "enforcement": "unenforced"
+    },
+    "usage.read": {
+      "available": false,
+      "mode": "unavailable"
     }
   }
 }
