@@ -129,6 +129,19 @@ The level words are `min`, `standard`, and `max`, in lowercase, either first
 or right after the verb. `DELIVERY_LEVEL` in the environment must be one of
 the same three; anything else fails closed before any stage runs.
 
+## Config refuses `BUDGET_MODE=enforce`
+
+`enforce` needs a positive `BUDGET_LIMIT`. Set both, or use `report` (the
+default) to print labelled spend without pausing. Unknown `BUDGET_MODE` or
+`BUDGET_UNIT` values fail closed the same way.
+
+## Run stops at `[paused: budget]`
+
+Spend reached a soft, hard, or pre-fan-out ceiling. Read the spend brief, then
+choose: carry on (soft only), raise the limit, or stop. Apply the choice with
+`run-spend.ts raise-ceiling` or `confirm` before you resume. A budget pause is
+not a terminal stop and never kills the run.
+
 ## OpenSpec archive fails
 
 Install the OpenSpec CLI on PATH, or `--provider openspec` and rerun setup.

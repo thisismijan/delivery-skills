@@ -228,6 +228,13 @@ environment delivery runs in: `MAX_PARALLEL_WORKTREES`, `MAX_FIX_ATTEMPTS`,
 or `MAX_REVIEW_ROUNDS`. The variable wins for that setting, and the ledger
 records it as an override.
 
+Run spend is separate from the level. `BUDGET_MODE` defaults to `report`
+(print labelled spend and continue). Set `BUDGET_MODE=enforce` with a positive
+`BUDGET_LIMIT` to pause at soft, hard, and pre-fan-out ceilings without
+killing the run. Optional `BUDGET_UNIT` (`usd`, `tokens`, or `dispatches`) and
+`BUDGET_SOFT_FRACTION` (defaults to `0.5`) tune the ceiling. See
+[docs/workflow.md](docs/workflow.md#run-spend-budget).
+
 To see the values:
 
 ```bash
@@ -682,7 +689,10 @@ and never estimates tokens saved.
 Diagnostic shadow profiling defaults off so a ticket does not pay extra
 frontier calls that cannot affect live dispatch. Set
 `ROUTING_PROFILING=always` only when collecting evaluation evidence. Live
-model selection and quality gates stay the same in both modes.
+model selection and quality gates stay the same in both modes. Run spend
+tracking in `BUDGET_MODE=report` or `enforce` does not need profiling: it
+records labelled usage at stage boundaries and can pause at a budget
+checkpoint.
 
 The correctness review pins the advertised model list, resolves the standard
 tier, then asks `review-fanout.ts` which lenses to start. A small reversible
@@ -769,9 +779,11 @@ ambiguous match stops the run instead of guessing.
   exact model identifiers the current runtime advertises into
   `.delivery/routing/model-inventory.json`. The workflow still names the
   required capability (standard or frontier). The catalogue then picks an
-  exact advertised identifier for that capability. Diagnostic shadow profiling
+  exact advertised identifier for that capability.   Diagnostic shadow profiling
   defaults off. Set `ROUTING_PROFILING=always` to collect evaluation evidence;
   only then is a cheaper shadow recommendation recorded, never dispatched.
+  Run spend (`BUDGET_MODE`, default `report`) tracks labelled usage without
+  needing profiling, and can pause at a budget checkpoint in `enforce` mode.
   Each recorded task captures wall time automatically, overlays host token and cost
   figures when the runtime writes them, and otherwise stores character
   counts of named artifacts. Scripted skipped workers are recorded even
