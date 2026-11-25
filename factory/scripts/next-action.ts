@@ -42,6 +42,8 @@ export type NextActionInput = {
 	blockersMerged?: boolean;
 	noGoNext?: "address" | "wait" | "risk-acceptance" | "acknowledgement";
 	remainingKeys?: number;
+	/** True when Approvals records a raised ceiling or continuation for the current budget pause. */
+	budgetApproval?: boolean;
 };
 
 const AttributableEvidence = z.union([
@@ -76,6 +78,7 @@ const NextActionContext = z.object({
 		.enum(["address", "wait", "risk-acceptance", "acknowledgement"])
 		.optional(),
 	remainingKeys: z.number().int().nonnegative().optional(),
+	budgetApproval: z.boolean().optional(),
 });
 
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
@@ -190,6 +193,7 @@ function firstVerb(nextCell: string, status: string): string | null {
 	}
 	if (best) return best.verb;
 	if (/^\[waiting:/i.test(status.trim())) return "auto";
+	if (/^\[paused: budget\]/i.test(status.trim())) return "auto";
 	return null;
 }
 
@@ -349,6 +353,17 @@ function selectForEntry(
 	}
 
 	const status = input.status ?? "";
+	if (statusMatches(status, "[paused: budget]")) {
+		if (input.budgetApproval !== true) {
+			return {
+				kind: "wait",
+				reason:
+					"Budget pause needs an Approval that raises the ceiling or confirms continuation.",
+			};
+		}
+		return { kind: "run", verb: "auto", singleStep: false };
+	}
+
 	if (statusMatches(status, "[groomed]") && input.blockersMerged !== true) {
 		return stopped(
 			"Draft needs blocker evidence. Pass blockersMerged: true when blockedBy is empty or every recorded blocker is merged.",

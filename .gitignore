@@ -6,3 +6,5 @@ candidates/
 versions/
 *.previous
 .DS_Store
+factory/runtime-manifest.json
+.delivery/

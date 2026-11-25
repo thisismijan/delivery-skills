@@ -246,6 +246,7 @@ The Keys table's Status column uses only these tags.
 | `[retro done]` | Stage 6 | Lessons recorded |
 | `[stopped: <reason>]` | Any | Terminal stop; reason and next command in Stops |
 | `[waiting: <what>]` | Auto | Waiting on a pipeline, a deploy, or a person; resume with `/delivery auto <KEY>` |
+| `[paused: budget]` | Auto / budget gate | Spend reached a soft or hard ceiling; resume after an Approvals line that raises the ceiling or confirms continuation. Not a terminal stop |
 
 ## Writes the conductor owns
 

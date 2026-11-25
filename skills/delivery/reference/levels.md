@@ -19,6 +19,13 @@ An explicit `MAX_PARALLEL_WORKTREES`, `MAX_FIX_ATTEMPTS`, or
 `overrides`. Record the level and the effective values `config.ts` prints in
 the ledger's Decisions.
 
+Spend tracking is separate from the level. `config.ts` also prints
+`budgetMode` (default `report`), optional `budgetLimit` and `budgetUnit`, and
+`budgetSoftFraction` (default `0.5`) from `BUDGET_MODE`, `BUDGET_LIMIT`,
+`BUDGET_UNIT`, and `BUDGET_SOFT_FRACTION`. `enforce` without a positive limit
+is refused. Levels still only scale fan-out; the budget gate pauses at
+labelled checkpoints.
+
 No level changes any of these:
 
 - holdout review, the `/code-review-max` and `/mr-review` chain, and the

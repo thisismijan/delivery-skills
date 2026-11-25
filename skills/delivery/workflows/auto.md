@@ -105,6 +105,7 @@ Between steps, do not ask whether to continue. Continue.
 | `[retro done]` | Prepare an improvement candidate for any accepted lesson targeting delivery; otherwise the run is done | Installing the exact candidate |
 | `[stopped: <reason>]` | Nothing. Never retry | Nothing; show the next command from Stops |
 | `[waiting: <what>]` | Check whether it has arrived, then carry on or keep waiting | Nothing new |
+| `[paused: budget]` | Wait for a budget Approval that raises the ceiling or confirms continuation, apply it with `scripts/run-spend.ts raise-ceiling` or `confirm`, then resume from the ledger; never treat as a terminal stop | Whether to raise the limit, continue (soft only), or stop |
 
 **An open needs-validation item.** Run
 `bun "${FACTORY_ROOT}/scripts/needs-validation.ts" <iid> <head> <max-pass> <ledger> <previous-max-pass>`
@@ -223,7 +224,12 @@ carries over. Never update the target branch.
      worktree. The coordinator remains the only writer of the run ledger.
      Choose the current batch with
      `bun "${FACTORY_ROOT}/scripts/config.ts" ready-wave '<keys-json>' <state-root>/workers/<run-id>/dispatch.json <ledger.md>`.
-     It counts the workers that `dispatch.json` still shows running against
+     Before dispatching that batch, run the budget checkpoint in
+     `SKILL.md` **Stage boundaries**, including
+     `scripts/run-spend.ts preflight-batch <repo-root> <run-id> <tiers-json>`
+     in `enforce` mode so a batch that would cross the ceiling pauses with
+     `[paused: budget]` before any agent launches. Auto still honours the hard
+     ceiling. It counts the workers that `dispatch.json` still shows running against
      `maxParallelWorktrees`, dispatches only the room left, and refuses a key
      that already has a worker running. It also reads the ledger's open
      changes, the keys with an MR that is not yet merged, stopped and waiting
@@ -310,6 +316,12 @@ carries over. Never update the target branch.
      `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" stop <repoRoot> <run-id> <KEY>` ends its container.
      Set its `finishedAt` and close its worktree. Never treat a finished worker as idle or redo its work.
      Reconcile each result from its journal, git, and forge, not from prose.
+     When `budgetMode` is `report` or `enforce`, after each worker finishes
+     (including idle, cancelled, or settled), append its spend with
+     `scripts/run-spend.ts record <repo-root> <run-id> <tier> [usage-json]`
+     before the next preflight or stage-boundary check. Use the worker's
+     `capture-usage.ts` finish JSON when present; otherwise omit the file for a
+     labelled dispatch estimate. The coordinator is the only spend writer.
      After the batch settles, apply validated key updates to the run ledger in
      one coordinator compare-and-swap write, then dispatch the next batch of
      remaining ready keys. A malformed, missing, or conflicting result stops
