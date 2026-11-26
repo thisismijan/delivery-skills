@@ -225,6 +225,33 @@ has not been exhausted. Transient, unrelated, ambiguous, out-of-scope, and
 exhausted failures stop with an evidence-backed escalation. Retrying a provider
 job, reverting, and merging remain human decisions.
 
+When the exact-revision pipeline has **failed** and needs diagnosis, auto
+dispatches one standard-tier read-only worker with forge evidence paths. It
+does not paste raw job logs into the conductor. The worker returns a bounded
+envelope checked with `worker-result-bounds.ts check --root …`. The hint is
+advisory; `pipeline-route.ts` decides. Running or successful pipelines never
+dispatch that worker. Diagnosis runs whether or not `ROUTING_PROFILING` is on
+and never replaces frontier holdout.
+
+## Skill efficiency
+
+Alongside levels and run spend, delivery keeps recovery and session cost
+honest:
+
+| Helper | What it does |
+|--------|----------------|
+| Papercuts | After one failed recovery, file friction under the run state root; never open a tracker or forge item from filing alone |
+| Worker result bounds | Cap advisory worker returns; require `--root` evidence paths when truncated |
+| Conductor bootstrap | One Phase 1 script for next-action, spend snapshot, and contract identity |
+| Skill quality | Allowlisted stage workflows need numbered soft-verified steps and an error-recovery table |
+| Trajectory fixtures | CI-only checks that critical sequences still name the required scripts |
+| Improve intake | Papercut groups and optional ablation arms may seed a candidate; apply stays human-owned |
+
+The retro's cost review prints papercut counts and top `scriptOrSkill` groups
+when reports exist, without inventing token figures. See
+[Reference](reference.md#skill-efficiency-scripts) and
+[Troubleshooting](troubleshooting.md#a-stage-keeps-hitting-the-same-failure).
+
 ## Verbs
 
 | Command | Role |

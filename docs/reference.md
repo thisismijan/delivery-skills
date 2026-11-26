@@ -64,6 +64,11 @@ bun "$FACTORY_ROOT/scripts/forge-comments.ts" apply-suggestion <comment.json> <r
 bun "$FACTORY_ROOT/scripts/ticket-structure.ts" <work-item.json>
 bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [flags]
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
+bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
+bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
+bun "$FACTORY_ROOT/scripts/trajectory-check.ts" list
+bun "$FACTORY_ROOT/scripts/trajectory-check.ts" check <fixture-id> <trace.json>
+bun "$FACTORY_ROOT/scripts/improve-intake.ts" seeds <repo-root> [threshold]
 bun "$FACTORY_ROOT/scripts/ticket-feasibility.ts" <work-item.json>
 bun "$FACTORY_ROOT/scripts/apply-mechanical-edit.ts" <input.json> <repo-root>
 bun "$FACTORY_ROOT/scripts/generate-tasks.ts" <change-dir>
@@ -311,6 +316,44 @@ evaluation's median ratio, how many evaluations the 0.05 margin extended, and
 the smallest margin, rounded up to 0.01, that a single run's observed
 deviation could not carry across the bar. It reports `none` without records
 and never changes the margin.
+
+## Skill efficiency scripts
+
+```text
+bun "$FACTORY_ROOT/scripts/papercut.ts" file <repo-root> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs> [--evidence <path>] [--id <id>]
+bun "$FACTORY_ROOT/scripts/papercut.ts" list|group <repo-root> <run-id>
+bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
+bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
+bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
+bun "$FACTORY_ROOT/scripts/trajectory-check.ts" list
+bun "$FACTORY_ROOT/scripts/trajectory-check.ts" check <fixture-id> <trace.json>
+bun "$FACTORY_ROOT/scripts/improve-intake.ts" seeds <repo-root> [threshold]
+```
+
+`papercut.ts` appends structured friction reports under
+`<state-root>/runs/<run-id>/papercuts/`. It never writes beside the installed
+skill and never opens a work item or forge note. `list` and `group` read those
+reports.
+
+`conductor-bootstrap.ts` prints one JSON object with `runId`, `nextAction`,
+`spend` (null when the budget is off), and `contract` (`path` and `hash`, or
+null). The conductor runs it once after ledger reconcile in Phase 1. A
+non-zero exit stops before the mutating stage.
+
+`worker-result-bounds.ts check` validates an advisory worker envelope
+(`summary` ≤ 2 KiB, full JSON ≤ 8 KiB). Pass `--root` for each allowed
+state-root or journal directory so truncated `evidencePaths` cannot point
+outside those trees.
+
+`skill-quality.ts check` fails when an allowlisted stage workflow lacks
+numbered soft-verified steps or an error-recovery table with concrete fixes.
+
+`trajectory-check.ts` lists or checks CI fixtures for freeze-before-mutate,
+spend-before-fan-out, holdout-before-publish, and land-through-gate. Trajectory
+checks run in the contract suite only; they never block a live run.
+
+`improve-intake.ts seeds` lists papercut groups that may seed an improve
+candidate. A seed never installs the live skill.
 
 ## Skill size ceilings
 
