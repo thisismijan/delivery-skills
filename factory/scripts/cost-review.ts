@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { findChange } from "./find-change";
+import { resolveStateRoot } from "./improvement-state";
+import { type Papercut, groupPapercuts, listPapercuts } from "./papercut";
 import { loadObservations } from "./record-routing";
 import { loadSkips } from "./record-skip";
 import type { RoutingObservation } from "./routing-observation";
@@ -47,11 +49,66 @@ export interface CostFinding {
 	consider: string;
 }
 
+export const PAPERCUT_TOP_GROUPS = 3;
+
+export interface PapercutSummary {
+	/** Null when the papercuts could not be read, so none are counted. */
+	count: number | null;
+	topGroups: {
+		scriptOrSkill: string;
+		count: number;
+		severities: Record<"friction" | "bug" | "docs", number>;
+	}[];
+	line: string;
+}
+
 export interface CostReview {
+	papercuts: PapercutSummary;
 	keys: KeyCost[];
 	measuredTotal: Measured | null;
 	byWork: { work: string; tokens: number; share: number }[];
 	findings: CostFinding[];
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// Counts only: a papercut carries no token figure, so none is derived from one.
+export function summarizePapercuts(
+	reports: readonly Papercut[],
+): PapercutSummary {
+	if (reports.length === 0) {
+		return { count: 0, topGroups: [], line: "No papercuts were filed." };
+	}
+	const topGroups = groupPapercuts(reports)
+		.slice(0, PAPERCUT_TOP_GROUPS)
+		.map(({ scriptOrSkill, count, severities }) => ({
+			scriptOrSkill,
+			count,
+			severities,
+		}));
+	const groups = topGroups
+		.map((group) => {
+			const severities = (["bug", "friction", "docs"] as const)
+				.filter((name) => group.severities[name] > 0)
+				.map((name) => `${group.severities[name]} ${name}`)
+				.join(", ");
+			return `${group.scriptOrSkill}: ${plural(group.count, "papercut")} (${severities})`;
+		})
+		.join("; ");
+	return {
+		count: reports.length,
+		topGroups,
+		line: `${plural(reports.length, "papercut")} filed. Most affected: ${groups}.`,
+	};
+}
+
+// A bad papercut must not hide the measured spend, so it degrades only this part.
+export function unreadablePapercuts(reason: string): PapercutSummary {
+	return {
+		count: null,
+		topGroups: [],
+		line: `Papercuts could not be read, so none are counted. ${reason}`,
+	};
 }
 
 // The Keys rows of a ledger: key and the change ref in the MR column, if any.
@@ -172,6 +229,8 @@ export function reviewCosts(input: {
 	ledger: string;
 	observations: RoutingObservation[];
 	skipsByRun: Map<string, number>;
+	papercuts?: readonly Papercut[];
+	papercutError?: string;
 }): CostReview {
 	const keys: KeyCost[] = [];
 	const scoped: RoutingObservation[] = [];
@@ -235,6 +294,10 @@ export function reviewCosts(input: {
 		}))
 		.sort((a, b) => b.tokens - a.tokens);
 	return {
+		papercuts:
+			input.papercutError === undefined
+				? summarizePapercuts(input.papercuts ?? [])
+				: unreadablePapercuts(input.papercutError),
 		keys,
 		measuredTotal,
 		byWork,
@@ -321,9 +384,28 @@ if (import.meta.main) {
 		for (const skip of await loadSkips(routing)) {
 			skipsByRun.set(skip.runId, (skipsByRun.get(skip.runId) ?? 0) + 1);
 		}
+		const ledger = readFileSync(ledgerPath, "utf8");
+		const stateRoot = resolveStateRoot(process.env, repoRoot);
+		const runIds = new Set<string>([basename(ledgerPath, ".md")]);
+		for (const { key } of ledgerKeys(ledger)) {
+			runIds.add(key);
+			const change = changeFor(repoRoot, key);
+			if (change) runIds.add(change);
+		}
+		const papercuts: Papercut[] = [];
+		let papercutError: string | undefined;
+		try {
+			for (const runId of runIds) {
+				papercuts.push(...(await listPapercuts(stateRoot, runId)));
+			}
+		} catch (error) {
+			papercutError = error instanceof Error ? error.message : String(error);
+		}
 		const review = reviewCosts({
 			repoRoot,
-			ledger: readFileSync(ledgerPath, "utf8"),
+			ledger,
+			papercuts,
+			papercutError,
 			observations: await loadObservations(routing),
 			skipsByRun,
 		});

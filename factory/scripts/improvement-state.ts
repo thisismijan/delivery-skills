@@ -13,7 +13,7 @@ export type LegacyEntry = {
 export type LegacyReport = { entries: LegacyEntry[] };
 
 export function resolveStateRoot(
-	env: { DELIVERY_STATE_ROOT?: string },
+	env: Record<string, string | undefined>,
 	targetRepo: string,
 ): string {
 	const override = env.DELIVERY_STATE_ROOT?.trim();

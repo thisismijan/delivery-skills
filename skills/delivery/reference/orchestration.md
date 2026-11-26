@@ -16,6 +16,23 @@ Keep the lifecycle portable across conforming runtimes.
   results so failures cannot disappear in prose.
 - A runtime-specific workflow helper may replace a large homogeneous read-only
   fan-out when the runtime advertises it. A delivery outcome must not depend on a helper that only one host provides.
+- **Advisory worker results are bounded.** A research, CI-diagnosis, or other
+  advisory worker returns `{ summary, facts, evidencePaths, truncated }`. The
+  `summary` is at most 2 KiB and the whole JSON is at most 8 KiB. If the
+  material does not fit, the worker writes the full text to a file under the
+  run state root or its journal, lists that path in `evidencePaths`, and sets
+  `truncated` to true. A truncated result with no `evidencePaths` is
+  incomplete. Treat an oversized result as incomplete, never as agreement.
+  Read the listed paths for detail; do not rebuild overflow from memory.
+  Gating verdicts keep their own schemas and are not bound by these caps.
+  `factory/scripts/worker-result-bounds.ts` checks the envelope.
+- **Pipeline diagnosis offload.** A failed exact-revision pipeline is diagnosed
+  by one standard-tier read-only worker given forge evidence paths, never raw
+  logs, and returning the bounded envelope. It runs regardless of
+  `routingProfiling`, starts no profile controller, and never replaces the
+  frontier holdout review. Its hint is advisory; `pipeline-route.ts` decides,
+  and a malformed or oversized return fails closed with no retry. See
+  `workflows/pipeline-monitoring.md`.
 - Store intermediate state in the ledger or a named artifact, not only in an
   agent result, script variable, or conversation context.
 - Treat a missing, null, stalled, malformed, or unverified worker result as

@@ -978,6 +978,17 @@ describe("approval-gated self-improvement", () => {
     expect(paired).toMatch(/do not calculate or override the decision in prose/i);
   });
 
+  test("improve names papercut seeding and the ablation arm", () => {
+    expect(improve).toContain('scripts/improve-intake.ts" seeds');
+    expect(improve).toMatch(/at least 2 papercuts/);
+    expect(improve).toMatch(/severity `bug`/);
+    expect(improve).toMatch(/never installs one/);
+    expect(improve).toMatch(/optional ablation arm/);
+    expect(improve).toMatch(/Critical miss on the ablation fails/);
+    expect(improve).toMatch(/lists each removed or shortened section/);
+    expect(improve).toMatch(/weaker ablation is not preferred/);
+  });
+
   test("retro acceptance cannot install a candidate", () => {
     expect(retro).toMatch(
       /Accepting a proposal approves investigation, not a patch\s+and not installation\./,

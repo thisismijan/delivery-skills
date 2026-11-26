@@ -132,6 +132,18 @@ State the chosen entry and what it runs in one line, then continue.
    If a lock is left behind, recover it before writing again:
    `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" recover <root> <id>`
    A concurrency conflict is a terminal stop.
+   Once the ledger is reconciled, run the bootstrap once before the next
+   mutating stage. It prints one JSON object with `runId`, `nextAction`,
+   `spend` (null when the budget is off) and `contract` (`path` and `hash`, or
+   null when none is frozen):
+   `scripts/conductor-bootstrap.ts <repo-root> <run-id> <args> <status|-> [context.json]`
+   ```
+   bun "${FACTORY_ROOT}/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
+   ```
+   Non-zero exit is a terminal stop: do not start the mutating stage, and do
+   not guess the next action or the contract identity. Use the printed object
+   for this stage entry and do not run it again inside the same stage unless
+   the ledger generation changes.
 5. Never infer an approval from chat history. An approval counts only when the
    ledger records it. `/delivery auto` itself, or in the full-epic path
    explicit approval of the final groomed ticket or slice plan, authorizes

@@ -223,3 +223,21 @@ as the account that opened the change, so `/address-comments` and release
 readiness pass that change to the filter with `--change`, and its author
 counts. Replies posted from any other account count only when that account is
 named in `DELIVERY_FACTORY_AUTHORS`.
+
+## A stage keeps hitting the same failure
+
+A stage applies its documented recovery once. If the failure remains, it files
+a papercut before any second retry of that action:
+
+```bash
+bun "$FACTORY_ROOT/scripts/papercut.ts" file <repo-root> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>
+```
+
+Reports are one JSON file each under
+`<state-root>/runs/<run-id>/papercuts/` (`.delivery/` unless
+`DELIVERY_STATE_ROOT` is set), never beside the installed skill, and are never
+overwritten. Read them with `papercut.ts list <repo-root> <run-id>`, or
+`papercut.ts group <repo-root> <run-id>` to count them by script or skill.
+Filing never opens a work item, merge request, or forge note. Only an
+operator-approved improve round or an ordinary ticket changes the skill or the
+tracker.
