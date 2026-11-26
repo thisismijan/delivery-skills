@@ -13,7 +13,9 @@ import {
 	PACKET_CHARS_FLAG,
 	ledgerKeys,
 	reviewCosts,
+	summarizePapercuts,
 } from "./cost-review";
+import { filePapercut } from "./papercut";
 import type { RoutingObservation } from "./routing-observation";
 
 const roots: string[] = [];
@@ -214,4 +216,163 @@ test("retro reviews token cost before Present and never trades a gate for a savi
 	expect(flat).toContain(
 		"Trade a gate, a review, a holdout, or a quality check for a token saving.",
 	);
+});
+
+const cut = (scriptOrSkill: string, severity: "friction" | "bug" | "docs") => ({
+	stage: "execute",
+	scriptOrSkill,
+	tried: "a",
+	expected: "b",
+	actual: "c",
+	suggestedFix: "d",
+	severity,
+});
+
+test("papercuts are counted and grouped by script, with no token figure", async () => {
+	const state = mkdtempSync(join(tmpdir(), "cost-pc-"));
+	roots.push(state);
+	const opts = { factoryRoot: "/nonexistent-factory" };
+	const reports = [
+		await filePapercut(
+			state,
+			"A-1",
+			cut("scripts/red-gate.ts", "friction"),
+			opts,
+		),
+		await filePapercut(state, "A-1", cut("scripts/red-gate.ts", "bug"), opts),
+		await filePapercut(state, "A-1", cut("scripts/other.ts", "docs"), opts),
+	];
+	const summary = summarizePapercuts(reports);
+	expect(summary.count).toBe(3);
+	expect(summary.topGroups[0]).toMatchObject({
+		scriptOrSkill: "scripts/red-gate.ts",
+		count: 2,
+	});
+	expect(summary.line).toContain("3 papercuts filed");
+	expect(summary.line).toContain(
+		"scripts/red-gate.ts: 2 papercuts (1 bug, 1 friction)",
+	);
+	expect(summary.line).not.toMatch(/token|saving|\$/i);
+	const review = reviewCosts({
+		repoRoot: repo(),
+		ledger: LEDGER,
+		observations: [],
+		skipsByRun: new Map(),
+		papercuts: reports,
+	});
+	expect(review.papercuts.count).toBe(3);
+	expect(review.measuredTotal).toBeNull();
+});
+
+test("no papercuts is a single plain line", () => {
+	expect(summarizePapercuts([])).toEqual({
+		count: 0,
+		topGroups: [],
+		line: "No papercuts were filed.",
+	});
+});
+
+test("the command reads papercuts filed under a ledger key", async () => {
+	const root = repo();
+	put(root, ".delivery/runs/run-1.md", LEDGER);
+	const key = ledgerKeys(LEDGER)[0]?.key as string;
+	await filePapercut(
+		join(root, ".delivery"),
+		key,
+		cut("scripts/red-gate.ts", "friction"),
+		{ factoryRoot: "/nonexistent-factory" },
+	);
+	const run = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "cost-review.ts"),
+			root,
+			join(root, ".delivery/runs/run-1.md"),
+		],
+		{
+			stdout: "pipe",
+			stderr: "pipe",
+			env: { ...process.env, DELIVERY_STATE_ROOT: "" },
+		},
+	);
+	expect(run.exitCode).toBe(0);
+	expect(JSON.parse(run.stdout.toString()).papercuts.count).toBe(1);
+});
+
+test("retro presents papercut counts without turning them into token savings", () => {
+	const flat = readFileSync(
+		join(import.meta.dir, "../../skills/delivery/workflows/retro.md"),
+		"utf8",
+	).replace(/\s+/g, " ");
+	expect(flat).toContain("**Papercuts.**");
+	expect(flat).toContain("No papercuts were filed.");
+	expect(flat).toContain("never as a token figure or a saving");
+	expect(flat).toContain(
+		"When the script says they could not be read, say that and which file, count none, and present the rest of the cost review as usual.",
+	);
+});
+
+test("an unreadable papercut is named and the rest of the review still prints", async () => {
+	const root = repo();
+	put(root, ".delivery/runs/run-1.md", LEDGER);
+	const key = ledgerKeys(LEDGER)[0]?.key as string;
+	await filePapercut(
+		join(root, ".delivery"),
+		key,
+		cut("scripts/red-gate.ts", "friction"),
+		{ factoryRoot: "/nonexistent-factory" },
+	);
+	put(root, `.delivery/runs/${key}/papercuts/pc-broken.json`, '{"id":"pc-');
+	const run = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "cost-review.ts"),
+			root,
+			join(root, ".delivery/runs/run-1.md"),
+		],
+		{
+			stdout: "pipe",
+			stderr: "pipe",
+			env: { ...process.env, DELIVERY_STATE_ROOT: "" },
+		},
+	);
+	expect(run.exitCode).toBe(0);
+	const review = JSON.parse(run.stdout.toString());
+	expect(review.papercuts.count).toBeNull();
+	expect(review.papercuts.topGroups).toEqual([]);
+	expect(review.papercuts.line).toStartWith(
+		"Papercuts could not be read, so none are counted.",
+	);
+	expect(review.papercuts.line).toContain("pc-broken.json");
+	expect(review.keys.map((k: { key: string }) => k.key)).toEqual(
+		ledgerKeys(LEDGER).map((k) => k.key),
+	);
+});
+
+test("the command finds papercuts filed under the ledger's own run id", async () => {
+	const root = repo();
+	put(root, ".delivery/runs/epic-run.md", LEDGER);
+	const keys = ledgerKeys(LEDGER).map((k) => k.key);
+	expect(keys).not.toContain("epic-run");
+	await filePapercut(
+		join(root, ".delivery"),
+		"epic-run",
+		cut("scripts/red-gate.ts", "friction"),
+		{ factoryRoot: "/nonexistent-factory" },
+	);
+	const run = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "cost-review.ts"),
+			root,
+			join(root, ".delivery/runs/epic-run.md"),
+		],
+		{
+			stdout: "pipe",
+			stderr: "pipe",
+			env: { ...process.env, DELIVERY_STATE_ROOT: "" },
+		},
+	);
+	expect(run.exitCode).toBe(0);
+	expect(JSON.parse(run.stdout.toString()).papercuts.count).toBe(1);
 });

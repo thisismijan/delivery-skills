@@ -59,6 +59,36 @@ const Run = z.object({
 	}),
 });
 
+function checkAblationShape(
+	baseline: z.infer<typeof Run>,
+	ablation: z.infer<typeof Run>,
+	fail: (message: string) => void,
+): void {
+	if (JSON.stringify(baseline.controls) !== JSON.stringify(ablation.controls)) {
+		fail(
+			"baseline and ablation controls must match exactly; only the managed skill tree may vary",
+		);
+	}
+	if (baseline.managedTreeHash === ablation.managedTreeHash) {
+		fail("baseline and ablation managed tree hashes must differ");
+	}
+	if (scoringKind(baseline.scoring) !== scoringKind(ablation.scoring)) {
+		fail("baseline and ablation utility must be scored the same way");
+	}
+	if (baseline.metrics.usage.unit !== ablation.metrics.usage.unit) {
+		fail("baseline and ablation usage units must match");
+	}
+	const wanted = new Map(baseline.checks.map((c) => [c.id, c.hidden]));
+	if (
+		ablation.checks.length !== wanted.size ||
+		ablation.checks.some((c) => wanted.get(c.id) !== c.hidden)
+	) {
+		fail(
+			"baseline and ablation must run the same checks with the same visibility",
+		);
+	}
+}
+
 export const PairedEvaluationEvidence = z
 	.object({
 		version: z.literal(1),
@@ -66,6 +96,7 @@ export const PairedEvaluationEvidence = z
 		intendedEffect: z.enum(["behaviour", "worker-selection"]),
 		baseline: Run,
 		candidate: Run,
+		ablation: Run.optional(),
 		hiddenChecks: z.discriminatedUnion("available", [
 			z.object({ available: z.literal(true) }),
 			z.object({
@@ -162,6 +193,11 @@ export const PairedEvaluationEvidence = z
 					"baseline and candidate must run the same checks with the same visibility",
 			});
 		}
+		if (evidence.ablation) {
+			checkAblationShape(evidence.baseline, evidence.ablation, (message) =>
+				context.addIssue({ code: z.ZodIssueCode.custom, message }),
+			);
+		}
 		if (evidence.baseline.checks.some((check) => !check.passed)) {
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
@@ -205,6 +241,19 @@ export const PairedEvaluationEvidence = z
 	});
 export type PairedEvaluationEvidence = z.infer<typeof PairedEvaluationEvidence>;
 
+export interface AblationArmResult {
+	relativeUtility: number;
+	relativeToCandidate: number;
+	criticalMisses: number;
+	checksPassed: number;
+	checksTotal: number;
+}
+
+export interface AblationVerdict extends AblationArmResult {
+	preferred: boolean;
+	reason: string;
+}
+
 export interface PairedEvaluationResult {
 	candidateId: string;
 	passed: boolean;
@@ -214,6 +263,7 @@ export interface PairedEvaluationResult {
 	checksTotal: number;
 	mutationCaught: boolean | null;
 	reasons: string[];
+	ablation: AblationArmResult | null;
 	efficiency: {
 		usageUnit: "tokens" | "characters";
 		inputDelta: number;
@@ -258,11 +308,34 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 	if (evidence.mutation.required && !evidence.mutation.caught) {
 		reasons.push("required mutation was not caught");
 	}
+	let ablation: AblationArmResult | null = null;
+	if (evidence.ablation) {
+		const arm = evidence.ablation;
+		const problem = judgeSelfTestProblem(arm.scoring);
+		if (problem) reasons.push(`ablation utility: ${problem}`);
+		if (arm.criticalMisses > 0) {
+			reasons.push(`ablation has ${arm.criticalMisses} Critical miss(es)`);
+		}
+		const passedChecks = arm.checks.filter((check) => check.passed).length;
+		if (passedChecks !== arm.checks.length) {
+			reasons.push(
+				`ablation passed ${passedChecks}/${arm.checks.length} required checks`,
+			);
+		}
+		ablation = {
+			relativeUtility: arm.utility / evidence.baseline.utility,
+			relativeToCandidate: arm.utility / evidence.candidate.utility,
+			criticalMisses: arm.criticalMisses,
+			checksPassed: passedChecks,
+			checksTotal: arm.checks.length,
+		};
+	}
 	const baselineUsage = evidence.baseline.metrics.usage;
 	const candidateUsage = evidence.candidate.metrics.usage;
 	return {
 		candidateId: evidence.candidateId,
 		passed: reasons.length === 0,
+		ablation,
 		relativeUtility,
 		criticalMisses: evidence.candidate.criticalMisses,
 		checksPassed: candidateChecksPassed,
@@ -314,7 +387,14 @@ export const RepeatedPairedEvidence = z
 		hiddenChecks: PairedEvaluationEvidence.innerType().shape.hiddenChecks,
 		mutation: PairedEvaluationEvidence.innerType().shape.mutation,
 		pairs: z
-			.array(z.object({ order: PairOrder, baseline: Run, candidate: Run }))
+			.array(
+				z.object({
+					order: PairOrder,
+					baseline: Run,
+					candidate: Run,
+					ablation: Run.optional(),
+				}),
+			)
 			.refine(
 				(pairs) =>
 					pairs.length === PAIRED_RUNS_PER_ARM ||
@@ -324,6 +404,14 @@ export const RepeatedPairedEvidence = z
 	})
 	.superRefine((evidence, context) => {
 		const first = evidence.pairs[0];
+		const withAblation = evidence.pairs.filter((pair) => pair.ablation).length;
+		if (withAblation !== 0 && withAblation !== evidence.pairs.length) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message:
+					"the ablation arm needs the same number of runs as every other arm",
+			});
+		}
 		evidence.pairs.forEach((pair, index) => {
 			if (pair.order !== expectedOrder(index)) {
 				context.addIssue({
@@ -341,8 +429,14 @@ export const RepeatedPairedEvidence = z
 					message: `run ${index + 1} controls differ from run 1`,
 				});
 			}
-			for (const arm of ["baseline", "candidate"] as const) {
-				if (pair[arm].managedTreeHash !== first[arm].managedTreeHash) {
+			for (const arm of ["baseline", "candidate", "ablation"] as const) {
+				const run = pair[arm];
+				const firstRun = first[arm];
+				if (
+					run &&
+					firstRun &&
+					run.managedTreeHash !== firstRun.managedTreeHash
+				) {
 					context.addIssue({
 						code: z.ZodIssueCode.custom,
 						message: `run ${index + 1} ${arm} managed tree differs from run 1`,
@@ -385,12 +479,82 @@ export interface RepeatedPairedResult {
 	signTestP: number;
 	criticalMisses: number;
 	reasons: string[];
+	ablation: AblationVerdict | null;
 	efficiency: PairedEvaluationResult["efficiency"];
 	pairs: {
 		order: z.infer<typeof PairOrder>;
 		relativeUtility: number;
 		passed: boolean;
 	}[];
+}
+
+function judgeAblation(
+	evidence: RepeatedPairedEvidence,
+	results: PairedEvaluationResult[],
+	decision: RepeatedPairedResult["decision"],
+): AblationVerdict | null {
+	const arms = evidence.pairs.flatMap((pair) =>
+		pair.ablation ? [pair.ablation] : [],
+	);
+	if (arms.length === 0) return null;
+	const baselineMedian = median(evidence.pairs.map((p) => p.baseline.utility));
+	const candidateMedian = median(
+		evidence.pairs.map((p) => p.candidate.utility),
+	);
+	const ablationMedian = median(arms.map((arm) => arm.utility));
+	const relativeUtility = ablationMedian / baselineMedian;
+	const relativeToCandidate = ablationMedian / candidateMedian;
+	const verdict = {
+		relativeUtility,
+		relativeToCandidate,
+		criticalMisses: Math.max(
+			...results.map((r) => r.ablation?.criticalMisses ?? 0),
+		),
+		checksPassed: Math.min(
+			...results.map((r) => r.ablation?.checksPassed ?? 0),
+		),
+		checksTotal: results[0]?.ablation?.checksTotal ?? 0,
+	};
+	const gatesFailed = results.some((result) =>
+		result.reasons.some((reason) => reason.startsWith("ablation ")),
+	);
+	if (gatesFailed) {
+		return {
+			...verdict,
+			preferred: false,
+			reason: "ablation failed a hard gate",
+		};
+	}
+	if (decision !== "pass") {
+		return {
+			...verdict,
+			preferred: false,
+			reason: `candidate evaluation is ${decision}; ablation is not preferred`,
+		};
+	}
+	if (relativeUtility < PAIRED_UTILITY_THRESHOLD) {
+		return {
+			...verdict,
+			preferred: false,
+			reason: `ablation relative utility ${relativeUtility.toFixed(3)} is below ${PAIRED_UTILITY_THRESHOLD.toFixed(1)}`,
+		};
+	}
+	// Epsilon keeps a ratio exactly one margin below the candidate a tie.
+	if (relativeToCandidate < 1 - PAIRED_CLOSE_MARGIN - 1e-9) {
+		return {
+			...verdict,
+			preferred: false,
+			reason: `ablation utility ${relativeToCandidate.toFixed(3)} of the candidate is below the ${PAIRED_CLOSE_MARGIN} margin`,
+		};
+	}
+	return {
+		...verdict,
+		preferred: true,
+		reason:
+			relativeToCandidate > 1
+				? "ablation beat the candidate with every hard gate passing"
+				: "ablation tied the candidate within the margin with every hard gate passing",
+	};
 }
 
 const UTILITY_REASON = /^relative utility /;
@@ -404,6 +568,7 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 			intendedEffect: evidence.intendedEffect,
 			baseline: pair.baseline,
 			candidate: pair.candidate,
+			ablation: pair.ablation,
 			hiddenChecks: evidence.hiddenChecks,
 			mutation: evidence.mutation,
 		}),
@@ -451,6 +616,7 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 			);
 		}
 	}
+	const ablation = judgeAblation(evidence, results, decision);
 	const medianOf = (pick: (result: PairedEvaluationResult) => number) =>
 		median(results.map(pick));
 	const costs = results.map((result) => result.efficiency.costUsdDelta);
@@ -465,6 +631,7 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 		signTestP: signTestP(pairsClearingBar, n),
 		criticalMisses: Math.max(...results.map((result) => result.criticalMisses)),
 		reasons,
+		ablation,
 		efficiency: {
 			usageUnit: results[0]?.efficiency.usageUnit ?? "tokens",
 			inputDelta: medianOf((result) => result.efficiency.inputDelta),

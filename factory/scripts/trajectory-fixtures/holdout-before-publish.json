@@ -1,0 +1,9 @@
+{
+	"id": "holdout-before-publish",
+	"description": "The holdout verdict is routed before the change is created.",
+	"steps": [
+		{ "script": "review-route.ts" },
+		{ "script": "forge-provider.ts", "args": "create" }
+	],
+	"workflows": ["skills/execute/SKILL.md"]
+}

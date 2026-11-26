@@ -62,6 +62,8 @@ bun "$FACTORY_ROOT/scripts/diff-scan.ts" <base> <head>
 bun "$FACTORY_ROOT/scripts/forge-comments.ts" scope <comments.json> <head-files.json>
 bun "$FACTORY_ROOT/scripts/forge-comments.ts" apply-suggestion <comment.json> <repo-root>
 bun "$FACTORY_ROOT/scripts/ticket-structure.ts" <work-item.json>
+bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [flags]
+bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/ticket-feasibility.ts" <work-item.json>
 bun "$FACTORY_ROOT/scripts/apply-mechanical-edit.ts" <input.json> <repo-root>
 bun "$FACTORY_ROOT/scripts/generate-tasks.ts" <change-dir>
@@ -290,6 +292,13 @@ fails or refuses (including one run per arm), and 3 is a close call: the
 median ratio is within 0.05 of the bar or disagrees with the run count, so run
 two more per arm. The sign-test probability in the result is diagnostic only.
 A judge-scored run must carry a passing judge self-test.
+
+A pair may carry an optional `ablation` arm in every run: the candidate with
+sections removed. It faces the same gates and run counts. The result's
+`ablation` entry marks it preferred when it ties or beats the candidate within
+0.05 and the candidate passes. `improve-intake.ts seeds <repo-root>` lists
+papercut groups (2 or more, or any `bug`) that may seed an improve candidate;
+a seed never installs anything.
 
 ```text
 bun "$FACTORY_ROOT/scripts/paired-spread.ts" record <paired-evidence.json> <task-class> <paired-runs.jsonl>

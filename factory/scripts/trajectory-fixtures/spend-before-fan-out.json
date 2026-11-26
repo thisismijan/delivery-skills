@@ -1,0 +1,9 @@
+{
+	"id": "spend-before-fan-out",
+	"description": "A fan-out batch is chosen, then the spend preflight runs before any worker is dispatched.",
+	"steps": [
+		{ "script": "config.ts", "args": "ready-wave" },
+		{ "script": "run-spend.ts", "args": "preflight-batch" }
+	],
+	"workflows": ["skills/delivery/workflows/auto.md"]
+}

@@ -388,3 +388,79 @@ test("improve describes the repeated runs the evaluator enforces", () => {
 	);
 	expect(improve).toContain("Write `paired-plan.json` as version 2");
 });
+
+function withAblation(candidateUtility: number, ablationUtility: number) {
+	const input = repeated([
+		candidateUtility,
+		candidateUtility,
+		candidateUtility,
+	]);
+	return {
+		...input,
+		pairs: input.pairs.map((pair) => ({
+			...pair,
+			ablation: {
+				...structuredClone(pair.candidate),
+				managedTreeHash: hash("d"),
+				utility: ablationUtility,
+			},
+		})),
+	};
+}
+
+test("two-arm evidence reports no ablation verdict", () => {
+	expect(evaluateRepeatedPairs(repeated([1, 1, 1])).ablation).toBeNull();
+	expect(evaluatePairedEvidence(evidence()).ablation).toBeNull();
+});
+
+test("a three-arm run applies every hard gate to the ablation", () => {
+	const input = withAblation(1, 1);
+	const pair = input.pairs[1];
+	if (!pair) throw new Error("no run 2");
+	pair.ablation.criticalMisses = 1;
+	const result = evaluateRepeatedPairs(input);
+	expect(result.decision).toBe("fail");
+	expect(result.reasons).toContain("run 2: ablation has 1 Critical miss(es)");
+	expect(result.ablation?.preferred).toBe(false);
+});
+
+test("a failed required check on the ablation fails the evaluation", () => {
+	const input = withAblation(1, 1);
+	const check = input.pairs[0]?.ablation.checks[0];
+	if (!check) throw new Error("no check");
+	check.passed = false;
+	expect(evaluateRepeatedPairs(input).decision).toBe("fail");
+});
+
+test("an ablation that ties the candidate within the margin is preferred", () => {
+	const result = evaluateRepeatedPairs(withAblation(1, 0.96));
+	expect(result.decision).toBe("pass");
+	expect(result.ablation?.preferred).toBe(true);
+	expect(result.ablation?.reason).toContain("tied");
+	expect(
+		evaluateRepeatedPairs(withAblation(0.95, 1)).ablation?.reason,
+	).toContain("beat");
+});
+
+test("a weaker ablation is not preferred and the candidate decision stands", () => {
+	const result = evaluateRepeatedPairs(withAblation(1, 0.9));
+	expect(result.decision).toBe("pass");
+	expect(result.ablation?.preferred).toBe(false);
+	expect(result.ablation?.reason).toContain("margin");
+});
+
+test("an ablation is not preferred while the candidate is still a close call", () => {
+	const result = evaluateRepeatedPairs(withAblation(0.92, 0.92));
+	expect(result.decision).toBe("extend");
+	expect(result.ablation?.preferred).toBe(false);
+});
+
+test("ablation needs every run, with matching controls", () => {
+	const partial = withAblation(1, 1);
+	const pair = partial.pairs[2] as { ablation?: unknown };
+	pair.ablation = undefined;
+	expect(() => evaluateRepeatedPairs(partial)).toThrow("same number of runs");
+	const drift = withAblation(1, 1);
+	if (drift.pairs[0]) drift.pairs[0].ablation.controls.model = "other";
+	expect(() => evaluateRepeatedPairs(drift)).toThrow("ablation controls");
+});

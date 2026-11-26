@@ -1,0 +1,9 @@
+{
+	"id": "freeze-before-mutate",
+	"description": "The run contract is frozen before any later mutating stage is checked against it.",
+	"steps": [
+		{ "script": "sdlc-constitution.ts", "args": "freeze" },
+		{ "script": "sdlc-constitution.ts", "args": "check" }
+	],
+	"workflows": ["skills/delivery/workflows/auto.md"]
+}

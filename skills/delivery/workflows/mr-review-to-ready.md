@@ -82,6 +82,8 @@ result; do not add a second confirm layer.
 On "nothing": workflow may still continue to human merge decision, or stop if
 the operator only wanted a private review.
 
+Verify: the chosen publish option is recorded in the ledger.
+
 If notes for the same head SHA already exist on the MR, `/mr-review` posts
 nothing — treat as success for the publish step and continue.
 
@@ -96,6 +98,8 @@ After findings exist (posted or kept local), brief the operator:
 - Choices: (a) run `/address-comments <WORK-ITEM-KEY>` when the MR was
   factory-built and comments are on the forge, (b) author fixes manually, (c) merge
   as-is, (d) abandon / escalate to humans
+
+Verify: the operator's chosen path is recorded before continuing.
 
 Do not merge. Do not resolve the forge threads.
 
@@ -143,10 +147,10 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 | Posted review notes | Authors / `/address-comments` |
 | Operator "ready to merge" | Human merge + archive |
 
-## Failure modes
+## Error recovery
 
-| Condition | Action |
-|-----------|--------|
+| Failure | Fix |
+|---------|-----|
 | Empty / non-numeric iid | Ask for iid; stop |
 | No current max-pass findings in conversation | Tell operator to run `/code-review-max !<iid>` in this runtime or native `/code-review max !<iid>` in the runtime; stop |
 | Only the runtime `/code-review` findings exist | Reject them: the lightweight command has no max fan-out or freshness stamp |
@@ -154,6 +158,14 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 | `forge-provider.ts` `read`/`diff` failure or overflow | Report verbatim; stop |
 | address-comments: no open MR / escalate | Stop with factory reason; no fake ready |
 | Operator uses another review skill instead of a max pass | Invalid for this chain; `/mr-review` will refuse — redirect to step 1 |
+
+## Papercut after one failed recovery
+
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
+
+`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
+
+The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for address-comments; do not retry the same action again.
 
 ## Out of scope
 

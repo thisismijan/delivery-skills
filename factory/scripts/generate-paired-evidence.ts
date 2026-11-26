@@ -83,6 +83,7 @@ export const RepeatedPairedEvidencePlan = z.object({
 				order: PairOrder,
 				baseline: RunArtifacts,
 				candidate: RunArtifacts,
+				ablation: RunArtifacts.optional(),
 			}),
 		)
 		.min(1),
@@ -295,6 +296,7 @@ export async function generateRepeatedPairedEvidence(
 			order: pair.order,
 			baseline: await buildRun(pair.baseline),
 			candidate: await buildRun(pair.candidate),
+			...(pair.ablation ? { ablation: await buildRun(pair.ablation) } : {}),
 		});
 	}
 	return RepeatedPairedEvidence.parse({
