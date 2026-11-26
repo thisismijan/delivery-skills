@@ -37,15 +37,17 @@ counts as success.
 If the pipeline is absent, queued, pending, preparing, or running:
 
 1. Record `[waiting: <what>]` with `pipeline <revision>` as the value, plus the
-   forge URL when available.
+   forge URL when available. Verify the ledger line is present by re-reading it.
 2. If the host exposes a CI event subscription for this forge and branch, reuse
    an existing matching subscription or create one. For an open change,
    subscribe to both CI completion and change merge/close activity. For the
    default branch, subscribe to CI for the merged revision or default branch.
-3. End the turn. On wake, re-read normalized forge evidence; event payloads are
-   hints, not authority.
+   Verify the subscription is listed by the host before ending the turn.
+3. End the turn. On wake, re-read normalized forge evidence with `forge-provider.ts read`
+   (or `pipeline`); event payloads are hints, not authority.
 4. If no subscription exists, end the turn with `/delivery auto <KEY>` as the
    resume command. A later invocation observes once again.
+   Verify the final message states that resume command.
 
 Never sleep, loop, or repeatedly call status APIs in one turn.
 
@@ -89,9 +91,36 @@ a failed train pipeline is re-added to the merge train instead.
 
 ### Failure diagnosis
 
-Read the failed job names and sanitized logs when the host exposes them. Re-run
-the smallest relevant command locally when possible. Classify only from
-evidence:
+Diagnosis is offloaded only for a failed pipeline whose evidence names the exact
+revision (`revisions.head` for an open change, `revisions.merged` for the
+default branch). A running, pending, or successful pipeline never dispatches a
+diagnosis worker; it keeps the wait or continue path above.
+
+Dispatch one standard-tier, read-only diagnosis worker. Pass it the exact
+revision, the forge pipeline URL, the failed job names, and the evidence paths
+(for example the `forge-provider.ts failures` output file). Do not paste raw job
+logs into the conductor prompt or the worker brief; the worker reads the logs
+from those paths itself. It may re-run the smallest relevant command locally. It
+returns the bounded envelope `{ summary, facts, evidencePaths, truncated }`
+plus one classification hint, and writes overflow to a file listed in
+`evidencePaths`. Check the return before use:
+
+```text
+bun "${FACTORY_ROOT}/scripts/worker-result-bounds.ts" check \
+  --root "<state-root>" --root "<worker-journal-dir>" <diagnosis-result.json>
+```
+
+The diagnosis runs whether or not `routingProfiling` is enabled, starts no
+profile controller, and never replaces the frontier holdout review.
+
+The hint is advisory. `pipeline-route.ts` stays authoritative for retry, fix
+forward, escalate, or continue; when the hint and the route script disagree, the
+route script wins and no retry runs from the hint alone. A malformed or
+oversized return (non-zero exit from the check) is incomplete: record it, do not
+retry the worker, and do not retry or fix forward from it. Escalate with the
+exact revision instead.
+
+Classify only from evidence:
 
 - **Attributable:** the changed code, tests, configuration, or migration caused
   the failure.
@@ -132,6 +161,18 @@ reproduction result, attribution, and recommended owner when:
 The escalation may recommend a provider retry, rollback, containment, or a new
 plan. It never performs a human-owned action.
 
+## Error recovery
+
+| Failure | Fix |
+|---------|-----|
+| `forge-provider.ts read` or `pipeline` returns no current pipeline for the exact revision | Treat it as waiting, subscribe or end the turn with the resume command, and escalate if the revision stays absent |
+| Pipeline evidence is stale, malformed, or names another revision | Never count it as success. Re-read once from the forge; if it is still wrong, stop with `Revision absent` |
+| No CI event subscription is available on the host | End the turn with `/delivery auto <KEY>` as the resume command |
+| `forge-provider.ts retry` exits 1 (`stop`) | Record its reasons and continue with failure diagnosis; escalate test, unknown, and repeated infrastructure failures |
+| The diagnosis return is malformed or oversized (`worker-result-bounds.ts check` exits non-zero) | Treat diagnosis as incomplete, never re-dispatch it, and escalate with the exact revision |
+| `pipeline-route.ts` exits non-zero or its input is incomplete | Stop and escalate with the exact revision and evidence; never choose a route by hand |
+| Fix-forward budget is exhausted or the repair exceeds the frozen run contract | Escalate with the failed checks and a superseding-plan request |
+
 ## Ledger writes
 
 - Decision: phase, revision, pipeline status, URL, and attribution evidence.
@@ -150,9 +191,18 @@ plan. It never performs a human-owned action.
 | Budget exhausted | The bounded fix-forward budget is exhausted | Human chooses containment, rollback, or a new plan |
 | CI retry required | The retry operation stopped: no retry policy, not infrastructure, or already retried once | Human retries in the forge, then resumes delivery |
 
+## Papercut after one failed recovery
+
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
+
+`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
+
+The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for pipeline monitoring; do not retry the same action again.
+
 ## Never
 
 - Merge, close, approve, revert, force-push, or push to the default branch.
+- Open a tracker or forge item from a papercut alone.
 - Retry a failed provider job other than through the gated `retry` operation,
   more than once, or for a test failure or a deploy job.
 - Reuse green or review evidence invalidated by a repair.

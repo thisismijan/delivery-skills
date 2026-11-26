@@ -104,6 +104,19 @@ The lesson must be accepted, target the delivery conductor or one of its bundled
 workflows, and name a reproducible past case. A model's opinion, a hypothetical,
 or elapsed time alone is not evidence.
 
+Papercuts may also seed a candidate. List the groups that qualify with:
+
+```bash
+bun "${FACTORY_ROOT}/scripts/improve-intake.ts" seeds <repo-root> [threshold]
+```
+
+A `scriptOrSkill` group seeds when it holds at least 2 papercuts (the default
+threshold) or any papercut of severity `bug`. The candidate manifest cites the
+papercut ids. A papercut seeds a candidate only; it never installs one. The
+candidate still faces the paired benchmark and an exact `apply <candidate>`
+approval, and the live skill stays unchanged until then. Papercut counts are
+friction evidence, not token savings.
+
 Group equivalent lessons. Do not prepare a second candidate when an
 `awaiting-approval` or `installed` candidate already covers the class.
 
@@ -182,6 +195,18 @@ run, or smaller diff is diagnostic evidence only and never compensates for a
 quality or safety failure. Persist the paired inputs, outputs, metrics, and
 check evidence under the candidate directory and summarize them in
 `scorecard.md`.
+
+A candidate may add an optional ablation arm: the candidate tree with named
+sections removed, or a declared shorter tree. Add `ablation` beside `candidate`
+in each plan pair, with the same run count and the same fixed inputs. Every hard
+gate runs on every ablation run, and a Critical miss on the ablation fails the
+evaluation. The result's `ablation` entry marks it preferred only when the
+candidate passes, every gate holds, and its median utility is at least the
+candidate's within the 0.05 margin. A weaker ablation is not preferred and the
+candidate-versus-baseline decision still applies. The manifest records the
+ablation tree path and lists each removed or shortened section or file before
+evaluation (`prepareCandidate` in `factory/scripts/improve-intake.ts`). An
+ablation never drops a recovery table, constitution check, or approval gate.
 
 Write `paired-plan.json` as version 2 with the shared model and timeout;
 paths to the task fixture, environment description, allowed context, tool contract, output

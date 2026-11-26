@@ -66,6 +66,7 @@ Present a **brief**:
 - Paths: `proposal.md`, `tasks.md`, `specs/` under the change dir
 - One-line what the change claims to do (from proposal, not a paste of the whole file)
 - Ask: approve for build, request edits (ticket or spec), or abandon
+- Verify: the brief names each of those paths and the answer is recorded.
 
 Rules:
 
@@ -97,6 +98,8 @@ Factory behavior this workflow must not override:
 
 ### 4. Done
 
+Verify the workflow is done: confirm either of these holds before reporting it.
+
 Workflow is done when either:
 
 - A draft MR exists for the change branch (record **MR iid** and URL), or
@@ -110,16 +113,24 @@ Workflow is done when either:
 | work-item key | address-comments later if needed |
 | Change name / branch | `/openspec-archive` after human merge (outside this workflow) |
 
-## Failure modes
+## Error recovery
 
-| Condition | Action |
-|-----------|--------|
+| Failure | Fix |
+|---------|-----|
 | `find-change` / `verify-change` fail | Factory escalates; stop; no MR |
 | Red gate: new tests did not load (`did-not-load`) | Test writer adds the interface scaffold once; gate re-runs; a second refusal escalates |
 | Red gate fails any other way (tests pass vacuously, wrong exit, no assertion) | Factory escalates; stop |
 | Green gate fails after exhausted fixes | Factory escalates; stop |
 | Holdout not approve | No MR (or no ready blessing); stop with factory reason |
 | Operator runs execute without reading the brief | Allowed if they choose; brief is the recommended path, not a hard lock in today's factory |
+
+## Papercut after one failed recovery
+
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
+
+`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
+
+The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for execute; do not retry the same action again.
 
 ## Out of scope
 
