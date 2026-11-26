@@ -16,6 +16,9 @@ The pack includes:
 - `/groom` `/draft` `/execute` `/address-comments` — portable factory stages
 - `/code-review-max` `/mr-review` — dual-pass change review
 - exact-revision pipeline monitoring before and after merge
+- skill efficiency helpers: papercuts, bounded worker returns, failed-pipeline
+  diagnosis offload, conductor bootstrap, stage trajectory checks in CI, and
+  ablation-aware improve intake
 - a bundled OpenSpec archive stage, which requires the OpenSpec CLI
 - optional safeguards a repository opts into: a container sandbox for
   parallel workers and an owner-drawn risk zone map
@@ -234,6 +237,30 @@ Run spend is separate from the level. `BUDGET_MODE` defaults to `report`
 killing the run. Optional `BUDGET_UNIT` (`usd`, `tokens`, or `dispatches`) and
 `BUDGET_SOFT_FRACTION` (defaults to `0.5`) tune the ceiling. See
 [docs/workflow.md](docs/workflow.md#run-spend-budget).
+
+### Skill efficiency
+
+The pack also keeps session cost and recovery honest without weakening gates:
+
+- **Papercuts** — after one failed recovery, stages file structured friction
+  under `<state-root>/runs/<run-id>/papercuts/` (`papercut.ts`). Filing never
+  opens a tracker or forge item; improve and the retro can consume the reports.
+- **Bounded advisory returns** — research and CI-diagnosis workers return a
+  size-capped envelope (`worker-result-bounds.ts`); overflow stays in artifacts
+  named under `--root` paths.
+- **Failed-pipeline diagnosis** — on a failed exact-revision pipeline only,
+  auto dispatches one standard-tier read-only worker; `pipeline-route.ts`
+  stays authoritative.
+- **Conductor bootstrap** — Phase 1 runs `conductor-bootstrap.ts` once after
+  the ledger reconcile for next-action, spend, and contract identity.
+- **Trajectory fixtures** — CI contract tests check critical script sequences;
+  they never block a live run (`trajectory-check.ts`).
+- **Improve ablation and papercut seeds** — paired evaluation may carry an
+  ablation arm; `improve-intake.ts seeds` lists papercut groups that may seed
+  a candidate (install stays operator-gated).
+
+See [docs/workflow.md](docs/workflow.md#skill-efficiency) and
+[docs/reference.md](docs/reference.md#skill-efficiency-scripts).
 
 To see the values:
 
