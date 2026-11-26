@@ -70,7 +70,7 @@ const RecoveryEvidence = z.object({
 	dirtyWorktree: AttributableEvidence.optional(),
 });
 
-const NextActionContext = z.object({
+export const NextActionContext = z.object({
 	recovery: RecoveryEvidence.optional(),
 	continuousDelivery: z.boolean().optional(),
 	blockersMerged: z.boolean().optional(),

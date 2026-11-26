@@ -223,3 +223,29 @@ test("a repeated plan generates one pair per run with alternating arms", async (
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("a repeated plan may carry an ablation arm into the evidence", async () => {
+	const root = await fixture();
+	try {
+		await mkdir(join(root, "ablation-skill"));
+		await Bun.write(join(root, "ablation-skill", "SKILL.md"), "shorter");
+		const base = repeatedPlan([0, 1, 2].map(expectedOrder));
+		const ablation = {
+			...base.pairs[0]?.candidate,
+			managedTree: "ablation-skill",
+		};
+		const evidence = await generateRepeatedPairedEvidence(
+			{
+				...base,
+				pairs: base.pairs.map((pair) => ({ ...pair, ablation })),
+			},
+			root,
+		);
+		expect(evidence.pairs.every((pair) => pair.ablation)).toBe(true);
+		const result = evaluateRepeatedPairs(evidence);
+		expect(result.ablation).not.toBeNull();
+		expect(result.decision).toBe("pass");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

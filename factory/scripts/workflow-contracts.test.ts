@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	readdirSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SDLC_BOARD_PHASES } from "./board-map";
 import {
@@ -13,6 +20,7 @@ import {
 	DECISIONS_SECTION,
 	UNPROVEN_SECTION,
 } from "./change-description";
+import { CONDUCTOR_BOOTSTRAP_INVOCATION } from "./conductor-bootstrap";
 import {
 	DEFAULT_BUDGET_MODE,
 	DEFAULT_BUDGET_SOFT_FRACTION,
@@ -45,6 +53,7 @@ import {
 	NEEDS_VALIDATION_HEADING,
 } from "./needs-validation";
 import { classifyEntry } from "./next-action";
+import { PAPERCUT_FILE_INVOCATION } from "./papercut";
 import {
 	invokeProvider,
 	missingProvider,
@@ -94,7 +103,14 @@ import {
 	loadConstitution,
 } from "./sdlc-constitution";
 import { parseSkillDescription } from "./skill-metadata";
+import {
+	SKILL_QUALITY_ALLOWLIST,
+	SKILL_QUALITY_CHECK_INVOCATION,
+	workflowQualityIssues,
+} from "./skill-quality";
+import { loadFixtures, workflowMismatches } from "./trajectory-check";
 import { MAX_DERIVED_ACCEPTANCE_CRITERIA } from "./verdicts";
+import { MAX_ENVELOPE_BYTES, MAX_SUMMARY_BYTES } from "./worker-result-bounds";
 import { WORKER_WATCH_INVOCATION } from "./worker-watch";
 import { WORKTREE_CLOSE_INVOCATION } from "./worktree-close";
 import {
@@ -2996,5 +3012,255 @@ describe("run spend budget gate", () => {
 		expect(plain(workflowDocs)).toMatch(/\[paused: budget\]/);
 		expect(troubleshooting).toContain("[paused: budget]");
 		expect(troubleshooting).toContain("BUDGET_MODE=enforce");
+	});
+});
+
+describe("advisory worker result bounds", () => {
+	test("orchestration and the fan-out brief state the envelope caps", () => {
+		const root = join(import.meta.dir, "../../skills/delivery/reference");
+		const orchestration = plain(
+			readFileSync(join(root, "orchestration.md"), "utf8"),
+		);
+		const brief = plain(readFileSync(join(root, "fan-out-brief.md"), "utf8"));
+		for (const doc of [orchestration, brief]) {
+			expect(doc).toContain("evidencePaths");
+			expect(doc).toContain("truncated");
+			expect(doc).toContain("2 KiB");
+			expect(doc).toContain("8 KiB");
+		}
+		expect(orchestration).toContain("worker-result-bounds.ts");
+		expect(MAX_SUMMARY_BYTES).toBe(2048);
+		expect(MAX_ENVELOPE_BYTES).toBe(8192);
+	});
+});
+
+describe("pipeline diagnosis offload", () => {
+	const flat = plain(pipelineMonitoring);
+	const orchestrationFlat = plain(
+		readFileSync(
+			join(import.meta.dir, "../../skills/delivery/reference/orchestration.md"),
+			"utf8",
+		),
+	);
+
+	test("failed exact-revision pipelines dispatch one standard-tier read-only worker with evidence paths", () => {
+		expect(flat).toMatch(
+			/only for a failed pipeline whose evidence names the exact revision/i,
+		);
+		expect(flat).toContain("one standard-tier, read-only diagnosis worker");
+		expect(flat).toContain("evidence paths");
+		expect(flat).toContain("worker-result-bounds.ts");
+		expect(pipelineMonitoring).toMatch(
+			/worker-result-bounds\.ts" check \\\s*--root "<state-root>" --root "<worker-journal-dir>"/,
+		);
+	});
+
+	test("raw logs are never pasted into the conductor", () => {
+		expect(flat).toMatch(/Do not paste raw job logs into the conductor prompt/);
+	});
+
+	test("running, pending, and successful pipelines never dispatch diagnosis", () => {
+		expect(flat).toMatch(
+			/running, pending, or successful pipeline never dispatches a diagnosis worker/,
+		);
+	});
+
+	test("pipeline-route stays authoritative and the hint is advisory", () => {
+		expect(flat).toContain("The hint is advisory");
+		expect(flat).toContain("pipeline-route.ts stays authoritative");
+		expect(flat).toContain("the route script wins");
+	});
+
+	test("profiling off still diagnoses and holdout stays frontier", () => {
+		for (const doc of [flat, orchestrationFlat]) {
+			expect(doc).toContain("routingProfiling");
+			expect(doc).toMatch(/starts no profile controller/);
+			expect(doc).toMatch(/never replaces the frontier holdout/);
+		}
+		expect(orchestrationFlat).toMatch(/regardless of routingProfiling/);
+	});
+
+	test("malformed or oversized diagnosis fails closed with no retry", () => {
+		expect(flat).toMatch(/malformed or oversized return/);
+		expect(flat).toMatch(/do not retry the worker/);
+		const dir = mkdtempSync(join(tmpdir(), "diag-"));
+		const cli = join(import.meta.dir, "worker-result-bounds.ts");
+		const run = (body: string) => {
+			const file = join(dir, "r.json");
+			writeFileSync(file, body);
+			return Bun.spawnSync(["bun", cli, "check", file]);
+		};
+		const good = JSON.stringify({
+			summary: "ok",
+			facts: [],
+			evidencePaths: [],
+			truncated: false,
+		});
+		expect(run(good).exitCode).toBe(0);
+		expect(run("{not json").exitCode).toBe(1);
+		expect(run(JSON.stringify({ summary: "x" })).exitCode).toBe(1);
+		expect(
+			run(
+				JSON.stringify({
+					summary: "x".repeat(MAX_SUMMARY_BYTES + 1),
+					facts: [],
+					evidencePaths: [],
+					truncated: false,
+				}),
+			).exitCode,
+		).toBe(1);
+		expect(run("x".repeat(MAX_ENVELOPE_BYTES + 1)).exitCode).toBe(1);
+	});
+});
+
+describe("papercut reporting", () => {
+	const PAPERCUT_CALL = 'bun "${FACTORY_ROOT}/scripts/papercut.ts" file';
+	const workflows: Record<string, string> = {
+		auto,
+		"ticket-to-mr": ticketToMr,
+		"mr-review-to-ready": mrReviewToReady,
+		"pipeline-monitoring": pipelineMonitoring,
+	};
+
+	test("every critical workflow files a papercut after one failed recovery", () => {
+		for (const [name, body] of Object.entries(workflows)) {
+			const flat = plain(body);
+			expect(body, name).toContain(PAPERCUT_CALL);
+			expect(flat, name).toContain("## Papercut after one failed recovery");
+			expect(flat, name).toMatch(/before any second blind retry/);
+			expect(flat, name).toMatch(/no work item, merge request, or forge note/);
+			expect(flat, name).toContain("<state-root>/runs/<run-id>/papercuts/");
+		}
+	});
+
+	test("the call site matches the script's own invocation", () => {
+		expect(PAPERCUT_FILE_INVOCATION.startsWith(PAPERCUT_CALL)).toBe(true);
+		for (const flag of [
+			"--stage",
+			"--script",
+			"--tried",
+			"--expected",
+			"--actual",
+			"--fix",
+			"--severity",
+		]) {
+			expect(PAPERCUT_FILE_INVOCATION).toContain(flag);
+			expect(ticketToMr).toContain(flag);
+		}
+	});
+
+	test("auto never opens items from a papercut", () => {
+		expect(plain(auto)).toMatch(
+			/Create a work item, merge request, or forge note from a papercut alone/,
+		);
+	});
+
+	test("operator docs name the store path and the no-auto-ticket rule", () => {
+		const troubleshooting = read("../docs/troubleshooting.md");
+		expect(troubleshooting).toContain("<state-root>/runs/<run-id>/papercuts/");
+		expect(troubleshooting).toContain("never beside the installed skill");
+		expect(plain(troubleshooting)).toMatch(
+			/Filing never opens a work item, merge request, or forge note/,
+		);
+		expect(troubleshooting).toContain(
+			PAPERCUT_FILE_INVOCATION.replace(
+				"${FACTORY_ROOT}",
+				"$FACTORY_ROOT",
+			).replace(" [--evidence <path>]", ""),
+		);
+		expect(referenceDocs).toContain("scripts/papercut.ts");
+	});
+});
+
+describe("stage skill quality", () => {
+	for (const spec of SKILL_QUALITY_ALLOWLIST) {
+		test(`${spec.file} has soft-verified steps and a concrete recovery table`, () => {
+			expect(workflowQualityIssues(spec, read(`../${spec.file}`))).toEqual([]);
+		});
+	}
+
+	test("a planted missing recovery table fails the contract", () => {
+		const spec = SKILL_QUALITY_ALLOWLIST[0];
+		if (!spec) throw new Error("allowlist is empty");
+		const planted = read(`../${spec.file}`).replace(
+			/^## Error recovery$/m,
+			"## Notes",
+		);
+		expect(workflowQualityIssues(spec, planted)).not.toEqual([]);
+	});
+
+	test("CONVENTIONS names the check script and every allowlisted workflow", () => {
+		const conventions = read("CONVENTIONS.md");
+		expect(conventions).toContain(`\`${SKILL_QUALITY_CHECK_INVOCATION}\``);
+		for (const spec of SKILL_QUALITY_ALLOWLIST) {
+			expect(conventions).toContain(spec.file.split("/").pop() as string);
+		}
+		expect(existsSync(join(ROOT, "scripts", "skill-quality.ts"))).toBe(true);
+	});
+});
+
+describe("conductor bootstrap", () => {
+	const CALL = 'bun "${FACTORY_ROOT}/scripts/conductor-bootstrap.ts"';
+
+	test("the conductor runs it once after ledger reconcile and stops on non-zero", () => {
+		const flat = plain(delivery);
+		expect(delivery).toContain(CALL);
+		expect(delivery.indexOf(CALL)).toBeGreaterThan(
+			delivery.indexOf("ledger-store.ts"),
+		);
+		expect(delivery.indexOf(CALL)).toBeLessThan(
+			delivery.indexOf("5. Never infer an approval"),
+		);
+		expect(flat).toMatch(
+			/run the bootstrap once before the next mutating stage/,
+		);
+		expect(flat).toMatch(
+			/Non-zero exit is a terminal stop: do not start the mutating stage/,
+		);
+		expect(plain(auto)).toMatch(
+			/conductor-bootstrap\.ts[\s\S]{0,120}once, before the next mutating stage/,
+		);
+		expect(plain(auto)).toMatch(/non-zero exit is a terminal stop/);
+	});
+
+	test("call sites match the script's own invocation", () => {
+		expect(delivery).toContain(CONDUCTOR_BOOTSTRAP_INVOCATION);
+		expect(auto).toContain(CONDUCTOR_BOOTSTRAP_INVOCATION);
+	});
+
+	test("operator docs and conventions name it beside the other Phase 1 scripts", () => {
+		expect(read("../docs/reference.md")).toContain(
+			"scripts/conductor-bootstrap.ts",
+		);
+		expect(conventions).toContain("scripts/conductor-bootstrap.ts");
+	});
+});
+
+describe("stage trajectory eval", () => {
+	test("every fixture agrees with the workflows it points at", () => {
+		for (const fixture of loadFixtures()) {
+			expect(workflowMismatches(fixture)).toEqual([]);
+		}
+	});
+
+	test("a planted workflow and fixture mismatch fails", () => {
+		const fixture = loadFixtures().find((f) => f.id === "land-through-gate");
+		if (!fixture) throw new Error("no land-through-gate fixture");
+		const planted = workflowMismatches(fixture, (file) =>
+			read(`../${file}`).replace(
+				/forge-provider\.ts["`]? land/g,
+				"forge-provider.ts merge",
+			),
+		);
+		expect(planted.length).toBeGreaterThan(0);
+		expect(planted[0]).toContain("forge-provider.ts land");
+	});
+
+	test("conventions say trajectory is CI-only and never blocks a live run", () => {
+		const flat = plain(conventions);
+		expect(flat).toContain("trajectory-check.ts");
+		expect(flat).toMatch(
+			/Trajectory checks run only in the contract suite; they never block a live run/,
+		);
 	});
 });

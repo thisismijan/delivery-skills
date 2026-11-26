@@ -271,6 +271,12 @@ Present it in plain words, with no field names:
   the kinds of work that used the most, largest first, with each one's share.
   When none exist, say the run was not measured and that the drivers below are
   proxies, not token counts. Never estimate a token figure.
+- **Papercuts.** Say how many papercuts the run's keys filed and name the
+  scripts or skills with the most, with their severities, as the script
+  prints them. Report them as friction evidence only, never as a token figure
+  or a saving. When none were filed, say "No papercuts were filed." and
+  nothing more. When the script says they could not be read, say that and
+  which file, count none, and present the rest of the cost review as usual.
 - **What drove the cost.** The tickets with the most review rounds, repairs,
   or the largest packets, and the work scripts avoided.
 - **Savings to consider.** Each finding the script prints, with its evidence.

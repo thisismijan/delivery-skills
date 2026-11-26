@@ -18,3 +18,11 @@ START       git worktree add --detach <path> <full-base-sha> && cd <path> && /de
 ```
 
 Under `auto`, `START` ends with `/delivery auto <KEY>` instead.
+
+## Advisory worker returns
+
+A research or diagnosis worker returns `{ summary, facts, evidencePaths,
+truncated }`. Keep `summary` to 2 KiB or less and the whole JSON to 8 KiB or
+less. Write overflow to a file, list its path in `evidencePaths`, and set
+`truncated` to true. A truncated return with no path is incomplete. See
+`orchestration.md`.

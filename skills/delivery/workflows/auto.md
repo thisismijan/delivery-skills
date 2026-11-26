@@ -31,6 +31,10 @@ The single-step verbs use the same table to tell the operator what to type next.
 
 1. Run the conductor's Phase 1: find or create the ledger and reconcile it.
    Verify `SDLC-CONSTITUTION.md` with `scripts/sdlc-constitution.ts preflight`.
+   Then run `scripts/conductor-bootstrap.ts <repo-root> <run-id> <args> <status|-> [context.json]`
+   once, before the next mutating stage. A non-zero exit is a terminal stop;
+   never invent the next action or the contract identity. Verify: it printed
+   one JSON object with `nextAction`, `spend`, and `contract`.
 2. **Frozen run contract.** Once the groomed plan is approved, freeze it with
    `scripts/sdlc-constitution.ts freeze <draft.json>` into
    `.delivery/runs/<id>.run-contract.json`. Record the path and hash in the
@@ -62,6 +66,7 @@ The single-step verbs use the same table to tell the operator what to type next.
    groomed plan in the full-epic path. This standing authorization covers the
    non-human stages named above. Do not ask a second build, test-seam,
    review-publication, archive, retro, or improvement-preparation question.
+   Verify the ledger now shows `continuous-delivery: yes` by re-reading it.
 4. Append a Decision: `auto started at <stage> for <keys>`. Then append
    `level <level>: <effective values>` from
    `DELIVERY_LEVEL=<level> bun "${FACTORY_ROOT}/scripts/config.ts"`.
@@ -70,13 +75,13 @@ The single-step verbs use the same table to tell the operator what to type next.
 
 Repeat until every key is done, stopped, or waiting on a person:
 
-1. Reconcile the ledger with the real state.
-2. Pick the key to work on (Choosing a key, below).
+1. Reconcile the ledger with the real state. Verify the ledger and the forge agree before reading its status.
+2. Pick the key to work on (Choosing a key, below). Verify the key is not done, stopped, or waiting on a person.
 3. Check the capabilities that stage needs with `checkCapabilities`. Re-check
    at each stage boundary so a later capability is checked when that stage
    begins. Check the frozen run contract for that stage before mutating.
-4. Look up its next step in the table and run it.
-5. Write the ledger, then go back to 1.
+4. Look up its next step in the table and run it. Verify the step's own exit status and artifact before recording it.
+5. Write the ledger, then go back to 1. Verify the new ledger line is present by re-reading the ledger.
 
 Between steps, do not ask whether to continue. Continue.
 
@@ -433,6 +438,24 @@ merges, stops, and accepted retro proposals.
 | A stage stopped | Whatever that stage's stop says | Its next command |
 | Interrupted single-step execute | Execute stopped before a merge request existed and continuous authorization is absent | `/delivery execute <KEY>` |
 
+## Papercut after one failed recovery
+
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
+
+`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
+
+The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for a stage auto dispatched; do not retry the same action again.
+
+## Error recovery
+
+| Failure | Fix |
+|---------|-----|
+| `scripts/sdlc-constitution.ts preflight` or `check` exits non-zero | Terminal stop. Record the stop, name the failed check, and hand the operator the contract path |
+| Capability check for the stage fails | Stop at that stage with the missing capability named. Do not substitute another route |
+| A stage script exits non-zero | Read its printed reason, apply the route its workflow names, and escalate when the workflow names none |
+| The ledger and the forge disagree | Reconcile from the forge's normalized evidence, record a Decision, then continue |
+| The same step fails again after its named recovery | Stop and escalate with the step, the exit status, and the evidence path instead of retrying blindly |
+
 ## Never
 
 - Merge any way except `forge-provider.ts land`, or set an MR to merge when its
@@ -443,7 +466,8 @@ merges, stops, and accepted retro proposals.
   available.
 - Treat continuous authorization as permission to merge without the land gate,
   accept risk, bypass a gate, or install a candidate.
-- Retry a failed stage.
+- Retry a failed stage, or retry any action a second time before filing a papercut.
+- Create a work item, merge request, or forge note from a papercut alone.
 - Skip a correctness, security, test, review, or readiness gate because auto is
   running.
 - Install or rollback a delivery-skill version; `auto` may prepare a candidate

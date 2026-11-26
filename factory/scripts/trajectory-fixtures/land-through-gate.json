@@ -1,0 +1,9 @@
+{
+	"id": "land-through-gate",
+	"description": "The change is read again and then lands only through the land command.",
+	"steps": [
+		{ "script": "forge-provider.ts", "args": "read" },
+		{ "script": "forge-provider.ts", "args": "land" }
+	],
+	"workflows": ["skills/delivery/workflows/auto.md"]
+}
