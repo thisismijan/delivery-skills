@@ -3263,4 +3263,33 @@ describe("stage trajectory eval", () => {
 			/Trajectory checks run only in the contract suite; they never block a live run/,
 		);
 	});
+
+	test("operator docs name every skill-efficiency helper", () => {
+		const troubleshooting = read("../docs/troubleshooting.md");
+		for (const script of [
+			"papercut.ts",
+			"conductor-bootstrap.ts",
+			"worker-result-bounds.ts",
+			"skill-quality.ts",
+			"trajectory-check.ts",
+			"improve-intake.ts",
+		]) {
+			expect(referenceDocs, script).toContain(`scripts/${script}`);
+		}
+		expect(plain(rootReadme)).toMatch(/skill efficiency/i);
+		expect(plain(workflowDocs)).toMatch(/## Skill efficiency/);
+		expect(plain(referenceDocs)).toMatch(/## Skill efficiency scripts/);
+		expect(plain(referenceDocs)).toMatch(
+			/Trajectory checks run in the contract suite only; they never block a live run/,
+		);
+		expect(plain(referenceDocs)).toMatch(/A seed never installs the live skill/);
+		expect(troubleshooting).toContain("worker-result-bounds.ts");
+		expect(plain(troubleshooting)).toMatch(
+			/pipeline-route\.ts remains the authority/,
+		);
+		expect(plain(troubleshooting)).toMatch(
+			/Non-zero exit is a terminal stop|non-zero exit is a terminal stop/,
+		);
+		expect(plain(troubleshooting)).toMatch(/skill-quality\.ts check/);
+	});
 });

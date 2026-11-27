@@ -241,3 +241,30 @@ overwritten. Read them with `papercut.ts list <repo-root> <run-id>`, or
 Filing never opens a work item, merge request, or forge note. Only an
 operator-approved improve round or an ordinary ticket changes the skill or the
 tracker.
+
+## Failed pipeline diagnosis stays incomplete
+
+On a failed exact-revision pipeline, auto uses a standard-tier diagnosis
+worker and checks the return with:
+
+```bash
+bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check \
+  --root "<state-root>" --root "<worker-journal-dir>" <diagnosis-result.json>
+```
+
+A non-zero exit means the envelope is malformed, oversized, or points outside
+the roots. Treat diagnosis as incomplete; do not retry the worker from that
+return. `pipeline-route.ts` remains the authority for retry or escalate.
+
+## Conductor bootstrap exits non-zero
+
+Phase 1 runs `conductor-bootstrap.ts` once after the ledger reconcile. A
+non-zero exit is a terminal stop: fix next-action, spend, or the frozen
+contract, then resume. Do not invent next-action or contract identity by hand.
+
+## Skill-quality check fails in CI
+
+`skill-quality.ts check` fails when an allowlisted workflow lacks numbered
+soft-verified steps or an error-recovery table whose fixes are only
+"try again". Fix the workflow wording; do not remove the workflow from the
+allowlist unless that change is deliberate.
