@@ -16,6 +16,15 @@ Keep the lifecycle portable across conforming runtimes.
   results so failures cannot disappear in prose.
 - A runtime-specific workflow helper may replace a large homogeneous read-only
   fan-out when the runtime advertises it. A delivery outcome must not depend on a helper that only one host provides.
+- **Worker briefs are pointer-only.** A fan-out or research brief carries
+  GOAL, SCOPE, RULED-OUT, and CONTEXT that names paths or URLs only. Paste no
+  log bodies. Lint with `factory/scripts/brief-lint.ts check <brief.md>` before
+  emit; a non-zero exit means the brief is not emitted. See
+  `reference/fan-out-brief.md`.
+- **Query-before-brief.** Before the conductor dispatches a worker, when a
+  resume packet or accepted Lessons exist, read them first
+  (`resume-packet.ts where`). Workers with `DELIVERY_WORKER_JOURNAL` set never
+  read the shared ledger for this step.
 - **Advisory worker results are bounded.** A research, CI-diagnosis, or other
   advisory worker returns `{ summary, facts, evidencePaths, truncated }`. The
   `summary` is at most 2 KiB and the whole JSON is at most 8 KiB. If the

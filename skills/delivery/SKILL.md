@@ -271,6 +271,21 @@ bun "${FACTORY_ROOT}/scripts/resume-packet.ts" build <repo-root> <run-id>
 An isolated worker with `DELIVERY_WORKER_JOURNAL` set never writes the packet,
 because it must not read the run ledger.
 
+**Query-before-brief.** Before the conductor dispatches a worker or emits a
+fan-out brief, when a resume packet or accepted Lessons exist for the run, read
+them first:
+
+```
+bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>
+```
+
+Then read the packet path it prints (when present) and any accepted Lessons
+lines in the ledger. Record that those reads happened before the dispatch. An
+isolated worker with `DELIVERY_WORKER_JOURNAL` set never performs this shared
+ledger read. Lint every fan-out brief before emit with
+`bun "${FACTORY_ROOT}/scripts/brief-lint.ts" check <brief.md>`; a non-zero exit
+means the brief is not emitted.
+
 Then run the **budget checkpoint** before the next stage or the next worktree
 batch when `budgetMode` from `bun "${FACTORY_ROOT}/scripts/config.ts"` is
 `report` or `enforce`:
