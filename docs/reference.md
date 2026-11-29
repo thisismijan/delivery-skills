@@ -66,6 +66,8 @@ bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [fl
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
+bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
+bun "$FACTORY_ROOT/scripts/sample-worker-journals.ts" sample <repo-root> <run-id> [--limit <n>]
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" list
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" check <fixture-id> <trace.json>
 bun "$FACTORY_ROOT/scripts/improve-intake.ts" seeds <repo-root> [threshold]
@@ -325,6 +327,8 @@ bun "$FACTORY_ROOT/scripts/papercut.ts" list|group <repo-root> <run-id>
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
+bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
+bun "$FACTORY_ROOT/scripts/sample-worker-journals.ts" sample <repo-root> <run-id> [--limit <n>]
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" list
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" check <fixture-id> <trace.json>
 bun "$FACTORY_ROOT/scripts/improve-intake.ts" seeds <repo-root> [threshold]
@@ -348,9 +352,18 @@ outside those trees.
 `skill-quality.ts check` fails when an allowlisted stage workflow lacks
 numbered soft-verified steps or an error-recovery table with concrete fixes.
 
+`brief-lint.ts check` fails when a fan-out or research brief omits RULED-OUT,
+GOAL, SCOPE, or CONTEXT, or when CONTEXT pastes log bodies. A failing brief
+is not emitted. Pair it with query-before-brief: the conductor reads
+`resume-packet.ts where` and accepted Lessons before dispatch.
+
+`sample-worker-journals.ts sample` ranks failed then expensive worker journals
+for mid-run papercut or Lessons seeds. The plan always sets `install: false`.
+
 `trajectory-check.ts` lists or checks CI fixtures for freeze-before-mutate,
-spend-before-fan-out, holdout-before-publish, and land-through-gate. Trajectory
-checks run in the contract suite only; they never block a live run.
+spend-before-fan-out, holdout-before-publish, land-through-gate, and
+query-before-dispatch. Trajectory checks run in the contract suite only; they
+never block a live run.
 
 `improve-intake.ts seeds` lists papercut groups that may seed an improve
 candidate. A seed never installs the live skill.

@@ -17,6 +17,7 @@ export const REQUIRED_TRAJECTORIES = [
 	"spend-before-fan-out",
 	"holdout-before-publish",
 	"land-through-gate",
+	"query-before-dispatch",
 ] as const;
 
 export const TrajectoryFixture = z
