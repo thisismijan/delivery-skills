@@ -3264,6 +3264,38 @@ describe("stage trajectory eval", () => {
 		);
 	});
 
+	test("sampled retros and after-friction ask never auto-install", () => {
+		expect(auto).toContain("sample-worker-journals.ts\" sample");
+		expect(plain(auto)).toMatch(/## After friction/);
+		expect(plain(auto)).toMatch(
+			/ask once: what would have made that easier\?/,
+		);
+		expect(plain(auto)).toMatch(/Do not use the heavy decision brief/);
+		expect(plain(auto)).toMatch(/do not auto-apply an improve candidate/i);
+		expect(plain(auto)).toMatch(
+			/Sampling never installs or edits the live skill/,
+		);
+		expect(plain(auto)).toMatch(/one skippable sentence/);
+		expect(referenceDocs).toContain("scripts/sample-worker-journals.ts");
+	});
+
+	test("pointer briefs and query-before-brief are wired in workflows", () => {
+		const fanOut = read("../skills/delivery/reference/fan-out-brief.md");
+		const orchestration = read("../skills/delivery/reference/orchestration.md");
+		expect(fanOut).toContain("RULED-OUT");
+		expect(fanOut).toContain('scripts/brief-lint.ts" check');
+		expect(plain(fanOut)).toMatch(/pointer-only|paths or URLs/i);
+		expect(auto).toContain("resume-packet.ts\" where");
+		expect(auto).toContain('scripts/brief-lint.ts" check');
+		expect(plain(auto)).toMatch(
+			/DELIVERY_WORKER_JOURNAL[\s\S]{0,120}never read the shared ledger/,
+		);
+		expect(delivery).toContain("resume-packet.ts\" where");
+		expect(delivery).toContain('scripts/brief-lint.ts" check');
+		expect(plain(orchestration)).toMatch(/Worker briefs are pointer-only/);
+		expect(plain(orchestration)).toMatch(/Query-before-brief/);
+	});
+
 	test("operator docs name every skill-efficiency helper", () => {
 		const troubleshooting = read("../docs/troubleshooting.md");
 		for (const script of [
@@ -3273,6 +3305,8 @@ describe("stage trajectory eval", () => {
 			"skill-quality.ts",
 			"trajectory-check.ts",
 			"improve-intake.ts",
+			"brief-lint.ts",
+			"sample-worker-journals.ts",
 		]) {
 			expect(referenceDocs, script).toContain(`scripts/${script}`);
 		}

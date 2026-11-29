@@ -286,7 +286,14 @@ carries over. Never update the target branch.
      It writes its journal at every step boundary and immediately before and
      after any command that may run for minutes, so the journal is its
      heartbeat.
-  4. Give each worker the fan-out brief (`reference/fan-out-brief.md`) and forbid merge (the coordinator
+  4. Query-before-brief: run
+     `bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>`
+     and read the packet (when present) plus any accepted Lessons before
+     drafting each fan-out brief. Lint the brief with
+     `bun "${FACTORY_ROOT}/scripts/brief-lint.ts" check <brief.md>`; a
+     non-zero exit means that brief is not emitted. Workers with
+     `DELIVERY_WORKER_JOURNAL` set never read the shared ledger for this step.
+     Give each worker the fan-out brief (`reference/fan-out-brief.md`) and forbid merge (the coordinator
      lands), tracker transitions,
      sibling worktrees, and work outside its key.
   5. Start every worker in the current batch before awaiting any one of them.
@@ -445,6 +452,27 @@ Apply the recovery in the failure table above once. If the same failure remains,
 `bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
 
 The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for a stage auto dispatched; do not retry the same action again.
+
+### After friction
+
+After you file a papercut or relay a failed-worker result, ask once: what would
+have made that easier? Offer only environment fixes (constrained interfaces,
+data sources, or fixing the convention, not a workaround). Do not use the
+heavy decision brief, and do not auto-apply an improve candidate. When the same
+stage task plainly recurs and the harness can schedule a recurring job, you may
+offer that job in one skippable sentence.
+
+### Sampled failure retros
+
+When worker journals exist under `<state-root>/workers/<run-id>/`, you may
+sample failed or expensive ones mid-run:
+
+```
+bun "${FACTORY_ROOT}/scripts/sample-worker-journals.ts" sample <repo-root> <run-id>
+```
+
+Use the printed paths to file papercuts or Lessons seeds. Sampling never
+installs or edits the live skill (`install` in the plan is always false).
 
 ## Error recovery
 

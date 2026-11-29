@@ -1,0 +1,8 @@
+{
+  "workItemKey": "LOCAL-3",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/delivery",
+    "factory/scripts"
+  ]
+}

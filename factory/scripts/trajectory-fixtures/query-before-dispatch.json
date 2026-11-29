@@ -1,0 +1,12 @@
+{
+	"id": "query-before-dispatch",
+	"description": "Before a fan-out brief is emitted, the conductor locates the resume packet and lints the brief.",
+	"steps": [
+		{ "script": "resume-packet.ts", "args": "where" },
+		{ "script": "brief-lint.ts", "args": "check" }
+	],
+	"workflows": [
+		"skills/delivery/workflows/auto.md",
+		"skills/delivery/reference/fan-out-brief.md"
+	]
+}
