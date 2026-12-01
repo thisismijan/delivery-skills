@@ -222,12 +222,15 @@ describe("run spend CLI", () => {
 		args: string[],
 		env: Record<string, string> = {},
 	): Promise<{ code: number; stdout: string; stderr: string }> {
-		const proc = Bun.spawn(["bun", join(import.meta.dir, "run-spend.ts"), ...args], {
-			cwd: join(import.meta.dir, "../.."),
-			env: { ...process.env, ...env },
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		const proc = Bun.spawn(
+			["bun", join(import.meta.dir, "run-spend.ts"), ...args],
+			{
+				cwd: join(import.meta.dir, "../.."),
+				env: { ...process.env, ...env },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
 		const [stdout, stderr, code] = await Promise.all([
 			new Response(proc.stdout).text(),
 			new Response(proc.stderr).text(),
