@@ -587,6 +587,33 @@ function issueType(
 	return "other";
 }
 
+// A description the tracker rendered as markdown arrives with every markdown
+// character escaped: a checkbox line reads `\- \[ \]`. Undo backslash escapes of
+// ASCII punctuation, as markdown itself reads them, so the ticket checks see the
+// text the author wrote. Code spans and fenced blocks keep their backslashes,
+// because markdown does not read escapes there either.
+const MARKDOWN_ESCAPE = /\\([!-/:-@[-`{-~])/g;
+
+function unescapeMarkdown(text: string): string {
+	let inFence = false;
+	return text
+		.split("\n")
+		.map((line) => {
+			if (/^\s*(```|~~~)/.test(line)) {
+				inFence = !inFence;
+				return line;
+			}
+			if (inFence) return line;
+			return line
+				.split(/(`+[^`]*`+)/)
+				.map((part, index) =>
+					index % 2 === 1 ? part : part.replace(MARKDOWN_ESCAPE, "$1"),
+				)
+				.join("");
+		})
+		.join("\n");
+}
+
 function workItemFromUnknown(provider: string, raw: unknown): unknown {
 	const value = unwrap(raw);
 	if (!isRecord(value))
@@ -615,13 +642,17 @@ function workItemFromUnknown(provider: string, raw: unknown): unknown {
 				? [asString(link.inwardIssue.key)]
 				: [];
 		});
+		const description = textOf(value.fields.description);
 		return {
 			version: 1,
 			provider,
 			ref: key,
 			type: issueType(typeName),
 			title: summary,
-			body: textOf(value.fields.description) || summary,
+			body:
+				(value.appliedContentFormat === "markdown"
+					? unescapeMarkdown(description)
+					: description) || summary,
 			blockedBy,
 			notes: [],
 		};

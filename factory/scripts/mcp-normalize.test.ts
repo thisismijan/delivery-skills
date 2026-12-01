@@ -59,6 +59,70 @@ test("maps a Jira issue payload onto a portable work item", () => {
 	});
 });
 
+test("a Jira description rendered as markdown has its backslash escapes undone, except in code", () => {
+	const description = [
+		"## Acceptance criteria",
+		"",
+		"\\- \\[ \\] Given a filter with \\_ and \\*, When it runs, Then it matches",
+		"* \\[x\\] Given a ticked item, When it is read, Then it counts",
+		"",
+		"Literal characters include `_`, `\\` and `\\*` in code.",
+		"",
+		"```",
+		"path\\_with\\_escapes",
+		"```",
+	].join("\n");
+	const item = WorkItem.parse(
+		mapMcpWorkItemResult({
+			provider: "jira",
+			operation: "read",
+			raw: {
+				data: {
+					appliedContentFormat: "markdown",
+					key: "DEL-10",
+					fields: {
+						summary: "Escaped markdown",
+						description,
+						issuetype: { name: "Story" },
+						issuelinks: [],
+					},
+				},
+			},
+		}),
+	);
+	expect(item.body.split("\n")).toEqual([
+		"## Acceptance criteria",
+		"",
+		"- [ ] Given a filter with _ and *, When it runs, Then it matches",
+		"* [x] Given a ticked item, When it is read, Then it counts",
+		"",
+		"Literal characters include `_`, `\\` and `\\*` in code.",
+		"",
+		"```",
+		"path\\_with\\_escapes",
+		"```",
+	]);
+});
+
+test("a Jira description that is not rendered as markdown keeps its backslashes", () => {
+	const item = WorkItem.parse(
+		mapMcpWorkItemResult({
+			provider: "jira",
+			operation: "read",
+			raw: {
+				key: "DEL-11",
+				fields: {
+					summary: "Plain text",
+					description: "C:\\temp\\[draft]",
+					issuetype: { name: "Story" },
+					issuelinks: [],
+				},
+			},
+		}),
+	);
+	expect(item.body).toBe("C:\\temp\\[draft]");
+});
+
 test("review evidence is bound to the preceding change head", () => {
 	const raw = [
 		{
