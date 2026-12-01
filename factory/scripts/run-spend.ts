@@ -533,12 +533,7 @@ async function applyGateAndPersist(
 	// a checkpoint on every check.
 	if (gate.action === "pause") {
 		const next = recordCheckpoint(record, gate);
-		const written = await writeSpend(
-			stateRoot,
-			runId,
-			record.generation,
-			next,
-		);
+		const written = await writeSpend(stateRoot, runId, record.generation, next);
 		return { gate, record: written };
 	}
 	return { gate, record };
@@ -599,12 +594,7 @@ if (import.meta.main) {
 								.parse(JSON.parse(tiersJson ?? "[]")),
 						)
 					: checkBudget(record, config.budgetMode);
-			const applied = await applyGateAndPersist(
-				stateRoot,
-				runId,
-				record,
-				gate,
-			);
+			const applied = await applyGateAndPersist(stateRoot, runId, record, gate);
 			console.log(
 				JSON.stringify({
 					...applied.gate,
@@ -637,7 +627,7 @@ if (import.meta.main) {
 				process.exit(2);
 			}
 			const stateRoot = resolveStateRoot(process.env, repoRoot);
-			let record = await loadOrCreateSpend(stateRoot, runId, config);
+			const record = await loadOrCreateSpend(stateRoot, runId, config);
 			if (!record) {
 				console.error("spend record could not be created");
 				process.exit(1);

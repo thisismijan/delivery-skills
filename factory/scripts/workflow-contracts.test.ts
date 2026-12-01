@@ -3265,11 +3265,9 @@ describe("stage trajectory eval", () => {
 	});
 
 	test("sampled retros and after-friction ask never auto-install", () => {
-		expect(auto).toContain("sample-worker-journals.ts\" sample");
+		expect(auto).toContain('sample-worker-journals.ts" sample');
 		expect(plain(auto)).toMatch(/## After friction/);
-		expect(plain(auto)).toMatch(
-			/ask once: what would have made that easier\?/,
-		);
+		expect(plain(auto)).toMatch(/ask once: what would have made that easier\?/);
 		expect(plain(auto)).toMatch(/Do not use the heavy decision brief/);
 		expect(plain(auto)).toMatch(/do not auto-apply an improve candidate/i);
 		expect(plain(auto)).toMatch(
@@ -3285,12 +3283,12 @@ describe("stage trajectory eval", () => {
 		expect(fanOut).toContain("RULED-OUT");
 		expect(fanOut).toContain('scripts/brief-lint.ts" check');
 		expect(plain(fanOut)).toMatch(/pointer-only|paths or URLs/i);
-		expect(auto).toContain("resume-packet.ts\" where");
+		expect(auto).toContain('resume-packet.ts" where');
 		expect(auto).toContain('scripts/brief-lint.ts" check');
 		expect(plain(auto)).toMatch(
 			/DELIVERY_WORKER_JOURNAL[\s\S]{0,120}never read the shared ledger/,
 		);
-		expect(delivery).toContain("resume-packet.ts\" where");
+		expect(delivery).toContain('resume-packet.ts" where');
 		expect(delivery).toContain('scripts/brief-lint.ts" check');
 		expect(plain(orchestration)).toMatch(/Worker briefs are pointer-only/);
 		expect(plain(orchestration)).toMatch(/Query-before-brief/);
@@ -3316,7 +3314,9 @@ describe("stage trajectory eval", () => {
 		expect(plain(referenceDocs)).toMatch(
 			/Trajectory checks run in the contract suite only; they never block a live run/,
 		);
-		expect(plain(referenceDocs)).toMatch(/A seed never installs the live skill/);
+		expect(plain(referenceDocs)).toMatch(
+			/A seed never installs the live skill/,
+		);
 		expect(troubleshooting).toContain("worker-result-bounds.ts");
 		expect(plain(troubleshooting)).toMatch(
 			/pipeline-route\.ts remains the authority/,
