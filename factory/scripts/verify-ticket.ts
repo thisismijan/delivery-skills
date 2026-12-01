@@ -26,7 +26,9 @@ const MAX_STORIES = 1;
 
 const HEADING = /^#{1,6}\s+(.+?)\s*$/;
 const FENCE = /^\s*```/;
-const CHECKBOX = /^- \[[ xX]\](.*)$/gm;
+// Any markdown bullet marker: a tracker that renders a `- [ ]` list back as
+// markdown may write `* [ ]`, which means the same.
+const CHECKBOX = /^[-*+] \[[ xX]\](.*)$/gm;
 const GIVEN_WHEN_THEN = /\bgiven\b.*\bwhen\b.*\bthen\b/i;
 const STORY_HEADING = /^#{1,6}\s+user stories\s*$/i;
 const ANY_HEADING = /^#{1,6}\s+/;
