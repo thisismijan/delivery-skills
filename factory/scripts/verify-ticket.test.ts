@@ -118,6 +118,15 @@ describe("a complete ticket", () => {
 		expect(result.ok).toBe(true);
 	});
 
+	test("counts a criterion written with any markdown bullet marker", async () => {
+		const star = FIRST_CRITERION.replace("- [ ]", "* [ ]");
+		const plus = SECOND_CRITERION.replace("- [ ]", "+ [x]");
+		const result = await verifyTicket(
+			ticket({ "Acceptance criteria": `${star}\n${plus}` }),
+		);
+		expect(result.ok).toBe(true);
+	});
+
 	test("returns a plain object that survives a JSON round trip", async () => {
 		const result = await verifyTicket(await onDisk(ticket()));
 		expect(typeof result.ok).toBe("boolean");
