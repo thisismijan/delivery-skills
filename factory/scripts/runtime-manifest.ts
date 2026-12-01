@@ -183,6 +183,8 @@ const MISSING_REMEDIES: Record<CapabilityId, string> = {
 		"Install a review adapter or record session integration tools, then advertise review.publish in the runtime manifest if published review notes are required.",
 	"mutation.guard":
 		"Configure an enforceable mutation boundary, then advertise mutation.guard with enforced mode in the runtime manifest.",
+	"usage.read":
+		"Configure a host that can report its session usage, then advertise usage.read in the runtime manifest; until then spend is recorded as a labelled dispatch estimate.",
 };
 
 export function parseRuntimeManifest(input: unknown): RuntimeManifest {

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { resolveStateRoot } from "./improvement-state";
 import { assertSafeRunId } from "./run-spend";

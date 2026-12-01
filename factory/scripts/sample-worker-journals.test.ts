@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
 	SAMPLE_WORKER_JOURNALS_INVOCATION,
 	listWorkerJournals,
@@ -21,7 +21,7 @@ describe("sample-worker-journals", () => {
 		const root = await mkdtemp(join(tmpdir(), "sample-wj-"));
 		const dir = join(root, "workers", "run-1");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "ok.md"), "status: ok\n" + "x".repeat(5000));
+		writeFileSync(join(dir, "ok.md"), `status: ok\n${"x".repeat(5000)}`);
 		writeFileSync(join(dir, "bad.md"), "status: failed\nexit code 1\n");
 		writeFileSync(join(dir, "meh.md"), "still running\n");
 		const listed = listWorkerJournals(root, "run-1");
@@ -38,7 +38,7 @@ describe("sample-worker-journals", () => {
 		const root = await mkdtemp(join(tmpdir(), "sample-wj-stop-"));
 		const dir = join(root, "workers", "run-stop");
 		mkdirSync(dir, { recursive: true });
-		writeFileSync(join(dir, "big-ok.md"), "ok\n" + "y".repeat(8000));
+		writeFileSync(join(dir, "big-ok.md"), `ok\n${"y".repeat(8000)}`);
 		writeFileSync(
 			join(dir, "stopped.md"),
 			"worker done\n[stopped: timeout after 30s]\n",
