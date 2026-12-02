@@ -71,7 +71,8 @@ bun "$FACTORY_ROOT/scripts/sample-worker-journals.ts" sample <repo-root> <run-id
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" list
 bun "$FACTORY_ROOT/scripts/trajectory-check.ts" check <fixture-id> <trace.json>
 bun "$FACTORY_ROOT/scripts/improve-intake.ts" seeds <repo-root> [threshold]
-bun "$FACTORY_ROOT/scripts/ticket-feasibility.ts" <work-item.json>
+bun "$FACTORY_ROOT/scripts/ticket-feasibility.ts" <work-item.json> [approvals.md]
+bun "$FACTORY_ROOT/scripts/feasibility-approval.ts" extract <run-ledger> <KEY>
 bun "$FACTORY_ROOT/scripts/apply-mechanical-edit.ts" <input.json> <repo-root>
 bun "$FACTORY_ROOT/scripts/generate-tasks.ts" <change-dir>
 bun "$FACTORY_ROOT/scripts/record-skip.ts" persist <routing-root> <run-id> <skips.json>
@@ -667,6 +668,12 @@ tokens saved. Skip recording does not depend on `ROUTING_PROFILING`.
 analyst when the ticket is complete, blocked, oversized, or names
 authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a
 data, schema, or database migration.
+A named sensitive term gives a `needs_human` verdict unless the approvals file
+holds an Approvals line for the exact key whose approved text contains
+`approach confirmed`; then the verdict is feasible at high complexity and
+carries the confirmed approach. `feasibility-approval.ts extract` copies a
+key's confirmation lines out of the run ledger for an isolated worker, which
+never reads the run ledger itself.
 
 `apply-mechanical-edit.ts` applies a proven TypeScript, JavaScript, Python, Java,
 Go, C#, or Kotlin rename, import-only, or format-only unit without a model. Rename
