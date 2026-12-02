@@ -1,3 +1,8 @@
+import {
+	type ApproachConfirmation,
+	approachConfirmations,
+	refusedApprovalSource,
+} from "./feasibility-approval";
 import type { FeasibilityVerdict } from "./verdicts";
 import { hasOpenQuestion, sectionBody, verifyTicket } from "./verify-ticket";
 import { WorkItem } from "./work-item-provider";
@@ -19,6 +24,9 @@ const SENSITIVE_PATTERNS = [
 	/\bdatabase migrations?\b/i,
 ] as const;
 
+const SENSITIVE_RISK =
+	"Named authentication, authorization, secrets, credentials, a token protocol, or a migration in what to build or the acceptance criteria";
+
 const SCOPED_SECTIONS = ["What to build", "Acceptance criteria"] as const;
 
 function approachSketch(body: string): string {
@@ -26,8 +34,15 @@ function approachSketch(body: string): string {
 	return text || "Implement the behaviour named in the ticket.";
 }
 
+function confirmedApproach(confirmation: ApproachConfirmation): string {
+	return `${confirmation.confirmedBy} confirmed the approach for ${confirmation.key} at ${confirmation.time}: ${confirmation.approach}. Their words: "${confirmation.words}"`;
+}
+
+// `approvals` is markdown holding an Approvals section: the run ledger, or in
+// an isolated worker the file the coordinator extracted for this key.
 export async function inspectTicketFeasibility(
 	item: WorkItem,
+	approvals?: string,
 ): Promise<TicketFeasibilityResult> {
 	const body = `${item.body}\n`;
 	const scoped = SCOPED_SECTIONS.map((name) => sectionBody(body, name)).join(
@@ -35,6 +50,23 @@ export async function inspectTicketFeasibility(
 	);
 	const hit = SENSITIVE_PATTERNS.find((pattern) => pattern.test(scoped));
 	if (hit) {
+		const confirmation =
+			approvals === undefined
+				? undefined
+				: approachConfirmations(approvals, item.ref).at(-1);
+		if (confirmation) {
+			return {
+				skipAnalyst: true,
+				verdict: {
+					feasible: "yes",
+					approachSketch: confirmedApproach(confirmation),
+					affectedAreas: [],
+					contractsTouched: [],
+					risks: [SENSITIVE_RISK],
+					complexitySignal: "high",
+				},
+			};
+		}
 		return {
 			skipAnalyst: true,
 			verdict: {
@@ -43,9 +75,7 @@ export async function inspectTicketFeasibility(
 					"This ticket names authentication, authorization, secrets, credentials, a token protocol, or a migration. A human must confirm a safe approach before it is specified.",
 				affectedAreas: [],
 				contractsTouched: [],
-				risks: [
-					"Named authentication, authorization, secrets, credentials, a token protocol, or a migration in what to build or the acceptance criteria",
-				],
+				risks: [SENSITIVE_RISK],
 				complexitySignal: "high",
 			},
 		};
@@ -69,14 +99,31 @@ export async function inspectTicketFeasibility(
 }
 
 if (import.meta.main) {
-	const inputPath = process.argv[2];
+	const [inputPath, approvalsPath] = process.argv.slice(2);
 	if (!inputPath) {
-		console.error("usage: ticket-feasibility.ts <work-item.json>");
+		console.error(
+			"usage: ticket-feasibility.ts <work-item.json> [approvals.md]",
+		);
 		process.exit(2);
+	}
+	if (approvalsPath) {
+		const refused = refusedApprovalSource(
+			approvalsPath,
+			process.env.DELIVERY_WORKER_JOURNAL,
+		);
+		if (refused) {
+			console.error(refused);
+			process.exit(2);
+		}
 	}
 	try {
 		const item = WorkItem.parse(await Bun.file(inputPath).json());
-		console.log(JSON.stringify(await inspectTicketFeasibility(item), null, 2));
+		const approvals = approvalsPath
+			? await Bun.file(approvalsPath).text()
+			: undefined;
+		console.log(
+			JSON.stringify(await inspectTicketFeasibility(item, approvals), null, 2),
+		);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);
