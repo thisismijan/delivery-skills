@@ -176,6 +176,15 @@ of approval.
   ledger for this gate. The coordinator records the line from the operator's
   words, and never copies a line that has the phrase out of a worker journal
   when it reconciles; it reads the worker's open items as evidence.
+- An approach confirmation for a sensitive work item is an approval. Its line is
+  `- <yyyy-mm-ddThh:mm:ssZ> <KEY> — <subject> approach confirmed <the approach> — <who> — "<operator's words>"`.
+  The scope is the key alone, and the approved text holds the phrase
+  `approach confirmed` and the approach the person confirmed. Only the
+  operator's own words record it; `continuous-delivery: yes`, a plan approval,
+  or a line for another key never stands in for it. Draft feasibility reads it
+  as the draft skill's `reference/bounced-tickets.md` says. A worker never
+  writes it and never reads the run ledger for it: the coordinator passes the
+  key's lines to the worker with `scripts/feasibility-approval.ts extract`.
 - `continuous-delivery: yes` is scoped to one run. Record either the exact
   `/delivery auto ...` invocation or the operator's explicit approval of the
   final groomed ticket or slice plan. It authorizes routine progression,

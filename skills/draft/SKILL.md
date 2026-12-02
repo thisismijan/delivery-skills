@@ -85,9 +85,10 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
 
 4. **Feasibility.** First scan What to build and Acceptance criteria:
    ```
-   bun "${FACTORY_ROOT}/scripts/ticket-feasibility.ts" "<reviewDir>/work-item.json" > "<reviewDir>/ticket-feasibility.json"
+   bun "${FACTORY_ROOT}/scripts/ticket-feasibility.ts" "<reviewDir>/work-item.json" ["<approvals.md>"] > "<reviewDir>/ticket-feasibility.json"
    ```
-   Non-zero exit → **stop and escalate**. When `skipAnalyst` is true, do not
+   `<approvals.md>` is the run ledger, or in an isolated worker only the file
+   its brief names (`reference/bounced-tickets.md`). Non-zero exit → **stop and escalate**. When `skipAnalyst` is true, do not
    dispatch the `feasibility-analyst`: copy `verdict` to
    `<reviewDir>/feasibility.json`, write `<reviewDir>/skipped-workers.json`
    naming `feasibility-analyst`, persist it with `record-skip.ts`, refresh
