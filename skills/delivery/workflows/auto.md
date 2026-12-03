@@ -143,7 +143,10 @@ refuses a round past `maxReviewRounds` until the operator approves that exact
 round: record their words in the ledger's Approvals and with
 `bun "${FACTORY_ROOT}/scripts/review-rounds.ts" allow <review-rounds.json> <round> <approval.json>`. Unanswered comments are answered by one `/address-comments` round
 that takes every open comment on the change together, never one round per
-thread, and that round counts as one review round.
+thread, and that round counts as one review round. From round
+`MODEL_ESCALATE_AFTER_ROUNDS` (default 2), and from fix attempt
+`MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` (default 2), `select-model.ts implement`
+moves to opus so later rounds use the next model tier before the hard stop.
 
 **Archive.** Resolve the change with `factory/scripts/find-change.ts`; exactly
 one match is required, so `ABC-1234` can never select `ABC-12345`. If it is

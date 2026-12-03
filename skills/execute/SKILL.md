@@ -139,7 +139,14 @@ before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan 
    ```
    bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/green-command.json" green --out "<reviewDir>/green-gate-<source-commit>.json"
    ```
-   If any fails, dispatch the `implementer` again to fix the source (not the tests). Loop a small bounded number of times (the formal ceiling is N6), then **stop + escalate**.
+   If any fails, re-run
+   `bun "${FACTORY_ROOT}/scripts/select-model.ts" implement <complexitySignal> "<frontierJustification>" --fix-attempt <k>`
+   with `<k>` raised by one from the previous implementer dispatch (first
+   repair is attempt 2), map `sonnet` → `standard` and `opus` → `frontier`,
+   and dispatch the `implementer` again to fix the source (not the tests).
+   From `MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` (default 2) that selection prints
+   `opus`. Loop a small bounded number of times (the formal ceiling is N6),
+   then **stop + escalate**.
 
    When the implementer's handoff lists a failing test under **Test contradicts spec**, do not dispatch the implementer for that test; read `reference/test-contradicts-spec.md`. A second contradiction on the same test stops and escalates.
 
