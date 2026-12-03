@@ -1909,9 +1909,19 @@ test("the docs state each level's values from the level table and its fixed floo
 	);
 	expect(contract).not.toMatch(/Three review rounds/);
 	expect(auto).toContain("DELIVERY_LEVEL=<the run's level>");
-	for (const name of ["DELIVERY_LEVEL", "MAX_REVIEW_ROUNDS"]) {
+	for (const name of [
+		"DELIVERY_LEVEL",
+		"MAX_REVIEW_ROUNDS",
+		"MODEL_ESCALATE_AFTER_ROUNDS",
+		"MODEL_ESCALATE_AFTER_FIX_ATTEMPTS",
+	]) {
 		expect(referenceDocs).toContain(`| \`${name}\` |`);
 	}
+	expect(plain(auto)).toContain("MODEL_ESCALATE_AFTER_ROUNDS");
+	expect(plain(auto)).toContain("MODEL_ESCALATE_AFTER_FIX_ATTEMPTS");
+	expect(plain(auto)).toMatch(
+		/select-model\.ts implement\s+moves to opus so later rounds use the next model tier/,
+	);
 	expect(conventions).toContain(
 		`MAX_REVIEW_ROUNDS\` default ${DEFAULT_MAX_REVIEW_ROUNDS}`,
 	);

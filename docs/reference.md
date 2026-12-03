@@ -31,6 +31,8 @@ Environment:
 | `MAX_FIX_ATTEMPTS` | Bounded repair attempts (`scripts/config.ts`, default 2) |
 | `MAX_PARALLEL_WORKTREES` | Concurrent isolated auto worktrees (`scripts/config.ts`, default 4) |
 | `MAX_REVIEW_ROUNDS` | Review rounds auto runs without a ready verdict before it stops (`scripts/config.ts`, default 3) |
+| `MODEL_ESCALATE_AFTER_ROUNDS` | Review / address-comments round at which `select-model.ts implement` moves to opus (`scripts/config.ts`, default 2) |
+| `MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` | Green-gate or comment fix attempt at which `select-model.ts implement` moves to opus (`scripts/config.ts`, default 2) |
 | `WORKER_IDLE_MINUTES` | Minutes without a journal write before auto stops a parallel worker as idle (`scripts/config.ts`, default 20) |
 | `MAX_AWAITING_REVIEW` | Open changes, plus workers still building one, that may wait on the operator before auto starts more work (`scripts/config.ts`, default 5) |
 | `REVIEW_SETTLE_MINUTES` | Reviewing minutes a change waits after it leaves draft, is pushed, or is commented on before it may be queued, unless every commenting reviewer already approved (`scripts/config.ts`, default 30) |
@@ -206,6 +208,14 @@ nothing, for a round past the level's `maxReviewRounds` unless `allow`
 recorded the operator's approval (`who`, `words`, `at`) for that exact next
 round. Recording the same head again replaces that round. Each actioned comment is one fix commit, after a
 test-only commit for a bug; formatting and spec updates go in the fix commit.
+
+When the recorded round number reaches `MODEL_ESCALATE_AFTER_ROUNDS`
+(default 2), or a green-gate / comment repair attempt reaches
+`MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` (default 2), `select-model.ts implement`
+prints `opus` even when complexity stayed low. Pass the counts as
+`--rounds <n>` and `--fix-attempt <n>`. That raises the implementer before
+the hard review-round stop, so a stuck loop does not keep paying for the
+cheaper model.
 
 ## Comments that ask only for a test
 
