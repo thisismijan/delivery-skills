@@ -32,6 +32,8 @@ describe("loadConfig", () => {
 		expect(config.maxFixAttempts).toBe(DEFAULT_MAX_FIX_ATTEMPTS);
 		expect(config.maxParallelWorktrees).toBe(DEFAULT_MAX_PARALLEL_WORKTREES);
 		expect(config.maxParallelWorktrees).toBe(4);
+		expect(config.modelEscalateAfterRounds).toBe(2);
+		expect(config.modelEscalateAfterFixAttempts).toBe(2);
 		expect(config.modelDefault).toBe("sonnet");
 		expect(config.routingProfiling).toBe(DEFAULT_ROUTING_PROFILING);
 		expect(config.budgetMode).toBe(DEFAULT_BUDGET_MODE);

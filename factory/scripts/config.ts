@@ -8,6 +8,8 @@ import { parseQuietHours } from "./quiet-hours";
 export const DEFAULT_MAX_FIX_ATTEMPTS = 2;
 export const DEFAULT_MAX_PARALLEL_WORKTREES = 4;
 export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+export const DEFAULT_MODEL_ESCALATE_AFTER_ROUNDS = 2;
+export const DEFAULT_MODEL_ESCALATE_AFTER_FIX_ATTEMPTS = 2;
 export const DEFAULT_ROUTING_PROFILING = "off" as const;
 export const DEFAULT_BUDGET_MODE = "report" as const;
 export const DEFAULT_BUDGET_SOFT_FRACTION = 0.5;
@@ -23,6 +25,8 @@ export const LEVEL_OVERRIDES = {
 	MAX_PARALLEL_WORKTREES: "maxParallelWorktrees",
 	MAX_FIX_ATTEMPTS: "maxFixAttempts",
 	MAX_REVIEW_ROUNDS: "maxReviewRounds",
+	MODEL_ESCALATE_AFTER_ROUNDS: "modelEscalateAfterRounds",
+	MODEL_ESCALATE_AFTER_FIX_ATTEMPTS: "modelEscalateAfterFixAttempts",
 } as const;
 
 const DEFAULT_FACTORY_AUTHORS = "factory,delivery-bot";
@@ -48,6 +52,8 @@ const settings = z.object({
 	maxFixAttempts: z.coerce.number().int().positive(),
 	maxParallelWorktrees: strictCount,
 	maxReviewRounds: strictCount,
+	modelEscalateAfterRounds: strictCount,
+	modelEscalateAfterFixAttempts: strictCount,
 	reviewBreadth: z.enum(["size-trimmed", "measured", "every-lens"]),
 	implementerTier: z.enum(["measured", "frontier"]),
 	overrides: z.array(z.string()),
@@ -167,6 +173,11 @@ export function loadConfig(env: Environment = process.env): Config {
 		maxParallelWorktrees:
 			env.MAX_PARALLEL_WORKTREES ?? fromLevel.maxParallelWorktrees,
 		maxReviewRounds: env.MAX_REVIEW_ROUNDS ?? fromLevel.maxReviewRounds,
+		modelEscalateAfterRounds:
+			env.MODEL_ESCALATE_AFTER_ROUNDS ?? DEFAULT_MODEL_ESCALATE_AFTER_ROUNDS,
+		modelEscalateAfterFixAttempts:
+			env.MODEL_ESCALATE_AFTER_FIX_ATTEMPTS ??
+			DEFAULT_MODEL_ESCALATE_AFTER_FIX_ATTEMPTS,
 		reviewBreadth: fromLevel.reviewBreadth,
 		implementerTier: fromLevel.implementerTier,
 		overrides: Object.keys(LEVEL_OVERRIDES).filter(
