@@ -159,15 +159,15 @@ describe("parseSelectModelArgs", () => {
 	});
 
 	test("treats dash placeholders as absent", () => {
-		expect(parseSelectModelArgs(["implement", "-", "-", "--rounds", "2"])).toEqual(
-			{
-				step: "implement",
-				complexitySignal: undefined,
-				frontierJustification: undefined,
-				roundsTaken: 2,
-				fixAttempt: undefined,
-			},
-		);
+		expect(
+			parseSelectModelArgs(["implement", "-", "-", "--rounds", "2"]),
+		).toEqual({
+			step: "implement",
+			complexitySignal: undefined,
+			frontierJustification: undefined,
+			roundsTaken: 2,
+			fixAttempt: undefined,
+		});
 	});
 });
 
