@@ -9,3 +9,7 @@ This applies at step 6 when the change-meta read exits non-zero or `select-model
   appear in the MR description. At the `max` level `select-model.ts` prints
   `opus` for every implementation; the justification is then the run's level,
   and the MR description says so.
+- When `--rounds` or `--fix-attempt` reaches the escalate thresholds from
+  `config.ts` (`MODEL_ESCALATE_AFTER_ROUNDS` / `MODEL_ESCALATE_AFTER_FIX_ATTEMPTS`,
+  both default 2), selection also prints `opus`. Name that reason in the
+  stage summary; it is not a complexity justification for the MR.

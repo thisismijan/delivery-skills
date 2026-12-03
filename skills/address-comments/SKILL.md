@@ -146,10 +146,18 @@ You are running **/address-comments** for the work item named in the skill argum
      non-zero exit (`evaluation.kind` says why) → stop + escalate. Read
      `reference/mechanical-edit-unit.md` when the comment names a bounded
      rename, import-only, or format-only change; a scripted unit skips the
-     `implementer`. Otherwise dispatch the `implementer` to write the fix. Do
-     not ask the implementer whether the work is menial. Do not dispatch a
-     catalogue fast model. A payload flag is not proof that a script ran. Then
-     bring the suite green:
+     `implementer`. Otherwise pick the implementer model with
+     `bun "${FACTORY_ROOT}/scripts/select-model.ts" implement <complexitySignal|-> "<frontierJustification|->" --rounds <n> --fix-attempt <k>`
+     where `<n>` is the round number just recorded in
+     `.review/<changeName>/review-rounds.json` and `<k>` starts at 1 for this
+     comment's first implementer dispatch (raise it on each repair). Map
+     `sonnet` → `standard` and `opus` → `frontier`, then dispatch the
+     `implementer` with that exact inventory model. From round
+     `MODEL_ESCALATE_AFTER_ROUNDS` or fix attempt
+     `MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` (both default 2), selection prints
+     `opus` so later rounds use the next tier. Do not ask the implementer
+     whether the work is menial. Do not dispatch a catalogue fast model. A
+     payload flag is not proof that a script ran. Then bring the suite green:
      ```
      bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/green-command-<commentId>.json" green --out "<reviewDir>/green-gate-<commentId>-<source-commit>.json"
      ```
@@ -172,11 +180,16 @@ You are running **/address-comments** for the work item named in the skill argum
    - **`non-functional`** (action, green-only): read
      `reference/mechanical-edit-unit.md` under the same condition as a bug;
      the bug route's rules on asking, fast models, and payload flags apply.
-     Otherwise make the change with the current `select-model` worker (no new
-     test required), then require the **green gate** plus lint plus typecheck
-     to pass. Format, update the spec, and commit as a bug fix does.
+     Otherwise make the change with the same `select-model.ts implement`
+     invocation as a bug (same `--rounds` and `--fix-attempt`; no new test
+     required), then require the **green gate** plus lint plus typecheck to
+     pass. Format, update the spec, and commit as a bug fix does.
 
-     In either action case, a failing gate, lint, or typecheck sends the `implementer` back to repair the **source**, never the tests, and the checks run again. After at most `maxFixAttempts` loops, **stop + escalate** for that comment.
+     In either action case, a failing gate, lint, or typecheck sends the
+     `implementer` back to repair the **source**, never the tests, after
+     re-running `select-model.ts implement` with `--fix-attempt` raised by
+     one, and the checks run again. After at most `maxFixAttempts` loops,
+     **stop + escalate** for that comment.
      Read **Repeated fix failures** in `reference/premise-check.md` after two
      failures that share the same assumption; there is no third fix before
      that premise check, and it stops and escalates when it finds no
