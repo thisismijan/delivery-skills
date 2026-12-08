@@ -323,8 +323,8 @@ Pass the `capture-usage.ts` finish JSON when host figures exist; omit the file
 to append a labelled dispatch estimate. A positive `BUDGET_LIMIT` is required
 to create or update the spend file. After a budget Approval, apply it before
 resume: `scripts/run-spend.ts raise-ceiling <repo-root> <run-id> <new-ceiling>`
-or `scripts/run-spend.ts confirm <repo-root> <run-id>` (soft pause only; a hard
-ceiling needs a raised limit), then set `budgetApproval` for `next-action.ts`.
+or `scripts/run-spend.ts confirm <repo-root> <run-id>` (soft or unmeasured;
+hard needs a raised limit), then set `budgetApproval` for `next-action.ts`.
 
 Then pick the first option that applies:
 
