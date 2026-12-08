@@ -138,7 +138,7 @@ default) to print labelled spend without pausing. Unknown `BUDGET_MODE` or
 ## Run stops at `[paused: budget]`
 
 Spend reached a soft, hard, or pre-fan-out ceiling. Read the spend brief, then
-choose: carry on (soft only), raise the limit, or stop. Apply the choice with
+choose: carry on (soft or unmeasured only), raise the limit, or stop. Apply the choice with
 `run-spend.ts raise-ceiling` or `confirm` before you resume. A budget pause is
 not a terminal stop and never kills the run.
 

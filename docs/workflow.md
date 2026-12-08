@@ -124,7 +124,7 @@ batch that would cross the limit. `BUDGET_UNIT` is `usd`, `tokens`, or
 
 Spend capture runs in `report` and `enforce` whether or not
 `ROUTING_PROFILING` is on. A pause sets `[paused: budget]` and asks you to
-carry on (soft only), raise the limit, or stop. It never kills the run.
+carry on (soft or unmeasured only), raise the limit, or stop. It never kills the run.
 `scripts/run-spend.ts` owns `check`, `preflight-batch`, `record`,
 `raise-ceiling`, `confirm`, and `estimate`. See
 [Reference](reference.md#cost-control-scripts).
