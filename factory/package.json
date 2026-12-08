@@ -6,7 +6,7 @@
   "scripts": {
     "test": "bun test && bun run test:skills",
     "test:skills": "cd .. && BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test skills/delivery/checks",
-    "check": "tsc -p . && biome check ./scripts",
+    "check": "tsc -p . && biome check ./scripts ../providers ../skills/delivery/checks",
     "doctor": "bun scripts/doctor.ts",
     "init": "bun scripts/delivery-init.ts",
     "preflight": "bun scripts/preflight.ts"
