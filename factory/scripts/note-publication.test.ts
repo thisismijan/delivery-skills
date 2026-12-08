@@ -77,6 +77,21 @@ describe("checkNotePublication", () => {
 		"credentials",
 		"credentials.json",
 		"tls.pem",
+		"id_ed25519",
+		"ID_ED25519",
+		"id_ed25519.pub",
+		"id_ecdsa",
+		".key",
+		"server.key",
+		"PRIVATE.KEY",
+		"token",
+		"TOKEN",
+		"token.txt",
+		"token.json",
+		"token.env",
+		"jira-token.json",
+		"jira-token",
+		"jira-token.txt",
 	])("refuses secret-bearing name %s", (name) => {
 		const bodyPath = `${REVIEW}/${name}`;
 		const result = checkNotePublication(
@@ -103,6 +118,72 @@ describe("checkNotePublication", () => {
 		);
 		expect(result.allowed).toBe(false);
 		expect(result.reason).toMatch(/secret|content|token|key/i);
+	});
+
+	const B36 = "aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xY2zA4";
+	const B40 = `${B36}cD6e`;
+	const T = {
+		atlassian: `ATATT${"3x"}AbCdEf0123456789_-=xyz`,
+		glcbt: `glcbt${"-"}2a_${B36.slice(0, 24)}`,
+		gloas: `gloas${"-"}${B40}`,
+		glrt: `glrt${"-"}${B36.slice(0, 24)}`,
+		glrtV2: `glrt${"-"}t1_${B36.slice(0, 24)}`,
+		ghu: `ghu${"_"}${B36}`,
+		ghs: `ghs${"_"}${B36}`,
+		ghr: `ghr${"_"}${B36}`,
+	};
+
+	test("refuses a glrt token after an underscore", () => {
+		const result = checkNotePublication(
+			{ bodyPath: CLEAN, repoRoot: REPO, content: `RUNNER_${T.glrt}` },
+			deps(baseFs),
+		);
+		expect(result.allowed).toBe(false);
+	});
+
+	test.each(Object.entries(T))("refuses %s token content", (_k, tok) => {
+		const result = checkNotePublication(
+			{ bodyPath: CLEAN, repoRoot: REPO, content: `leaked ${tok} here` },
+			deps(baseFs),
+		);
+		expect(result.allowed).toBe(false);
+		expect(result.reason).toMatch(/secret/i);
+	});
+
+	test.each([
+		"token.md",
+		"jira-token.md",
+		"token-refresh-review.md",
+		"tokens.md",
+		"jira-token-rotation.md",
+		"keyboard.md",
+		"monkey.md",
+		"notes.key.md",
+		"summary.md",
+	])("allows safe review name %s", (name) => {
+		const bodyPath = `${REVIEW}/${name}`;
+		const result = checkNotePublication(
+			{ bodyPath, repoRoot: REPO, content: "Holdout review passed." },
+			deps({ ...baseFs, [bodyPath]: { real: bodyPath } }),
+		);
+		expect(result).toEqual({ allowed: true });
+	});
+
+	test.each([
+		"We should rotate the ATATT prefix tokens and the glrt prefix.",
+		"ghu_ and ghs_ and ghr_ prefixes are listed in the guide.",
+		"glcbt- gloas- glrt- are new GitLab prefixes.",
+		"Discussed the token refresh flow and ssh key handling.",
+		"Renamed ghs_config to ghs_settings",
+		"Placeholder ghu_XXXXXXXX in the docs.",
+		"see glcbt-token-rotation-plan doc",
+		"the gloas-application-secret flow",
+	])("allows non-secret body mentioning token names", (content) => {
+		const result = checkNotePublication(
+			{ bodyPath: CLEAN, repoRoot: REPO, content },
+			deps(baseFs),
+		);
+		expect(result).toEqual({ allowed: true });
 	});
 
 	test("allows a body under the review directory with a safe name and clean content", () => {

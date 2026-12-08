@@ -20,14 +20,20 @@ export interface NotePublicationResult {
 const SECRET_NAMES: RegExp[] = [
 	/^\.env(?:\.|$)/i,
 	/\.pem$/i,
-	/^id_rsa/i,
+	/^id_(?:rsa|ed25519|ecdsa)/i,
+	/\.key$/i,
+	/^(?:jira-)?token(?:\.(?!md$)[^.]+)?$/i,
 	/^credentials/i,
 ];
 
 const SECRET_CONTENT: RegExp[] = [
 	/\bglpat-[A-Za-z0-9_-]+/,
-	/\bghp_[A-Za-z0-9_]+/,
-	/\bgho_[A-Za-z0-9_]+/,
+	/(?<![A-Za-z0-9])glrt-(?:t\d_)?[A-Za-z0-9_-]{20,}\b/,
+	/(?<![A-Za-z0-9])gloas-[A-Za-z0-9]{40,}\b/,
+	/(?<![A-Za-z0-9])glcbt-[0-9a-f]{1,5}_[A-Za-z0-9_-]{20,}\b/,
+	/\bgh[po]_[A-Za-z0-9_]+/,
+	/(?<![A-Za-z0-9])gh[usr]_[A-Za-z0-9]{36,}\b/,
+	/(?<![A-Za-z0-9])ATATT3x[A-Za-z0-9_=-]{10,}/,
 	/\bgithub_pat_[A-Za-z0-9_]+/,
 	/\bsk-[A-Za-z0-9-]+/,
 	/-----BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY-----/,
