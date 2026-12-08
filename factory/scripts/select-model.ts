@@ -7,15 +7,20 @@ import type { ImplementerTier } from "./levels";
 
 export type Model = "sonnet" | "opus";
 
-export type Step =
-	| "assess"
-	| "feasibility"
-	| "author"
-	| "validate"
-	| "write-tests"
-	| "implement"
-	| "self-review"
-	| "review";
+export const STEPS = [
+	"assess",
+	"feasibility",
+	"author",
+	"validate",
+	"write-tests",
+	"implement",
+	"self-review",
+	"review",
+] as const;
+
+export type Step = (typeof STEPS)[number];
+
+export const COMPLEXITY_SIGNALS = ["low", "medium", "high"] as const;
 
 export interface ModelSelectionInput {
 	step: Step;
@@ -75,6 +80,11 @@ export function selectModel(selection: ModelSelectionInput): Model {
 export function parseSelectModelArgs(argv: string[]): ModelSelectionInput {
 	const [step, ...rest] = argv;
 	if (!step) throw new Error(USAGE);
+	if (!(STEPS as readonly string[]).includes(step)) {
+		throw new Error(
+			`unknown step "${step}"; expected one of: ${STEPS.join(", ")}`,
+		);
+	}
 	let complexitySignal: ModelSelectionInput["complexitySignal"];
 	let frontierJustification: string | undefined;
 	let roundsTaken: number | undefined;
@@ -110,6 +120,11 @@ export function parseSelectModelArgs(argv: string[]): ModelSelectionInput {
 		positional.push(token);
 	}
 	if (positional[0] && positional[0] !== "-") {
+		if (!(COMPLEXITY_SIGNALS as readonly string[]).includes(positional[0])) {
+			throw new Error(
+				`invalid complexitySignal "${positional[0]}"; expected one of: ${COMPLEXITY_SIGNALS.join(", ")} or -`,
+			);
+		}
 		complexitySignal = positional[0] as ModelSelectionInput["complexitySignal"];
 	}
 	if (positional[1] !== undefined && positional[1] !== "-") {

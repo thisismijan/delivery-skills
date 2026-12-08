@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import {
+	COMPLEXITY_SIGNALS,
 	DEFAULT_ESCALATE_AFTER_FIX_ATTEMPTS,
 	DEFAULT_ESCALATE_AFTER_ROUNDS,
 	type ModelSelectionInput,
+	STEPS,
 	parseSelectModelArgs,
 	selectModel,
 } from "./select-model";
@@ -169,6 +171,26 @@ describe("parseSelectModelArgs", () => {
 			fixAttempt: undefined,
 		});
 	});
+
+	test("rejects an unknown step", () => {
+		expect(() => parseSelectModelArgs(["implment"])).toThrow(
+			'unknown step "implment"',
+		);
+	});
+
+	test("rejects an invalid complexitySignal", () => {
+		expect(() => parseSelectModelArgs(["implement", "huge"])).toThrow(
+			'invalid complexitySignal "huge"',
+		);
+	});
+
+	test.each([...STEPS])("accepts step %s", (step) => {
+		expect(parseSelectModelArgs([step]).step).toBe(step);
+	});
+
+	test.each([...COMPLEXITY_SIGNALS])("accepts complexitySignal %s", (c) => {
+		expect(parseSelectModelArgs(["implement", c]).complexitySignal).toBe(c);
+	});
 });
 
 describe("select-model command", () => {
@@ -196,5 +218,38 @@ describe("select-model command", () => {
 		);
 		expect(late.exitCode).toBe(0);
 		expect(late.stdout.toString().trim()).toBe("opus");
+	});
+
+	test("exits non-zero with an error for an unknown step", () => {
+		const r = Bun.spawnSync(["bun", script, "bogus"], { stderr: "pipe" });
+		expect(r.exitCode).toBe(1);
+		expect(r.stderr.toString()).toContain('unknown step "bogus"');
+	});
+
+	test("exits non-zero with an error for an invalid complexitySignal", () => {
+		const r = Bun.spawnSync(["bun", script, "implement", "huge"], {
+			stderr: "pipe",
+		});
+		expect(r.exitCode).toBe(1);
+		expect(r.stderr.toString()).toContain("invalid complexitySignal");
+	});
+
+	test("accepts dash placeholders and both flags", () => {
+		const r = Bun.spawnSync(
+			[
+				"bun",
+				script,
+				"implement",
+				"-",
+				"-",
+				"--rounds",
+				"1",
+				"--fix-attempt",
+				"1",
+			],
+			{ stdout: "pipe", env: { ...process.env, DELIVERY_LEVEL: "standard" } },
+		);
+		expect(r.exitCode).toBe(0);
+		expect(r.stdout.toString().trim()).toBe("sonnet");
 	});
 });
