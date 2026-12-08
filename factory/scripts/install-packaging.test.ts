@@ -6,6 +6,7 @@ import {
 	mkdir,
 	mkdtemp,
 	readFile,
+	readdir,
 	rm,
 	writeFile,
 } from "node:fs/promises";
@@ -725,3 +726,138 @@ test("the installed runtime carries its libraries without node_modules/.bin link
 		).toBe(false);
 	});
 });
+
+test("the installed runtime omits evaluations, tests, fixtures, and development dependencies", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		const { exitCode, stderr } = await runInstaller(["--skills-dir", dest], {
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			DELIVERY_INSTALL_SKIP_BUN: "",
+		});
+		expect([exitCode, stderr]).toEqual([0, expect.any(String)]);
+		const factory = join(dest, "_factory");
+		expect(await pathExists(join(factory, "evaluations"))).toBe(false);
+		expect(await pathExists(join(factory, "scripts", "fixtures"))).toBe(false);
+		expect(await pathExists(join(factory, ".delivery-bun-install.lock"))).toBe(
+			false,
+		);
+		const tests = Array.from(
+			new Bun.Glob("scripts/**/*.test.ts").scanSync({ cwd: factory }),
+		);
+		expect(tests).toEqual([]);
+		expect(await pathExists(join(factory, "node_modules", "@biomejs"))).toBe(
+			false,
+		);
+		expect(await pathExists(join(factory, "node_modules", "@types"))).toBe(
+			false,
+		);
+		expect(await pathExists(join(factory, "node_modules", "zod"))).toBe(true);
+		const env = { ...process.env };
+		for (const name of [
+			"DELIVERY_LEVEL",
+			"DELIVERY_STATE_ROOT",
+			"DELIVERY_WORKER_JOURNAL",
+			"FACTORY_ROOT",
+		]) {
+			delete env[name];
+		}
+		const help = Bun.spawnSync(
+			["bun", join(factory, "scripts", "doctor.ts"), "--help"],
+			{ cwd: root, env, stdout: "pipe", stderr: "pipe" },
+		);
+		expect(help.stderr.toString()).not.toMatch(/Cannot find (module|package)/);
+		const config = Bun.spawnSync(
+			["bun", join(factory, "scripts", "config.ts")],
+			{ cwd: root, env, stdout: "pipe", stderr: "pipe" },
+		);
+		const configErr = config.stderr.toString();
+		expect(configErr).not.toMatch(/Cannot find (module|package)/);
+		expect(config.exitCode, configErr).toBe(0);
+		expect(JSON.parse(config.stdout.toString()).level).toBe("standard");
+	});
+});
+
+test("an offline install copies production modules from the checkout without the package cache", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		const cache = join(root, "empty-cache");
+		await mkdir(cache, { recursive: true });
+		const { exitCode, stderr } = await runInstaller(["--skills-dir", dest], {
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			DELIVERY_INSTALL_SKIP_BUN: "",
+			BUN_INSTALL_CACHE_DIR: cache,
+			NPM_CONFIG_REGISTRY: "http://127.0.0.1:9/",
+		});
+		expect(exitCode, stderr).toBe(0);
+		const modules = join(dest, "_factory", "node_modules");
+		expect(await pathExists(join(modules, "zod", "package.json"))).toBe(true);
+		expect(await pathExists(join(modules, "typescript", "package.json"))).toBe(
+			true,
+		);
+		expect(await pathExists(join(modules, "@biomejs"))).toBe(false);
+		expect(await pathExists(join(modules, "@types"))).toBe(false);
+		expect(await pathExists(join(modules, ".bin"))).toBe(false);
+	});
+});
+
+async function leftovers(parent: string): Promise<string[]> {
+	return (await readdir(parent)).filter(
+		(name) =>
+			name.startsWith(".delivery-backup.") ||
+			name.startsWith(".delivery-install."),
+	);
+}
+
+test("a failed swap restores the previous skills directory", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		await mkdir(dest, { recursive: true });
+		await writeFile(join(dest, "keep.txt"), "prior");
+		const shim = join(root, "shim");
+		await mkdir(shim, { recursive: true });
+		const realMv = Bun.which("mv") ?? "/bin/mv";
+		await writeFile(
+			join(shim, "mv"),
+			`#!/usr/bin/env bash\nif [[ "$1" == *.delivery-install.* && "$2" == "${dest}" ]]; then exit 1; fi\nexec ${realMv} "$@"\n`,
+		);
+		await chmod(join(shim, "mv"), 0o755);
+		const { exitCode } = await runInstaller(["--skills-dir", dest], {
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			PATH: `${shim}:${process.env.PATH}`,
+		});
+		expect(exitCode).not.toBe(0);
+		expect(await readFile(join(dest, "keep.txt"), "utf8")).toBe("prior");
+		expect(await pathExists(join(dest, "_factory"))).toBe(false);
+		expect(await leftovers(root)).toEqual([]);
+	});
+});
+
+test.skipIf(process.getuid?.() === 0)(
+	"a backup that cannot be removed leaves the new install intact",
+	async () => {
+		await withInstallRoot(async (root) => {
+			const dest = join(root, "skills");
+			const locked = join(dest, "notes", "locked");
+			await mkdir(locked, { recursive: true });
+			await writeFile(join(locked, "keep.txt"), "prior");
+			await chmod(locked, 0o555);
+			const { exitCode, stderr } = await runInstaller(["--skills-dir", dest], {
+				DELIVERY_BIN_DIR: join(root, "bin"),
+			});
+			expect(exitCode, stderr).toBe(0);
+			expect(stderr).toContain(
+				"could not remove the previous skills directory backup",
+			);
+			const backups = (await leftovers(root)).filter((name) =>
+				name.startsWith(".delivery-backup."),
+			);
+			expect(backups.length).toBe(1);
+			expect(stderr).toContain(join(root, backups[0] ?? ""));
+			expect(
+				await pathExists(join(dest, "_factory", "scripts", "doctor.ts")),
+			).toBe(true);
+			expect(await pathExists(join(dest, "delivery", "SKILL.md"))).toBe(true);
+			expect(await readFile(join(locked, "keep.txt"), "utf8")).toBe("prior");
+		});
+	},
+);

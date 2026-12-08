@@ -199,30 +199,51 @@ copy_factory() {
     [[ -e "$item" ]] || continue
     name="$(basename "$item")"
     case "$name" in
-      node_modules)
-        [[ -n "${DELIVERY_INSTALL_SKIP_BUN:-}" ]] && continue
-        ;;
-      .review|.|..) continue ;;
+      node_modules|evaluations|.delivery-bun-install.lock|.review|.|..) continue ;;
     esac
     rm -rf -- "$dest/$name"
-    if [[ "$name" == node_modules ]]; then
-      copy_runtime_modules "$item" "$dest/$name"
-    else
-      cp -R "$item" "$dest/$name"
-    fi
+    cp -R "$item" "$dest/$name"
   done
+  rm -rf -- "$dest/scripts/fixtures"
+  find "$dest/scripts" -type f -name '*.test.ts' -delete
+  if [[ -z "${DELIVERY_INSTALL_SKIP_BUN:-}" ]]; then
+    copy_runtime_modules "$root/factory" "$dest"
+  fi
 }
 
-# The installed runtime imports libraries only. node_modules/.bin holds
-# symbolic links to development tools, and some skill stores refuse links.
+# The installed runtime imports libraries only: copy the production dependency
+# closure from the checkout's node_modules, never development tools, so the
+# install works offline. node_modules/.bin holds symbolic links, and some skill
+# stores refuse links.
 copy_runtime_modules() {
-  local src="$1" dest="$2" child
-  mkdir -p "$dest"
-  for child in "$src"/* "$src"/.[!.]*; do
-    [[ -e "$child" || -L "$child" ]] || continue
-    [[ "$(basename "$child")" == .bin ]] && continue
-    cp -R "$child" "$dest/"
-  done
+  local src="$1" dest="$2" package
+  mkdir -p "$dest/node_modules"
+  while IFS= read -r package; do
+    [[ -n "$package" ]] || continue
+    mkdir -p "$(dirname -- "$dest/node_modules/$package")"
+    cp -R "$src/node_modules/$package" "$dest/node_modules/$package"
+  done < <(bun -e '
+    const { existsSync, readFileSync } = require("node:fs");
+    const { join } = require("node:path");
+    const modules = join(process.argv[1], "node_modules");
+    const read = (dir) => JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+    const names = (pkg) => [
+      ...Object.keys(pkg.dependencies ?? {}),
+      ...Object.keys(pkg.optionalDependencies ?? {}),
+    ];
+    const seen = new Set();
+    const queue = names(read(process.argv[1]));
+    while (queue.length > 0) {
+      const name = queue.shift();
+      if (seen.has(name)) continue;
+      const dir = join(modules, name);
+      if (!existsSync(join(dir, "package.json"))) continue;
+      seen.add(name);
+      queue.push(...names(read(dir)));
+    }
+    console.log([...seen].sort().join("\n"));
+  ' "$src")
+  rm -rf -- "$dest/node_modules/.bin"
 }
 
 staging=""
@@ -240,9 +261,12 @@ cleanup() {
   fi
   rm -f -- "$adapter_runtime" "$provider_runtime" "$composed_runtime"
   if [[ "$activated" -eq 1 ]]; then
-    rm -rf -- "$skills_dir"
-    if [[ -n "$backup" && -e "$backup" ]]; then
-      mv "$backup" "$skills_dir" 2>/dev/null || true
+    rm -rf -- "$skills_dir" 2>/dev/null || true
+  fi
+  if [[ -n "$backup" && -e "$backup" ]]; then
+    if [[ -e "$skills_dir" || -L "$skills_dir" ]] ||
+      ! mv "$backup" "$skills_dir" 2>/dev/null; then
+      echo "could not restore the previous skills directory; it is kept at: $backup" >&2
     fi
   fi
 }
@@ -344,12 +368,14 @@ for provider in "${providers[@]+"${providers[@]}"}"; do
     "${DELIVERY_BIN_DIR:-$HOME/.local/bin}"
 done
 
-if [[ -n "$backup" ]]; then
-  rm -rf -- "$backup"
-  backup=""
-fi
 activated=0
 trap - EXIT
+if [[ -n "$backup" ]]; then
+  if ! rm -rf -- "$backup" 2>/dev/null; then
+    echo "warning: could not remove the previous skills directory backup: $backup" >&2
+  fi
+  backup=""
+fi
 
 echo "Skills -> $skills_dir"
 echo "Runtime -> $skills_dir/_factory"
