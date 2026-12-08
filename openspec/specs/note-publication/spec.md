@@ -21,12 +21,26 @@ Publication SHALL be refused unless the body resolves to a path under `.review/`
 Publication SHALL be refused when the file name or the content looks secret-bearing.
 
 #### Scenario: Secret-bearing name
-- **WHEN** the file name is `.env`, a `.pem` file, `id_rsa*`, or `credentials*`
+- **WHEN** the file name is `.env`, a `.pem` file, a `.key` file, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, or `credentials*`
 - **THEN** publication is refused
 
-#### Scenario: Secret-like content
-- **WHEN** the content contains a token-like value or a private key header
+#### Scenario: Token file name
+- **WHEN** the file name is `token` or `jira-token`, bare or with one extension other than `.md`
 - **THEN** publication is refused
+
+#### Scenario: Token-named review note
+- **WHEN** the file name is `token.md` or `jira-token.md`
+- **THEN** the name check allows publication
+
+#### Scenario: Secret-like content
+- **WHEN** the content contains a private key header, an `sk-` key, or a known token
+- **AND** known tokens are GitLab tokens (`glpat-`, `glrt-`, `gloas-`, `glcbt-`) and GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`)
+- **AND** known tokens also include Atlassian or Jira API tokens (`ATATT3x...`)
+- **THEN** publication is refused
+
+#### Scenario: Token prefix in normal text
+- **WHEN** the content names a newer GitLab or GitHub prefix without a realistic token length, such as `ghs_config`
+- **THEN** the content check allows publication
 
 #### Scenario: Publisher checks before posting
 - **WHEN** a note publisher is invoked with a refused body
