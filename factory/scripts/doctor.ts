@@ -6,6 +6,7 @@ import { bunRuntimeDetail, expectedBunVersion } from "./bun-runtime";
 import {
 	AGENT_SUMMARY_PRELOAD_RELATIVE,
 	claudeSettingsCarryPreload,
+	claudeSettingsContainGuard,
 } from "./claude-settings";
 import { pluginDrift } from "./cursor-plugin";
 import { cursorHooksContainGuard } from "./cursor-settings";
@@ -557,10 +558,15 @@ export async function mutationGuardDoctorCheck(options: {
 		const settingsPath =
 			options.env.CLAUDE_SETTINGS_FILE ??
 			join(homedir(), ".claude", "settings.json");
-		const live = await fileContains(
-			settingsPath,
-			join(options.factoryRoot, "scripts", "commit-guard.ts"),
-		);
+		let live = false;
+		try {
+			live = claudeSettingsContainGuard(
+				JSON.parse(await readFile(settingsPath, "utf8")) as unknown,
+				options.factoryRoot,
+			);
+		} catch {
+			live = false;
+		}
 		return guard?.enforcement === "enforced" && evidence && live
 			? ready("Mutation guard", invocation)
 			: setup(
@@ -594,14 +600,6 @@ export async function mutationGuardDoctorCheck(options: {
 		"Mutation guard",
 		"mutating stages stay blocked; reinstall with --adapter cursor or --adapter claude-code to install and verify a denial hook",
 	);
-}
-
-async function fileContains(path: string, needle: string): Promise<boolean> {
-	try {
-		return (await readFile(path, "utf8")).includes(needle);
-	} catch {
-		return false;
-	}
 }
 
 export function formatDoctorVerdict(report: DoctorReport): string {

@@ -9,6 +9,7 @@ import {
 	doctorReadiness,
 	formatDoctorReport,
 	formatDoctorVerdict,
+	mutationGuardDoctorCheck,
 	remoteProviderDoctorChecks,
 	sessionToolDoctorChecks,
 	workItemDoctorCheck,
@@ -412,6 +413,52 @@ test("agent status summaries are setup on Claude until the preload is live, and 
 				env,
 			}),
 		).toBeUndefined();
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("the Claude mutation guard is setup until both Bash and MCP entries are live", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-guard-"));
+	try {
+		const factory = join(root, "factory");
+		const settings = join(root, "settings.json");
+		await mkdir(factory, { recursive: true });
+		await writeFile(join(factory, ".mutation-guard-enforced"), "verified\n");
+		const runtime = overlayRuntimeManifest(defaultRuntimeManifest(true), {
+			version: 1,
+			capabilities: {
+				...defaultRuntimeManifest(true).capabilities,
+				"mutation.guard": {
+					available: true,
+					mode: "native",
+					enforcement: "enforced",
+					invocation: "adapters/claude-code/settings.json",
+				},
+			},
+		});
+		const env = { CLAUDE_SETTINGS_FILE: settings };
+		const command = `bun ${JSON.stringify(join(factory, "scripts", "commit-guard.ts"))}`;
+		const entry = (matcher: string) => ({
+			matcher,
+			hooks: [{ type: "command", command }],
+		});
+		await writeFile(
+			settings,
+			JSON.stringify({ hooks: { PreToolUse: [entry("Bash")] } }),
+		);
+		expect(
+			await mutationGuardDoctorCheck({ factoryRoot: factory, runtime, env }),
+		).toMatchObject({ category: "Needs setup", ok: false });
+		await writeFile(
+			settings,
+			JSON.stringify({
+				hooks: { PreToolUse: [entry("Bash"), entry("mcp__.*")] },
+			}),
+		);
+		expect(
+			await mutationGuardDoctorCheck({ factoryRoot: factory, runtime, env }),
+		).toMatchObject({ category: "Ready now", ok: true });
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

@@ -42,13 +42,14 @@ export function mergeCursorMutationHook(
 	for (const event of HOOK_EVENTS) {
 		const entries = asHookList(hooks[event], event);
 		hooks[event] = entries;
-		const already = entries.some(
-			(entry) =>
+		const existing = entries.filter(
+			(entry): entry is JsonObject =>
 				typeof entry === "object" &&
 				entry !== null &&
 				(entry as JsonObject).command === command,
 		);
-		if (!already) {
+		for (const entry of existing) entry.failClosed = true;
+		if (existing.length === 0) {
 			entries.push({ command, failClosed: true });
 		}
 	}
@@ -60,12 +61,26 @@ export function cursorHooksContainGuard(
 	factoryRoot: string,
 ): boolean {
 	try {
-		const serialized = JSON.stringify(record(input));
-		return (
-			serialized.includes(join(factoryRoot, "scripts", "commit-guard.ts")) &&
-			serialized.includes("--protocol cursor") &&
-			HOOK_EVENTS.every((event) => serialized.includes(event))
-		);
+		const settings = record(input);
+		if (settings.version !== 1) return false;
+		const hooks = record(settings.hooks);
+		const script = join(factoryRoot, "scripts", "commit-guard.ts");
+		return HOOK_EVENTS.every((event) => {
+			const entries = hooks[event];
+			return (
+				Array.isArray(entries) &&
+				entries.some((entry) => {
+					if (typeof entry !== "object" || entry === null) return false;
+					const { command, failClosed } = entry as JsonObject;
+					return (
+						failClosed === true &&
+						typeof command === "string" &&
+						command.includes(script) &&
+						command.includes("--protocol cursor")
+					);
+				})
+			);
+		});
 	} catch {
 		return false;
 	}
