@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -298,14 +299,21 @@ export async function writeLedger(
 		throw error;
 	}
 	try {
-		await writeFile(
-			join(lock, OWNER_FILE),
-			JSON.stringify({
-				pid: process.pid,
-				host: hostname(),
-				timestamp: new Date().toISOString(),
-			}),
-		);
+		const ownerTemp = join(lock, `owner.${process.pid}.${randomUUID()}.tmp`);
+		try {
+			await writeFile(
+				ownerTemp,
+				JSON.stringify({
+					pid: process.pid,
+					host: hostname(),
+					timestamp: new Date().toISOString(),
+				}),
+			);
+			await rename(ownerTemp, join(lock, OWNER_FILE));
+		} catch (error) {
+			await rm(ownerTemp, { force: true });
+			throw error;
+		}
 		let current = "";
 		try {
 			current = await readFile(path, "utf8");
