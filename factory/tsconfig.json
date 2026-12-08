@@ -1,5 +1,5 @@
 {
-	"include": ["scripts"],
+	"include": ["scripts", "../providers/**/*.ts", "../skills/delivery/checks/**/*.ts"],
 	"compilerOptions": {
 		"noEmit": true,
 		"strict": true,
