@@ -983,6 +983,10 @@ async function handleReply(
 	if (discussionRef.startsWith("issue-comment:")) {
 		fail("GitHub issue comments are not review threads.");
 	}
+	const replyTo = Number(discussionRef);
+	if (!/^[1-9]\d*$/.test(discussionRef) || !Number.isSafeInteger(replyTo)) {
+		fail("discussionId must be a positive integer review comment id.");
+	}
 	const created = await githubCall(
 		deps,
 		token,
@@ -990,7 +994,7 @@ async function handleReply(
 		repoUrl(target, `/pulls/${number}/comments`),
 		{
 			body: requireText(input, "body"),
-			in_reply_to: Number(discussionRef),
+			in_reply_to: replyTo,
 		},
 	);
 	return receipt({
