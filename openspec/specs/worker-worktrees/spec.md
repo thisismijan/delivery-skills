@@ -164,15 +164,67 @@ NOT raise the limit itself.
 - **THEN** the ready wave fails instead of guessing the count
 
 ### Requirement: A worker cannot make the host run code through git
-A sandboxed worker SHALL see the shared git `config`, `hooks`, and `info`, its
-worktree's `.git` pointer file, and its own `commondir`, `gitdir`, and
-`config.worktree` read-only. Every git command the pack's scripts run on a
-worker's repository or worktree SHALL disable fsmonitor and hooks on the
-command line.
+A sandboxed worker SHALL see the read-only git paths below as read-only. The
+writable git paths SHALL stay writable, so it can stage and commit on its own
+branch. Every git command the pack's scripts run on a worker's repository or
+worktree SHALL disable fsmonitor and hooks on the command line.
+
+The sandbox plan SHALL refuse to start a worker when:
+
+- A mount source is a symbolic link.
+- A symbolic `HEAD` names an unsafe branch.
+- The worker is on a default branch.
+- The repository does not store refs as files.
+
+Read-only git paths, under the shared git directory unless noted:
+
+- `config`, `hooks`, `info`, and `packed-refs`. The plan creates an empty `packed-refs` when it is missing.
+- `modules`, `remotes`, and `rr-cache`, when they exist when the plan is made.
+- The shared `HEAD`, and the shared `index` when it exists.
+- `refs/replace/`. The plan creates it when it is missing, because a replace ref can make the main checkout read another commit as its default branch.
+- `refs/remotes/origin/HEAD`, when it exists.
+- The default-branch ref files: `refs/heads/main`, `refs/heads/master`, and the branches that the shared `HEAD` and `refs/remotes/origin/HEAD` name. A packed default branch first gets a loose ref file.
+- The whole `worktrees/` directory. Only the worker's own `worktrees/<name>` is mounted read-write on top.
+- In the worker's own `worktrees/<name>`: `commondir`, `gitdir`, and `config.worktree`.
+- The worktree's `.git` pointer file.
+
+Pinned folders: each folder between the shared git directory and a protected ref is mounted read-write onto itself. These are `refs`, `refs/heads`, `refs/remotes`, `refs/remotes/origin`, and the parent folders of a nested branch such as `release/x`. A worker cannot rename a pinned folder, so it cannot move a protected ref out of the way. It can still add its own branch refs in these folders.
+
+Writable git paths:
+
+- `objects/`.
+- The worker's own `worktrees/<name>` directory, apart from the files above.
+- The worker's own branch ref.
+
+Known limits of sharing the git directory with the main checkout:
+
+- `objects/` stays writable, including `objects/info/alternates`.
+- An optional path that does not exist when the plan is made is not protected.
+- Other feature branch refs stay writable.
+- `refs/remotes/origin/*` stays writable, apart from `HEAD`.
+- `logs/` stays writable.
+- The main checkout's in-progress state stays writable. This includes `MERGE_HEAD`, `rebase-merge/`, and `sequencer/`.
+- A worker can create a default branch that does not exist yet.
 
 #### Scenario: A planted fsmonitor program or hook
 - **WHEN** a worker has set `core.fsmonitor` or installed a hook and the coordinator closes its worktree
 - **THEN** neither runs on the host
+
+#### Scenario: A worker writes main checkout state
+- **WHEN** a sandboxed worker tries to write the shared `HEAD`, `index`, a default-branch ref, or a sibling worktree directory
+- **THEN** the write fails, because that path is mounted read-only
+
+#### Scenario: A worker commits on its own branch
+- **WHEN** a sandboxed worker stages and commits a change on its own branch
+- **THEN** the commit succeeds, because `objects`, its own worktree directory, and its own branch ref are writable
+
+#### Scenario: A planted symbolic link
+- **WHEN** a default-branch ref or `refs/remotes/origin/HEAD` is a symbolic link, or names a branch outside `refs/heads/`
+- **THEN** the sandbox plan fails instead of mounting a host file
+
+#### Scenario: A worker on the default branch
+- **WHEN** the worker's worktree is checked out on a default branch
+- **THEN** the sandbox plan fails
 
 #### Scenario: A worker writes the shared git config
 - **WHEN** a sandboxed worker tries to write `.git/config`
