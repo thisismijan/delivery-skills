@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { safeGitArgv } from "./safe-git";
 
 const MINUTE_MS = 60_000;
 const nonEmpty = z.string().min(1);
@@ -144,7 +145,7 @@ async function capture(argv: string[], cwd?: string) {
 }
 
 async function headCommit(cwd: string): Promise<string> {
-	const git = await capture(["git", "rev-parse", "HEAD"], cwd);
+	const git = await capture(safeGitArgv(["rev-parse", "HEAD"]), cwd);
 	if (git.exitCode === 0) return git.stdout.trim();
 	throw new Error(git.stderr.trim() || "git rev-parse HEAD failed");
 }

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { TEST_PATH } from "./diff-scan";
+import { safeGitArgv } from "./safe-git";
 import {
 	GateCommand,
 	evaluateGate,
@@ -23,7 +24,7 @@ export interface MutationProof {
 }
 
 function git(cwd: string, args: string[], stdin?: string) {
-	const proc = Bun.spawnSync(["git", ...args], {
+	const proc = Bun.spawnSync(safeGitArgv(args), {
 		cwd,
 		stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
 		stdout: "pipe",
