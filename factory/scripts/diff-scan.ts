@@ -1,4 +1,5 @@
 import { NON_CODE_PREFIXES } from "./review-fanout";
+import { safeGitArgv } from "./safe-git";
 import {
 	type Zone,
 	type ZoneHits,
@@ -451,8 +452,7 @@ export async function gitDiff(
 	cwd?: string,
 ): Promise<string> {
 	const proc = Bun.spawn(
-		[
-			"git",
+		safeGitArgv([
 			"-c",
 			"core.quotepath=false",
 			"diff",
@@ -460,7 +460,7 @@ export async function gitDiff(
 			"--no-ext-diff",
 			"-M",
 			`${base}...${head}`,
-		],
+		]),
 		{ cwd, stdout: "pipe", stderr: "pipe" },
 	);
 	const [out, err, code] = await Promise.all([

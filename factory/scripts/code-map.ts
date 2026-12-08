@@ -3,6 +3,7 @@ import { extname, join } from "node:path";
 import { readChangeMeta } from "./change-meta";
 import { TEST_PATH } from "./diff-scan";
 import { impactPaths } from "./plan-drift";
+import { safeGitArgv } from "./safe-git";
 
 // A worker that can see what the affected code already exports reuses it
 // instead of searching for it, so the map is built without a model and capped
@@ -96,7 +97,7 @@ export function buildCodeMap(
 
 function trackedFiles(repoRoot: string, area: string): string[] {
 	const proc = Bun.spawnSync(
-		["git", "-c", "core.quotepath=false", "ls-files", "--", area],
+		safeGitArgv(["-c", "core.quotepath=false", "ls-files", "--", area]),
 		{ cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
 	);
 	if (proc.exitCode !== 0) throw new Error(`git ls-files failed for ${area}`);

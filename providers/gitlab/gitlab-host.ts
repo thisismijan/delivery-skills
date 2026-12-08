@@ -286,7 +286,18 @@ export function defaultGitLabHostDeps(
 		cwd: () => process.cwd(),
 		gitRemoteUrl: async (repositoryRoot) => {
 			const proc = Bun.spawn(
-				["git", "-C", repositoryRoot, "remote", "get-url", "origin"],
+				[
+					"git",
+					"-c",
+					"core.fsmonitor=false",
+					"-c",
+					"core.hooksPath=/dev/null",
+					"-C",
+					repositoryRoot,
+					"remote",
+					"get-url",
+					"origin",
+				],
 				{ stdout: "pipe", stderr: "pipe" },
 			);
 			const [stdout, , code] = await Promise.all([

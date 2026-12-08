@@ -7,6 +7,7 @@ import {
 	CONTAINED_MAX_LINES,
 	measureReviewableDiff,
 } from "./review-fanout";
+import { safeGitArgv } from "./safe-git";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const PLAN_DRIFT_INVOCATION = "scripts/plan-drift.ts <changeDir> <base> <head>";
@@ -111,14 +112,13 @@ if (import.meta.main) {
 		const meta = await readChangeMeta(changeDir);
 		const proposal = readFileSync(join(changeDir, "proposal.md"), "utf8");
 		const proc = Bun.spawnSync(
-			[
-				"git",
+			safeGitArgv([
 				"-c",
 				"core.quotepath=false",
 				"diff",
 				"--numstat",
 				`${base}...${head}`,
-			],
+			]),
 			{ stdout: "pipe", stderr: "pipe" },
 		);
 		if (proc.exitCode !== 0) {

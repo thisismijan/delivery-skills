@@ -5,6 +5,7 @@ import { loadMcpInventory } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { loadRuntimeManifest } from "./runtime-manifest";
 import type { RuntimeManifest } from "./runtime-manifest";
+import { safeGitArgv } from "./safe-git";
 import {
 	type ProviderSettings,
 	type WorkItemSelectionStatus,
@@ -32,7 +33,7 @@ export function withDeliveryIgnores(input: string): string {
 }
 
 async function repositoryRoot(cwd: string): Promise<string> {
-	const proc = Bun.spawn(["git", "rev-parse", "--show-toplevel"], {
+	const proc = Bun.spawn(safeGitArgv(["rev-parse", "--show-toplevel"]), {
 		cwd,
 		stdout: "pipe",
 		stderr: "pipe",
