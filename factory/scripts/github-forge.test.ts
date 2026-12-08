@@ -585,6 +585,20 @@ test("approved mutations return receipts and never expose credentials", async ()
 	).rejects.toThrow(/not review threads/);
 });
 
+test("reply rejects discussion ids that are not positive integers before any request", async () => {
+	for (const discussionId of ["0", "-5", "1.5", "abc", "12abc", "1e3", ""]) {
+		const { deps, requests } = recordingDeps(() => ({}));
+		await expect(
+			runGitHubForge(
+				"reply",
+				envelope({ approved: true, ref: "42", discussionId, body: "x" }),
+				deps,
+			),
+		).rejects.toThrow();
+		expect(requests).toEqual([]);
+	}
+});
+
 test("inline notes validate anchors and use the pull head commit", async () => {
 	const { deps, requests } = recordingDeps((request) => {
 		const path = resource(request.url);

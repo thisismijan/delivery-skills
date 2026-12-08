@@ -176,6 +176,30 @@ test("argument templates copy portable fields", () => {
 	});
 });
 
+test("parseRepositoryIdentity handles userinfo, custom ssh users, ports, and slashes", () => {
+	const expected = {
+		host: "git.example.com",
+		owner: "group/sub",
+		repository: "service",
+		projectPath: "group/sub/service",
+	};
+	for (const remote of [
+		"https://user:secret@git.example.com/group/sub/service.git",
+		"https://token@git.example.com:8443/group/sub/service",
+		"https://git.example.com/group/sub/service/",
+		"https://git.example.com/group/sub/service.git/",
+		"ssh://deploy@git.example.com:2222/group/sub/service.git",
+		"ssh://git.example.com/group/sub/service.git",
+		"deploy@git.example.com:group/sub/service.git",
+		"git@git.example.com:group/sub/service",
+	]) {
+		expect(parseRepositoryIdentity(remote)).toEqual(expected);
+	}
+	expect(parseRepositoryIdentity("https://example.com/a/../b")).toBeNull();
+	expect(parseRepositoryIdentity("https://example.com/only")).toBeNull();
+	expect(parseRepositoryIdentity("not a url")).toBeNull();
+});
+
 test("provider context supplies repository and site locators", () => {
 	const repository = parseRepositoryIdentity(
 		"git@gitlab.example:group/service.git",

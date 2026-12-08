@@ -107,14 +107,32 @@ export function parseRepositoryIdentity(
 	remote: string,
 ): RepositoryIdentity | null {
 	const trimmed = remote.trim();
-	const match = trimmed.match(
-		/^(?:https?:\/\/|ssh:\/\/git@|git@)([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?$/,
-	);
-	if (!match) return null;
-	const host = match[1];
-	const projectPath = match[2]?.replace(/\.git$/, "").replace(/^\/+/, "");
+	let host: string;
+	let rawPath: string;
+	if (/^(?:https?|ssh):\/\//i.test(trimmed)) {
+		let url: URL;
+		try {
+			url = new URL(trimmed);
+		} catch {
+			return null;
+		}
+		host = url.hostname;
+		rawPath = url.pathname;
+	} else {
+		const scp = trimmed.match(/^(?:[^@/\s]+@)?([^/:\s]+):(?!\/\/)(.+)$/);
+		if (!scp) return null;
+		host = scp[1] ?? "";
+		rawPath = scp[2] ?? "";
+	}
+	const projectPath = rawPath
+		.replace(/^\/+/, "")
+		.replace(/\/+$/, "")
+		.replace(/\.git$/, "")
+		.replace(/\/+$/, "");
 	if (!host || !projectPath || !projectPath.includes("/")) return null;
 	const parts = projectPath.split("/");
+	if (parts.some((part) => part === "" || part === "." || part === ".."))
+		return null;
 	const repository = parts.at(-1);
 	const owner = parts.slice(0, -1).join("/");
 	if (!repository || !owner) return null;
