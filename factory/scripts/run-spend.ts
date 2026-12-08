@@ -1,8 +1,14 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { HostUsage } from "./capture-usage";
 import { resolveStateRoot } from "./improvement-state";
+import {
+	CONCURRENCY_CONFLICT_EXIT_CODE,
+	ConcurrencyConflict,
+} from "./ledger-store";
 import { type DeliveryLevel, LEVEL_SETTINGS } from "./levels";
 import type { Usage } from "./routing-observation";
 
@@ -41,7 +47,7 @@ export type SpendEntry = z.infer<typeof SpendEntry>;
 export const SpendCheckpoint = z
 	.object({
 		at: z.string().min(1),
-		kind: z.enum(["soft", "hard", "preflight", "report"]),
+		kind: z.enum(["soft", "hard", "preflight", "unmeasured", "report"]),
 		spent: z.number().nonnegative(),
 		ceiling: z.number().positive(),
 		source: z.enum(SPEND_SOURCES),
@@ -68,6 +74,8 @@ export const SpendRecord = z
 		approvedCeiling: z.number().positive(),
 		/** Soft pause fires only while this is true; raising the ceiling re-arms it. */
 		softArmed: z.boolean(),
+		/** Unmeasured dispatches the operator confirmed; only later ones pause. */
+		unmeasuredAcknowledged: z.number().int().nonnegative().optional(),
 		entries: z.array(SpendEntry),
 	})
 	.strict();
@@ -75,16 +83,25 @@ export type SpendRecord = z.infer<typeof SpendRecord>;
 
 export type BudgetGateAction =
 	| { action: "continue" }
-	| { action: "report"; spent: number; ceiling: number; source: SpendSource }
+	| {
+			action: "report";
+			spent: number;
+			ceiling: number;
+			source: SpendSource;
+			unit?: BudgetUnit;
+			unmeasuredDispatches?: number;
+	  }
 	| {
 			action: "pause";
-			kind: "soft" | "hard" | "preflight";
+			kind: "soft" | "hard" | "preflight" | "unmeasured";
 			spent: number;
 			ceiling: number;
 			source: SpendSource;
 			status: "[paused: budget]";
+			unit?: BudgetUnit;
 			batchEstimate?: number;
 			batchCount?: number;
+			unmeasuredDispatches?: number;
 	  };
 
 export type OperatorPriceTable = Readonly<
@@ -135,12 +152,35 @@ export function createSpendRecord(input: {
 	});
 }
 
+function countsTowardSpent(unit: BudgetUnit, entry: SpendEntry): boolean {
+	return unit === "dispatches" || entry.source !== "dispatch-estimate";
+}
+
+/** Dispatches recorded with no figure in a `usd` or `tokens` ledger's unit. */
+export function unmeasuredDispatches(record: SpendRecord): number {
+	return record.entries.filter(
+		(entry) => !countsTowardSpent(record.unit, entry),
+	).length;
+}
+
+/** Unmeasured dispatches recorded since the operator last confirmed. */
+export function pendingUnmeasured(record: SpendRecord): number {
+	return Math.max(
+		0,
+		unmeasuredDispatches(record) - (record.unmeasuredAcknowledged ?? 0),
+	);
+}
+
 function sourceAfterAppend(
 	record: SpendRecord,
-	next: "host-cost" | "host-tokens" | "dispatch-estimate",
+	entry: SpendEntry,
 ): SpendSource {
-	if (record.entries.length === 0) return next;
-	return mergeSource(record.source, next);
+	if (!countsTowardSpent(record.unit, entry)) return record.source;
+	const measured = record.entries.some((prior) =>
+		countsTowardSpent(record.unit, prior),
+	);
+	if (!measured) return entry.source;
+	return mergeSource(record.source, entry.source);
 }
 
 function mergeSource(
@@ -202,6 +242,13 @@ export function amountFromUsage(input: {
 		}
 	}
 	const estimate = DISPATCH_TIER_ESTIMATE[input.tier];
+	if (input.unit !== "dispatches") {
+		return {
+			amount: 0,
+			source: "dispatch-estimate",
+			label: `no measured ${input.unit} for ${input.tier} dispatch; dispatch count only, not added to ${input.unit} total`,
+		};
+	}
 	return {
 		amount: estimate,
 		source: "dispatch-estimate",
@@ -236,7 +283,7 @@ export function appendUsage(
 	return SpendRecord.parse({
 		...record,
 		spent: record.spent + amount,
-		source: sourceAfterAppend(record, source),
+		source: sourceAfterAppend(record, entry),
 		dispatchesByTier,
 		entries: [...record.entries, entry],
 	});
@@ -249,12 +296,16 @@ export function checkBudget(
 	if (mode === "off") return { action: "continue" };
 	const ceiling = record.approvedCeiling;
 	const soft = record.softFraction * ceiling;
+	const unmeasured = unmeasuredDispatches(record);
 	if (mode === "report") {
 		return {
 			action: "report",
 			spent: record.spent,
 			ceiling,
 			source: record.source,
+			...(unmeasured > 0
+				? { unit: record.unit, unmeasuredDispatches: unmeasured }
+				: {}),
 		};
 	}
 	if (record.spent >= ceiling) {
@@ -266,6 +317,10 @@ export function checkBudget(
 			source: record.source,
 			status: "[paused: budget]",
 		};
+	}
+	const pending = pendingUnmeasured(record);
+	if (pending > 0) {
+		return unmeasuredPause(record, pending);
 	}
 	if (record.spent >= soft && record.softArmed) {
 		return {
@@ -280,20 +335,41 @@ export function checkBudget(
 	return { action: "continue" };
 }
 
+function unmeasuredPause(
+	record: SpendRecord,
+	unmeasured: number,
+	batchCount?: number,
+): BudgetGateAction {
+	return {
+		action: "pause",
+		kind: "unmeasured",
+		spent: record.spent,
+		ceiling: record.approvedCeiling,
+		source: record.source,
+		status: "[paused: budget]",
+		unit: record.unit,
+		unmeasuredDispatches: unmeasured,
+		...(batchCount !== undefined ? { batchCount } : {}),
+	};
+}
+
 export function recordCheckpoint(
 	record: SpendRecord,
 	gate: Extract<BudgetGateAction, { action: "pause" | "report" }>,
 ): SpendRecord {
-	const kind =
-		gate.action === "report"
-			? "report"
-			: gate.kind === "preflight"
-				? "preflight"
-				: gate.kind;
+	const kind = gate.action === "report" ? "report" : gate.kind;
 	const note =
 		gate.action === "report"
 			? `report spent ${gate.spent} of ${gate.ceiling} (${gate.source})`
-			: `${gate.kind} pause at ${gate.spent} of ${gate.ceiling} (${gate.source})`;
+			: `${gate.kind} pause at ${gate.spent} of ${gate.ceiling} (${gate.source})${
+					gate.unmeasuredDispatches
+						? `; ${gate.unmeasuredDispatches} unmeasured dispatch(es) after ${record.entries.length} entries`
+						: ""
+				}`;
+	const latest = record.checkpoints.at(-1);
+	if (kind === "unmeasured" && latest?.kind === kind && latest.note === note) {
+		return record;
+	}
 	const checkpoints = [
 		...record.checkpoints,
 		SpendCheckpoint.parse({
@@ -329,10 +405,21 @@ export function raiseCeiling(
 	});
 }
 
+/**
+ * Accepts the current spend and every unmeasured dispatch so far. The soft
+ * pause stays armed until `spent` has reached it, so confirming an
+ * unmeasured pause early does not skip the later soft pause.
+ */
 export function confirmContinuation(record: SpendRecord): SpendRecord {
+	const softReached =
+		record.spent >= record.softFraction * record.approvedCeiling;
+	const unmeasured = unmeasuredDispatches(record);
 	return SpendRecord.parse({
 		...record,
-		softArmed: false,
+		softArmed: softReached ? false : record.softArmed,
+		...(record.unit !== "dispatches"
+			? { unmeasuredAcknowledged: unmeasured }
+			: {}),
 	});
 }
 
@@ -344,9 +431,25 @@ export function preflightBatch(
 	record: SpendRecord,
 	mode: "off" | "report" | "enforce",
 	tiers: readonly DispatchTier[],
+	options: { usageAvailable?: boolean } = {},
 ): BudgetGateAction {
 	if (mode !== "enforce") {
 		return checkBudget(record, mode);
+	}
+	if (record.unit !== "dispatches") {
+		// Dispatch counts cannot be compared with a usd or tokens ceiling, so a
+		// batch without host usage cannot be priced. It dispatches only after
+		// the operator has confirmed running with unmeasured dispatches.
+		const gate = checkBudget(record, mode);
+		if (gate.action !== "continue") return gate;
+		if (
+			tiers.length > 0 &&
+			options.usageAvailable !== true &&
+			record.unmeasuredAcknowledged === undefined
+		) {
+			return unmeasuredPause(record, tiers.length, tiers.length);
+		}
+		return gate;
 	}
 	const batchEstimate = estimateBatch(tiers);
 	if (record.spent + batchEstimate > record.approvedCeiling) {
@@ -367,7 +470,14 @@ export function preflightBatch(
 export function formatSpendBrief(gate: BudgetGateAction): string {
 	if (gate.action === "continue") return "budget: continue";
 	if (gate.action === "report") {
-		return `budget report: spent about ${gate.spent} of ${gate.ceiling} (${gate.source})`;
+		const unmeasured = gate.unmeasuredDispatches
+			? `; ${gate.unmeasuredDispatches} dispatch(es) have no measured ${gate.unit} figure and are not counted`
+			: "";
+		return `budget report: spent about ${gate.spent} of ${gate.ceiling} (${gate.source})${unmeasured}`;
+	}
+	if (gate.kind === "unmeasured") {
+		const unit = gate.unit ?? "usd";
+		return `budget pause (unmeasured): ${gate.unmeasuredDispatches} dispatch(es) have no measured ${unit} figure; cannot enforce a ${unit} budget without host usage. Spent about ${gate.spent} of ${gate.ceiling} (${gate.source}). Status ${gate.status}. Continue with unmeasured dispatches (\`${RUN_SPEND_CONFIRM_INVOCATION}\`), or stop?`;
 	}
 	const batch =
 		gate.batchCount !== undefined
@@ -408,21 +518,157 @@ export async function writeSpend(
 	}
 	const path = spendPath(stateRoot, runId);
 	await mkdir(join(stateRoot, "runs"), { recursive: true });
+	const lockDir = `${path}.lock`;
+	try {
+		await mkdir(lockDir);
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+			throw await spendLockConflict(lockDir);
+		}
+		throw error;
+	}
+	try {
+		await writeAtomic(
+			join(lockDir, SPEND_LOCK_OWNER),
+			JSON.stringify({
+				pid: process.pid,
+				host: hostname(),
+				timestamp: new Date().toISOString(),
+			}),
+		);
+		return await writeSpendLocked(
+			stateRoot,
+			runId,
+			expectedGeneration,
+			record,
+			path,
+		);
+	} finally {
+		await rm(lockDir, { recursive: true, force: true });
+	}
+}
+
+const SPEND_LOCK_OWNER = "owner.json";
+
+export type SpendLockOwner = { pid: number; host: string; timestamp: string };
+export type SpendLockOptions = { isAlive?: (pid: number) => boolean };
+
+function processIsAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		const code =
+			error instanceof Error && "code" in error ? error.code : undefined;
+		return code === "EPERM";
+	}
+}
+
+async function readSpendLockOwner(
+	lockDir: string,
+): Promise<SpendLockOwner | undefined> {
+	try {
+		const parsed = JSON.parse(
+			await readFile(join(lockDir, SPEND_LOCK_OWNER), "utf8"),
+		) as { pid?: unknown; host?: unknown; timestamp?: unknown };
+		if (
+			typeof parsed.pid !== "number" ||
+			typeof parsed.host !== "string" ||
+			typeof parsed.timestamp !== "string"
+		) {
+			return undefined;
+		}
+		return { pid: parsed.pid, host: parsed.host, timestamp: parsed.timestamp };
+	} catch {
+		return undefined;
+	}
+}
+
+async function spendLockConflict(
+	lockDir: string,
+): Promise<ConcurrencyConflict> {
+	const owner = await readSpendLockOwner(lockDir);
+	if (!owner) {
+		return new ConcurrencyConflict(
+			`spend record is locked by another writer (owner unknown; ${lockDir}); retry, or run ${RUN_SPEND_RECOVER_INVOCATION} once no writer is active`,
+		);
+	}
+	if (owner.host === hostname() && !processIsAlive(owner.pid)) {
+		return new ConcurrencyConflict(
+			`spend record is locked by another writer (inactive owner pid ${owner.pid} on ${owner.host} since ${owner.timestamp}); run ${RUN_SPEND_RECOVER_INVOCATION}`,
+		);
+	}
+	return new ConcurrencyConflict(
+		`spend record is locked by another writer (pid ${owner.pid} on ${owner.host} since ${owner.timestamp}); retry after it finishes`,
+	);
+}
+
+/** Clears a spend lock only when its owner is a dead process on this host. */
+export async function recoverSpendLock(
+	stateRoot: string,
+	runId: string,
+	options?: SpendLockOptions,
+): Promise<{ cleared: boolean; reason: string; owner?: SpendLockOwner }> {
+	const lockDir = `${spendPath(stateRoot, runId)}.lock`;
+	if (!existsSync(lockDir)) return { cleared: false, reason: "no lock" };
+	const owner = await readSpendLockOwner(lockDir);
+	if (!owner) {
+		return { cleared: false, reason: "owner record is unreadable" };
+	}
+	if (owner.host !== hostname()) {
+		return {
+			cleared: false,
+			reason: `owner host ${owner.host} cannot be checked from ${hostname()}`,
+			owner,
+		};
+	}
+	if ((options?.isAlive ?? processIsAlive)(owner.pid)) {
+		return {
+			cleared: false,
+			reason: `owner pid ${owner.pid} is still active on ${owner.host}`,
+			owner,
+		};
+	}
+	await rm(lockDir, { recursive: true, force: true });
+	return {
+		cleared: true,
+		reason: `cleared lock owned by pid ${owner.pid} on ${owner.host}`,
+		owner,
+	};
+}
+
+export async function writeAtomic(
+	path: string,
+	contents: string,
+): Promise<void> {
+	const temp = `${path}.${process.pid}.tmp`;
+	try {
+		await writeFile(temp, contents, { mode: 0o600 });
+		await rename(temp, path);
+	} catch (error) {
+		await rm(temp, { force: true }).catch(() => {});
+		throw error;
+	}
+}
+
+async function writeSpendLocked(
+	stateRoot: string,
+	runId: string,
+	expectedGeneration: number,
+	record: SpendRecord,
+	path: string,
+): Promise<SpendRecord> {
 	const existing = await readSpend(stateRoot, runId);
 	if (!existing) {
 		if (expectedGeneration !== 0) {
 			throw new Error("spend record does not exist");
 		}
 		const created = SpendRecord.parse({ ...record, generation: 0 });
-		const temp = `${path}.${process.pid}.tmp`;
-		await writeFile(temp, `${JSON.stringify(created, null, 2)}\n`, {
-			mode: 0o600,
-		});
-		await rename(temp, path);
+		await writeAtomic(path, `${JSON.stringify(created, null, 2)}\n`);
 		return created;
 	}
 	if (existing.generation !== expectedGeneration) {
-		throw new Error(
+		throw new ConcurrencyConflict(
 			`stale spend generation: expected ${expectedGeneration}, found ${existing.generation}`,
 		);
 	}
@@ -430,9 +676,7 @@ export async function writeSpend(
 		...record,
 		generation: expectedGeneration + 1,
 	});
-	const temp = `${path}.${process.pid}.tmp`;
-	await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-	await rename(temp, path);
+	await writeAtomic(path, `${JSON.stringify(next, null, 2)}\n`);
 	return next;
 }
 
@@ -455,6 +699,11 @@ export function estimateFromPlan(input: {
 	label: string;
 } {
 	const stages = input.stages ?? 4;
+	if (!Number.isInteger(stages) || stages < 0) {
+		throw new Error(
+			`stages must be a whole number of 0 or more, got ${stages}`,
+		);
+	}
 	const settings = LEVEL_SETTINGS[input.level];
 	const perTicketMin = 2;
 	const perTicketMax =
@@ -465,7 +714,7 @@ export function estimateFromPlan(input: {
 	const parallel = settings.maxParallelWorktrees;
 	const workerMin = input.ticketCount * perTicketMin;
 	const workerMax = input.ticketCount * perTicketMax * stages;
-	const cappedMax = Math.max(workerMin, Math.min(workerMax, workerMax));
+	const cappedMax = Math.max(workerMin, workerMax);
 	const spendMin = workerMin * DISPATCH_TIER_ESTIMATE.standard;
 	const spendMax =
 		cappedMax * DISPATCH_TIER_ESTIMATE.frontier +
@@ -498,6 +747,9 @@ export const RUN_SPEND_RAISE_INVOCATION =
 // biome-ignore format: workflow contracts may match this literal
 export const RUN_SPEND_CONFIRM_INVOCATION =
 	"scripts/run-spend.ts confirm <repo-root> <run-id>";
+// biome-ignore format: workflow contracts may match this literal
+export const RUN_SPEND_RECOVER_INVOCATION =
+	"scripts/run-spend.ts recover <repo-root> <run-id>";
 
 async function loadOrCreateSpend(
 	stateRoot: string,
@@ -533,10 +785,32 @@ async function applyGateAndPersist(
 	// a checkpoint on every check.
 	if (gate.action === "pause") {
 		const next = recordCheckpoint(record, gate);
+		if (next === record) return { gate, record };
 		const written = await writeSpend(stateRoot, runId, record.generation, next);
 		return { gate, record: written };
 	}
 	return { gate, record };
+}
+
+/** Missing or unreadable runtime manifests count as no host usage. */
+async function hostUsageAvailable(): Promise<boolean> {
+	const candidates = [
+		process.env.FACTORY_ROOT
+			? join(process.env.FACTORY_ROOT, "runtime-manifest.json")
+			: undefined,
+		join(import.meta.dir, "..", "runtime-manifest.json"),
+	];
+	const path = candidates.find(
+		(candidate): candidate is string =>
+			candidate !== undefined && existsSync(candidate),
+	);
+	if (!path) return false;
+	try {
+		const { loadRuntimeManifest } = await import("./runtime-manifest");
+		return usageCapabilityAvailable(await loadRuntimeManifest(path));
+	} catch {
+		return false;
+	}
 }
 
 if (import.meta.main) {
@@ -545,6 +819,12 @@ if (import.meta.main) {
 		if (command === "estimate") {
 			const ticketCount = Number(rest[0]);
 			const level = rest[1] as DeliveryLevel;
+			if (rest[2] !== undefined && !/^\d+$/.test(rest[2])) {
+				console.error(
+					`stages must be a whole number of 0 or more, got '${rest[2]}'`,
+				);
+				process.exit(2);
+			}
 			const stages = rest[2] !== undefined ? Number(rest[2]) : undefined;
 			if (!Number.isFinite(ticketCount) || ticketCount < 1 || !level) {
 				console.error(`usage: ${RUN_SPEND_ESTIMATE_INVOCATION}`);
@@ -592,6 +872,7 @@ if (import.meta.main) {
 							z
 								.array(z.enum(DISPATCH_TIERS))
 								.parse(JSON.parse(tiersJson ?? "[]")),
+							{ usageAvailable: await hostUsageAvailable() },
 						)
 					: checkBudget(record, config.budgetMode);
 			const applied = await applyGateAndPersist(stateRoot, runId, record, gate);
@@ -724,12 +1005,24 @@ if (import.meta.main) {
 			);
 			process.exit(0);
 		}
+		if (command === "recover") {
+			const [repoRoot, runId] = rest;
+			if (!repoRoot || !runId || rest.length !== 2) {
+				console.error(`usage: ${RUN_SPEND_RECOVER_INVOCATION}`);
+				process.exit(2);
+			}
+			const stateRoot = resolveStateRoot(process.env, repoRoot);
+			console.log(JSON.stringify(await recoverSpendLock(stateRoot, runId)));
+			process.exit(0);
+		}
 		console.error(
-			"usage: run-spend.ts <check|preflight-batch|estimate|record|raise-ceiling|confirm> ...",
+			"usage: run-spend.ts <check|preflight-batch|estimate|record|raise-ceiling|confirm|recover> ...",
 		);
 		process.exit(2);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
-		process.exit(1);
+		process.exit(
+			error instanceof ConcurrencyConflict ? CONCURRENCY_CONFLICT_EXIT_CODE : 1,
+		);
 	}
 }

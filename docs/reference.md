@@ -55,6 +55,7 @@ bun "$FACTORY_ROOT/scripts/run-spend.ts" preflight-batch <repo-root> <run-id> <t
 bun "$FACTORY_ROOT/scripts/run-spend.ts" record <repo-root> <run-id> <tier> [usage-json]
 bun "$FACTORY_ROOT/scripts/run-spend.ts" raise-ceiling <repo-root> <run-id> <new-ceiling>
 bun "$FACTORY_ROOT/scripts/run-spend.ts" confirm <repo-root> <run-id>
+bun "$FACTORY_ROOT/scripts/run-spend.ts" recover <repo-root> <run-id>
 bun "$FACTORY_ROOT/scripts/run-spend.ts" estimate <ticket-count> <level> [stages]
 bun "$FACTORY_ROOT/scripts/review-fanout.ts" <input.json>
 bun "$FACTORY_ROOT/scripts/review-fanout.ts" readiness <input.json>
@@ -112,9 +113,16 @@ one labelled spend record per run under the ledger state root. `check` runs
 before the next stage; `preflight-batch` runs before a fan-out batch in
 `enforce` mode. Soft pauses fire once per ceiling; hard and pre-fan-out pauses
 need a raised limit or a stop. After each worker finishes, `record` appends
-usage (optional host usage JSON, else a labelled dispatch estimate). That
+usage (optional host usage JSON, else a labelled dispatch estimate). With
+`BUDGET_UNIT=usd` or `tokens`, an unmeasured dispatch adds nothing to the
+total; `enforce` then pauses, because it cannot enforce that unit without host
+usage, and `report` names the unmeasured count. `confirm` accepts the
+unmeasured dispatches so far; a later unmeasured dispatch pauses again. That
 capture does not require `ROUTING_PROFILING=always`. After a budget Approval,
-`raise-ceiling` or `confirm` (soft only) applies it before resume.
+`raise-ceiling` or `confirm` (soft or unmeasured pause only) applies it before
+resume. A spend write fails with exit code 4 while another writer holds the
+spend lock. `recover` clears that lock only when its owner is a stopped process
+on this host.
 `estimate` prints a labelled dry-run range from the plan and level; it writes
 no spend file.
 
@@ -716,7 +724,8 @@ packet; an empty diff file fails, because a review needs the complete diff.
 
 `usage.read` is optional. Cursor and Claude Code list it with
 `available: false` until a host can fill it in. When it is unavailable, spend
-recording falls back to a labelled dispatch estimate.
+recording falls back to a labelled dispatch estimate, and an `enforce` budget
+in `usd` or `tokens` pauses at the next check.
 
 ## Forge command
 

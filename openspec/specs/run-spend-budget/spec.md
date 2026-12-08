@@ -18,6 +18,16 @@ A delivery run SHALL persist exactly one spend record under the ledger's state r
 - **THEN** the write fails with the same concurrency conflict the ledger writer uses
 - **AND** the previous spend record is unchanged
 
+#### Scenario: A held spend lock fails closed
+- **WHEN** a spend write finds the spend lock held by another writer
+- **THEN** the write fails with the ledger writer's concurrency conflict and exit code, naming the holder's pid and host when known
+- **AND** the previous spend record is unchanged
+
+#### Scenario: Recover clears only a stopped writer's spend lock
+- **WHEN** the operator runs `run-spend.ts recover <repo-root> <run-id>`
+- **THEN** the lock is removed only when its owner is a stopped process on this host
+- **AND** a lock with an active, remote, or unreadable owner is kept
+
 ### Requirement: Every worker and worktree dispatch appends usage
 
 Every stage worker and worktree dispatch SHALL append usage into the run spend accumulator by reusing the existing usage capture primitive. Spend capture SHALL run whether or not diagnostic routing profiling is enabled.
@@ -28,7 +38,7 @@ Every stage worker and worktree dispatch SHALL append usage into the run spend a
 
 ### Requirement: Spend source follows honest precedence and is always labelled
 
-The recorded `source` SHALL follow precedence: host-reported `costUsd`, else host tokens when an optional operator-supplied price table can price them, else a dispatch-count proxy (`count ×` a conservative per-tier estimate). The record and every human-facing spend brief SHALL state which source was used and SHALL NOT present a dispatch estimate as host-billed truth.
+The recorded `source` SHALL follow precedence: host-reported `costUsd`, else host tokens when an optional operator-supplied price table can price them, else a dispatch-count proxy (`count ×` a conservative per-tier estimate). The record and every human-facing spend brief SHALL state which source was used and SHALL NOT present a dispatch estimate as host-billed truth. `spent` SHALL stay in the configured unit: when the unit is `usd` or `tokens`, a dispatch with no figure in that unit SHALL add zero to `spent`, SHALL count as an unmeasured dispatch, and SHALL NOT change `source`.
 
 #### Scenario: Host cost is preferred when present
 - **WHEN** a finished worker reports `costUsd`
@@ -36,10 +46,15 @@ The recorded `source` SHALL follow precedence: host-reported `costUsd`, else hos
 - **AND** the accumulator's `source` is `host-cost` or becomes `mixed` if an earlier entry used a different source
 
 #### Scenario: Missing host signals use a labelled dispatch estimate
-- **WHEN** a dispatch finishes with neither host cost nor host tokens
+- **WHEN** a dispatch finishes with neither host cost nor host tokens and the unit is `dispatches`
 - **THEN** the accumulator adds a dispatch-count proxy for that worker's tier
 - **AND** the accumulator's `source` is `dispatch-estimate` or `mixed`
 - **AND** no dollar figure is presented as host-billed truth
+
+#### Scenario: Unmeasured dispatches stay out of usd and tokens totals
+- **WHEN** a dispatch finishes with no figure in the configured `usd` or `tokens` unit
+- **THEN** `spent` does not change
+- **AND** the dispatch is counted as unmeasured and its entry is labelled as a dispatch count only
 
 ### Requirement: An optional adapter usage operation supplies host figures
 
@@ -90,6 +105,25 @@ At each conductor stage boundary the conductor SHALL read the spend accumulator.
 - **THEN** the run pauses with `[paused: budget]`
 - **AND** it does not dispatch the next stage or worktree batch
 
+### Requirement: Enforce mode fails closed on unmeasured usd and tokens spend
+
+In `enforce` mode with unit `usd` or `tokens`, the stage-boundary check and the pre-fan-out check SHALL NOT continue while an unmeasured dispatch that the operator has not confirmed exists. The pre-fan-out check SHALL also not continue for a non-empty batch when host usage is unavailable and the operator has never confirmed unmeasured dispatches. Each SHALL pause with `[paused: budget]` and a brief that names the unconfirmed count and offers only these choices: continue with `run-spend.ts confirm <repo-root> <run-id>`, or stop. `confirm` SHALL accept every unmeasured dispatch recorded so far, and a later unmeasured dispatch SHALL pause again. A repeated check SHALL NOT append a duplicate unmeasured checkpoint when no entry was added. In `report` mode the brief SHALL name the unmeasured count and continue.
+
+#### Scenario: Enforce with unmeasured usd dispatches pauses
+- **WHEN** `budgetMode` is `enforce`, the unit is `usd`, and one dispatch has no measured usd figure
+- **THEN** the check pauses with `[paused: budget]`
+- **AND** the brief states that a usd budget cannot be enforced without host usage
+
+#### Scenario: Confirm clears an unmeasured pause until the next one
+- **WHEN** the operator runs `confirm` after an unmeasured pause
+- **THEN** the next check continues
+- **AND** a later unmeasured dispatch pauses the next check again
+
+#### Scenario: Report with unmeasured dispatches continues
+- **WHEN** `budgetMode` is `report` and unmeasured dispatches exist
+- **THEN** the brief names the unmeasured count
+- **AND** the conductor continues
+
 ### Requirement: A budget pause uses the existing decision path
 
 A budget pause SHALL write `[paused: budget]`, append an Approvals-style ledger entry, emit a human decision brief in the choose phase that states the labelled source, and end the turn via the async-answers pattern.
@@ -114,7 +148,7 @@ In `report` mode the conductor SHALL print labelled spend at each checkpoint and
 
 ### Requirement: Pre-fan-out estimates the batch before spending
 
-Before a worktree or stage fan-out in `enforce` mode, the conductor SHALL estimate the batch cost as dispatch count times the conservative per-tier estimate. When `spent` plus that estimate would cross the approved ceiling, it SHALL pause with `[paused: budget]` before dispatching any agent in that batch.
+Before a worktree or stage fan-out in `enforce` mode with unit `dispatches`, the conductor SHALL estimate the batch cost as dispatch count times the conservative per-tier estimate. When `spent` plus that estimate would cross the approved ceiling, it SHALL pause with `[paused: budget]` before dispatching any agent in that batch. For unit `usd` or `tokens` it SHALL NOT add a dispatch estimate to `spent` or compare one with the ceiling.
 
 #### Scenario: A large fan-out pauses before launch
 - **WHEN** eighteen workers would be dispatched and `spent` plus the batch estimate would exceed the approved ceiling

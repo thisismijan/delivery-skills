@@ -110,7 +110,7 @@ Between steps, do not ask whether to continue. Continue.
 | `[retro done]` | Prepare an improvement candidate for any accepted lesson targeting delivery; otherwise the run is done | Installing the exact candidate |
 | `[stopped: <reason>]` | Nothing. Never retry | Nothing; show the next command from Stops |
 | `[waiting: <what>]` | Check whether it has arrived, then carry on or keep waiting | Nothing new |
-| `[paused: budget]` | Wait for a budget Approval that raises the ceiling or confirms continuation, apply it with `scripts/run-spend.ts raise-ceiling` or `confirm`, then resume from the ledger; never treat as a terminal stop | Whether to raise the limit, continue (soft only), or stop |
+| `[paused: budget]` | Wait for a budget Approval that raises the ceiling or confirms continuation, apply it with `scripts/run-spend.ts raise-ceiling` or `confirm`, then resume from the ledger; never treat as a terminal stop | Whether to raise the limit, continue (soft or unmeasured only), or stop |
 
 **An open needs-validation item.** Run
 `bun "${FACTORY_ROOT}/scripts/needs-validation.ts" <iid> <head> <max-pass> <ledger> <previous-max-pass>`
