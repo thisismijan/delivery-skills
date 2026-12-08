@@ -5,6 +5,34 @@ export const AGENT_SUMMARY_PRELOAD_RELATIVE = "host/no-agent-summary.js";
 
 type JsonObject = Record<string, unknown>;
 
+const GUARDED_MATCHERS = ["Bash", "mcp__.*"] as const;
+
+function preloadFlag(scriptPath: string): string {
+	return `--preload ${scriptPath.replace(/([\s"'\\])/g, "\\$1")}`;
+}
+
+function legacyPreloadPattern(scriptPath: string): RegExp | undefined {
+	const legacy = [
+		`--preload ${scriptPath}`,
+		`--preload "${scriptPath}"`,
+	].filter((form) => form !== preloadFlag(scriptPath));
+	if (legacy.length === 0) return undefined;
+	const alternatives = legacy
+		.map((form) => form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+		.join("|");
+	return new RegExp(`(?:^|\\s)(?:${alternatives})(?=\\s|$)`, "g");
+}
+
+function withoutLegacyPreload(options: string, scriptPath: string): string {
+	const pattern = legacyPreloadPattern(scriptPath);
+	if (!pattern) return options.trim();
+	return options
+		.split(pattern)
+		.map((part) => part.trim())
+		.filter(Boolean)
+		.join(" ");
+}
+
 function record(value: unknown): JsonObject {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		throw new Error("Claude settings must be a JSON object");
@@ -31,37 +59,39 @@ export function mergeClaudeMutationHook(
 					})();
 	hooks.PreToolUse = preToolUse;
 
-	let bashEntry = preToolUse.find(
-		(entry) =>
-			typeof entry === "object" &&
-			entry !== null &&
-			(entry as JsonObject).matcher === "Bash",
-	) as JsonObject | undefined;
-	if (!bashEntry) {
-		bashEntry = { matcher: "Bash", hooks: [] };
-		preToolUse.push(bashEntry);
-	}
-	const commands =
-		bashEntry.hooks === undefined
-			? []
-			: Array.isArray(bashEntry.hooks)
-				? bashEntry.hooks
-				: (() => {
-						throw new Error(
-							"Claude settings Bash hook collection must be an array",
-						);
-					})();
-	bashEntry.hooks = commands;
-	if (
-		!commands.some(
-			(entry) =>
-				typeof entry === "object" &&
-				entry !== null &&
-				(entry as JsonObject).type === "command" &&
-				(entry as JsonObject).command === command,
-		)
-	) {
-		commands.push({ type: "command", command });
+	for (const matcher of GUARDED_MATCHERS) {
+		let entry = preToolUse.find(
+			(candidate) =>
+				typeof candidate === "object" &&
+				candidate !== null &&
+				(candidate as JsonObject).matcher === matcher,
+		) as JsonObject | undefined;
+		if (!entry) {
+			entry = { matcher, hooks: [] };
+			preToolUse.push(entry);
+		}
+		const commands =
+			entry.hooks === undefined
+				? []
+				: Array.isArray(entry.hooks)
+					? entry.hooks
+					: (() => {
+							throw new Error(
+								`Claude settings ${matcher} hook collection must be an array`,
+							);
+						})();
+		entry.hooks = commands;
+		if (
+			!commands.some(
+				(hook) =>
+					typeof hook === "object" &&
+					hook !== null &&
+					(hook as JsonObject).type === "command" &&
+					(hook as JsonObject).command === command,
+			)
+		) {
+			commands.push({ type: "command", command });
+		}
 	}
 	return settings;
 }
@@ -77,12 +107,12 @@ export function bunOptionsWithPreload(
 	) {
 		throw new Error("preload path must be an absolute file path");
 	}
-	const flag = `--preload ${scriptPath}`;
+	const flag = preloadFlag(scriptPath);
 	if (current === undefined) return flag;
 	if (typeof current !== "string") {
 		throw new Error("Claude settings env.BUN_OPTIONS must be text");
 	}
-	const existing = current.trim();
+	const existing = withoutLegacyPreload(current, scriptPath);
 	if (!existing) return flag;
 	if (existing.includes(flag)) return existing;
 	return `${existing} ${flag}`;
@@ -108,7 +138,41 @@ export function claudeSettingsCarryPreload(
 		if (env === undefined) return false;
 		const options = record(env).BUN_OPTIONS;
 		return (
-			typeof options === "string" && options.includes(`--preload ${scriptPath}`)
+			typeof options === "string" &&
+			options.includes(preloadFlag(scriptPath)) &&
+			legacyPreloadPattern(scriptPath)?.test(options) !== true
+		);
+	} catch {
+		return false;
+	}
+}
+
+export function claudeSettingsContainGuard(
+	input: unknown,
+	factoryRoot: string,
+): boolean {
+	try {
+		const preToolUse = record(record(input).hooks).PreToolUse;
+		if (!Array.isArray(preToolUse)) return false;
+		const script = join(factoryRoot, "scripts", "commit-guard.ts");
+		return GUARDED_MATCHERS.every((matcher) =>
+			preToolUse.some((entry) => {
+				if (typeof entry !== "object" || entry === null) return false;
+				const { matcher: entryMatcher, hooks } = entry as JsonObject;
+				return (
+					entryMatcher === matcher &&
+					Array.isArray(hooks) &&
+					hooks.some((hook) => {
+						if (typeof hook !== "object" || hook === null) return false;
+						const { type, command } = hook as JsonObject;
+						return (
+							type === "command" &&
+							typeof command === "string" &&
+							command.includes(script)
+						);
+					})
+				);
+			}),
 		);
 	} catch {
 		return false;
@@ -145,10 +209,8 @@ export async function installClaudeMutationHook(
 	await rename(temporary, settingsPath);
 
 	const persisted = JSON.parse(await readFile(settingsPath, "utf8")) as unknown;
-	const verified = JSON.stringify(persisted).includes(
-		join(factoryRoot, "scripts", "commit-guard.ts"),
-	);
-	if (!verified) throw new Error("Claude mutation hook verification failed");
+	if (!claudeSettingsContainGuard(persisted, factoryRoot))
+		throw new Error("Claude mutation hook verification failed");
 	if (preloadPath && !claudeSettingsCarryPreload(persisted, preloadPath)) {
 		throw new Error("Claude agent-summary preload verification failed");
 	}

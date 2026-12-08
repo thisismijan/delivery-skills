@@ -9,6 +9,15 @@
             "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\""
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\""
+          }
+        ]
       }
     ]
   }
