@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
 	bunOptionsWithPreload,
 	claudeSettingsCarryPreload,
+	claudeSettingsContainGuard,
 	installClaudeMutationHook,
 	mergeClaudeAgentSummaryPreload,
 	mergeClaudeMutationHook,
@@ -43,7 +44,7 @@ test("merges the mutation hook without replacing unrelated settings", () => {
 		JSON.stringify(mergeClaudeMutationHook(merged, command)).match(
 			/commit-guard\.ts/g,
 		),
-	).toHaveLength(1);
+	).toHaveLength(2);
 });
 
 test("installs atomically, backs up, and records verified evidence", async () => {
@@ -148,4 +149,160 @@ test("the vendored preload only installs inside Claude Code's compiled image", (
 	expect(source).toContain("[AgentSummary] Timer fired");
 	expect(source).toContain("agent_summary");
 	expect(source).toMatch(/SPDX-License-Identifier: MIT/);
+});
+
+test("the mutation hook also guards MCP tool calls, idempotently", () => {
+	const command = 'bun "/skills/_factory/scripts/commit-guard.ts"';
+	const merged = mergeClaudeMutationHook({}, command);
+	const entries = (
+		merged.hooks as {
+			PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
+		}
+	).PreToolUse;
+	expect(entries.map((entry) => entry.matcher)).toEqual(["Bash", "mcp__.*"]);
+	for (const entry of entries) {
+		expect(entry.hooks.map((hook) => hook.command)).toEqual([command]);
+	}
+	expect(mergeClaudeMutationHook(merged, command)).toEqual(merged);
+});
+
+test("the shipped Claude template guards Bash and MCP tool calls", () => {
+	const template = JSON.parse(
+		readFileSync(
+			join(
+				import.meta.dir,
+				"..",
+				"..",
+				"adapters",
+				"claude-code",
+				"settings.json",
+			),
+			"utf8",
+		),
+	) as { hooks: { PreToolUse: Array<{ matcher: string }> } };
+	expect(template.hooks.PreToolUse.map((entry) => entry.matcher)).toEqual([
+		"Bash",
+		"mcp__.*",
+	]);
+});
+
+test("preload paths with spaces are escaped and idempotent", () => {
+	const path = "/home/a b/_factory/host/no-agent-summary.js";
+	const options = bunOptionsWithPreload("--smol", path);
+	expect(options).toBe(
+		"--smol --preload /home/a\\ b/_factory/host/no-agent-summary.js",
+	);
+	expect(bunOptionsWithPreload(options, path)).toBe(options);
+	const settings = mergeClaudeAgentSummaryPreload({}, path);
+	expect(claudeSettingsCarryPreload(settings, path)).toBe(true);
+	expect(
+		claudeSettingsCarryPreload(
+			{ env: { BUN_OPTIONS: "--preload /home/a" } },
+			path,
+		),
+	).toBe(false);
+});
+
+test("bun runs a preload whose path contains a space", async () => {
+	const root = await mkdtemp(join(tmpdir(), "claude settings preload "));
+	try {
+		const preload = join(root, "host dir", "preload.ts");
+		const main = join(root, "main.ts");
+		await mkdir(join(root, "host dir"), { recursive: true });
+		await writeFile(preload, 'console.log("PRELOAD_RAN");\n');
+		await writeFile(main, 'console.log("MAIN_RAN");\n');
+		const result = Bun.spawnSync([process.execPath, main], {
+			cwd: root,
+			env: {
+				...process.env,
+				BUN_OPTIONS: bunOptionsWithPreload(undefined, preload),
+			},
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout.toString()).toBe("PRELOAD_RAN\nMAIN_RAN\n");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("verification requires the guard on both Bash and MCP matchers", async () => {
+	const factory = "/skills/_factory";
+	const command = `bun ${JSON.stringify(join(factory, "scripts", "commit-guard.ts"))}`;
+	const bashOnly = {
+		hooks: {
+			PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }],
+		},
+	};
+	expect(claudeSettingsContainGuard(bashOnly, factory)).toBe(false);
+	expect(
+		claudeSettingsContainGuard(
+			mergeClaudeMutationHook(bashOnly, command),
+			factory,
+		),
+	).toBe(true);
+	expect(claudeSettingsContainGuard({ note: command }, factory)).toBe(false);
+
+	const root = await mkdtemp(join(tmpdir(), "claude-settings-upgrade-"));
+	try {
+		const settings = join(root, "settings.json");
+		const realFactory = join(root, "factory");
+		const realCommand = `bun ${JSON.stringify(join(realFactory, "scripts", "commit-guard.ts"))}`;
+		await writeFile(
+			settings,
+			JSON.stringify({
+				hooks: {
+					PreToolUse: [
+						{
+							matcher: "Bash",
+							hooks: [{ type: "command", command: realCommand }],
+						},
+					],
+				},
+			}),
+		);
+		await installClaudeMutationHook(
+			settings,
+			realFactory,
+			join(root, "evidence"),
+		);
+		const persisted = JSON.parse(await readFile(settings, "utf8")) as unknown;
+		expect(claudeSettingsContainGuard(persisted, realFactory)).toBe(true);
+		expect(JSON.stringify(persisted).match(/commit-guard\.ts/g)).toHaveLength(
+			2,
+		);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("upgrading an unescaped preload with spaces leaves a working BUN_OPTIONS", async () => {
+	const root = await mkdtemp(join(tmpdir(), "claude settings upgrade "));
+	try {
+		const preload = join(root, "host dir", "no-agent-summary.ts");
+		const main = join(root, "main.ts");
+		await mkdir(join(root, "host dir"), { recursive: true });
+		await writeFile(preload, 'console.log("PRELOAD_RAN");\n');
+		await writeFile(main, 'console.log("MAIN_RAN");\n');
+		const legacy = `--smol --preload ${preload}`;
+		expect(
+			claudeSettingsCarryPreload({ env: { BUN_OPTIONS: legacy } }, preload),
+		).toBe(false);
+		const options = bunOptionsWithPreload(legacy, preload);
+		expect(options).toBe(`--smol ${bunOptionsWithPreload(undefined, preload)}`);
+		expect(bunOptionsWithPreload(options, preload)).toBe(options);
+		expect(
+			bunOptionsWithPreload(`--preload "${preload}" --smol`, preload),
+		).toBe(`--smol ${bunOptionsWithPreload(undefined, preload)}`);
+		expect(
+			claudeSettingsCarryPreload({ env: { BUN_OPTIONS: options } }, preload),
+		).toBe(true);
+		const result = Bun.spawnSync([process.execPath, main], {
+			cwd: root,
+			env: { ...process.env, BUN_OPTIONS: options },
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout.toString()).toBe("PRELOAD_RAN\nMAIN_RAN\n");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
 });

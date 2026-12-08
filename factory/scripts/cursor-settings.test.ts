@@ -73,3 +73,51 @@ test("malformed hooks fail without changing the original", async () => {
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("the guard check requires every event to carry the failClosed guard", () => {
+	const root = "/skills/_factory";
+	const command = cursorHookCommand(root);
+	const good = mergeCursorMutationHook({}, command);
+	expect(cursorHooksContainGuard(good, root)).toBe(true);
+	const hooks = good.hooks as Record<string, unknown[]>;
+	const missing = structuredClone(good);
+	(missing.hooks as Record<string, unknown[]>).preToolUse = [
+		{ command: "other" },
+	];
+	expect(cursorHooksContainGuard(missing, root)).toBe(false);
+	const open = structuredClone(good);
+	(open.hooks as Record<string, unknown[]>).beforeMCPExecution = [{ command }];
+	expect(cursorHooksContainGuard(open, root)).toBe(false);
+	expect(hooks.beforeShellExecution).toHaveLength(1);
+	expect(cursorHooksContainGuard({ ...good, version: 2 }, root)).toBe(false);
+});
+
+test("reinstall repairs an existing guard entry that lacks failClosed", async () => {
+	const root = await mkdtemp(join(tmpdir(), "cursor-settings-repair-"));
+	try {
+		const hooks = join(root, "hooks.json");
+		const factory = join(root, "factory");
+		const command = cursorHookCommand(factory);
+		await writeFile(
+			hooks,
+			JSON.stringify({
+				version: 1,
+				hooks: {
+					beforeShellExecution: [{ command, failClosed: true }],
+					beforeMCPExecution: [{ command }],
+					preToolUse: [{ command, failClosed: false }],
+				},
+			}),
+		);
+		await installCursorMutationHook(hooks, factory, join(root, "evidence"));
+		const persisted = JSON.parse(await readFile(hooks, "utf8")) as {
+			hooks: Record<string, unknown[]>;
+		};
+		expect(cursorHooksContainGuard(persisted, factory)).toBe(true);
+		for (const entries of Object.values(persisted.hooks)) {
+			expect(entries).toEqual([{ command, failClosed: true }]);
+		}
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
