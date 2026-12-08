@@ -3,8 +3,11 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -210,14 +213,23 @@ test("the plan mounts only the worktree, its git data, the state, and the pack",
 		join(common, "config"),
 		join(common, "hooks"),
 		join(common, "info"),
+		join(common, "packed-refs"),
 		join(gitDir, "commondir"),
 		join(gitDir, "gitdir"),
 		join(gitDir, "config.worktree"),
 		join(r.worktree, ".git"),
+		join(common, "HEAD"),
+		join(common, "index"),
+		join(common, "refs", "heads", "main"),
+		join(common, "refs", "replace"),
 	];
 	expect(pairs(p.create, "--volume")).toEqual([
 		`${r.worktree}:${r.worktree}:rw`,
 		`${common}:${common}:rw`,
+		`${common}/worktrees:${common}/worktrees:ro`,
+		`${gitDir}:${gitDir}:rw`,
+		`${common}/refs:${common}/refs:rw`,
+		`${common}/refs/heads:${common}/refs/heads:rw`,
 		...readOnly.map((path) => `${path}:${path}:ro`),
 		`${r.state}:${r.state}:ro`,
 		`${workers}:${workers}:rw`,
@@ -430,6 +442,9 @@ test("a worker can commit but every path that could make the host run code throu
 	expect(volumes.filter((volume) => volume.endsWith(":rw"))).toEqual([
 		`${r.worktree}:${r.worktree}:rw`,
 		`${common}:${common}:rw`,
+		`${join(common, "worktrees", "wt")}:${join(common, "worktrees", "wt")}:rw`,
+		`${join(common, "refs")}:${join(common, "refs")}:rw`,
+		`${join(common, "refs", "heads")}:${join(common, "refs", "heads")}:rw`,
 		`${join(r.state, "workers", "run-7")}:${join(r.state, "workers", "run-7")}:rw`,
 	]);
 });
@@ -440,4 +455,227 @@ test("the plan refuses a worktree whose git directory was redirected outside the
 	mkdirSync(fake);
 	writeFileSync(join(r.worktree, ".git"), `gitdir: ${fake}\n`);
 	expect(() => plan(r)).toThrow();
+});
+
+function readOnlyVolumes(p: ReturnType<typeof plan>): string[] {
+	return pairs(p.create, "--volume")
+		.filter((volume) => volume.endsWith(":ro"))
+		.map((volume) => volume.slice(0, volume.indexOf(":")));
+}
+
+test("the worktrees folder is read-only, the worker's own git directory is writable, and its links are read-only again", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	git(r.root, "worktree", "add", "--quiet", "--detach", join(r.base, "sib"));
+	const own = join(r.base, "own");
+	git(r.root, "worktree", "add", "--quiet", "-b", "feature", own);
+	const volumes = pairs(plan({ ...r, worktree: own }).create, "--volume");
+	const worktrees = join(common, "worktrees");
+	const gitDir = join(worktrees, "own");
+	const at = (volume: string) => volumes.indexOf(volume);
+	expect(at(`${common}:${common}:rw`)).toBe(1);
+	expect(at(`${worktrees}:${worktrees}:ro`)).toBe(2);
+	expect(at(`${gitDir}:${gitDir}:rw`)).toBe(3);
+	for (const name of ["commondir", "gitdir", "config.worktree"]) {
+		const path = join(gitDir, name);
+		expect(at(`${path}:${path}:ro`)).toBeGreaterThan(3);
+	}
+	expect(volumes.some((v) => v.startsWith(join(worktrees, "sib")))).toBe(false);
+	const ro = readOnlyVolumes(plan({ ...r, worktree: own }));
+	expect(ro).toEqual(
+		expect.arrayContaining([
+			join(common, "HEAD"),
+			join(common, "index"),
+			join(common, "refs", "heads", "main"),
+		]),
+	);
+	expect(ro).not.toContain(join(common, "refs", "heads", "feature"));
+	expect(ro.some((path) => path.startsWith(join(common, "objects")))).toBe(
+		false,
+	);
+});
+
+test("a traversal in origin/HEAD is refused instead of mounting a host file", () => {
+	const r = repo();
+	const remotes = join(r.root, ".git", "refs", "remotes", "origin");
+	mkdirSync(remotes, { recursive: true });
+	writeFileSync(
+		join(remotes, "HEAD"),
+		"ref: refs/remotes/origin/../../../../etc/hostname\n",
+	);
+	expect(() => plan(r)).toThrow("unsafe branch");
+	writeFileSync(join(remotes, "HEAD"), "ref: refs/heads/../../config\n");
+	expect(() => plan(r)).toThrow("refusing to trust");
+});
+
+test("a symbolic link planted as a default-branch ref or shared HEAD is refused", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	const target = join(r.base, "host-secret");
+	writeFileSync(target, "secret\n");
+	symlinkSync(target, join(common, "refs", "heads", "master"));
+	expect(() => plan(r)).toThrow("symbolic link");
+	rmSync(join(common, "refs", "heads", "master"));
+	const remotes = join(common, "refs", "remotes", "origin");
+	mkdirSync(remotes, { recursive: true });
+	symlinkSync(target, join(remotes, "HEAD"));
+	expect(() => plan(r)).toThrow("not a regular file");
+});
+
+test("a packed default branch gets a loose ref file that is mounted read-only", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	const ref = join(common, "refs", "heads", "main");
+	git(r.root, "pack-refs", "--all");
+	expect(existsSync(ref)).toBe(false);
+	const ro = readOnlyVolumes(plan(r));
+	expect(readFileSync(ref, "utf8")).toMatch(/^[0-9a-f]{40,64}\n$/);
+	expect(ro).toContain(ref);
+	expect(ro).toContain(join(common, "packed-refs"));
+});
+
+test("a default branch named by origin/HEAD is protected even when it is not main", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	git(r.root, "branch", "trunk");
+	const remotes = join(common, "refs", "remotes", "origin");
+	mkdirSync(remotes, { recursive: true });
+	writeFileSync(join(remotes, "HEAD"), "ref: refs/remotes/origin/trunk\n");
+	expect(readOnlyVolumes(plan(r))).toContain(
+		join(common, "refs", "heads", "trunk"),
+	);
+});
+
+test("a worker checked out on a default branch is refused", () => {
+	const r = repo();
+	const gitDir = join(r.root, ".git", "worktrees", "wt");
+	writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+	expect(() => plan(r)).toThrow("default branch main");
+});
+
+test("a commit on the worker's own branch leaves every read-only git file unchanged", () => {
+	const r = repo();
+	git(r.root, "worktree", "add", "--quiet", "--detach", join(r.base, "sib"));
+	const files = readOnlyVolumes(plan(r)).filter((path) =>
+		statSync(path).isFile(),
+	);
+	expect(files).toContain(join(r.root, ".git", "refs", "heads", "main"));
+	const before = files.map((path) => readFileSync(path, "utf8"));
+	const sibHead = join(r.root, ".git", "worktrees", "sib", "HEAD");
+	const sibBefore = readFileSync(sibHead, "utf8");
+	git(r.worktree, "switch", "--quiet", "-c", "ticket");
+	writeFileSync(join(r.worktree, "change.txt"), "change\n");
+	git(r.worktree, "add", "change.txt");
+	git(r.worktree, "commit", "--quiet", "-m", "ticket change");
+	expect(files.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+	expect(readFileSync(sibHead, "utf8")).toBe(sibBefore);
+});
+
+function volumeIndex(p: ReturnType<typeof plan>, path: string, mode: string) {
+	return pairs(p.create, "--volume").indexOf(`${path}:${path}:${mode}`);
+}
+
+test("every folder above a protected ref is pinned read-write before the ref is mounted read-only", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	git(r.root, "branch", "release/x");
+	const remotes = join(common, "refs", "remotes", "origin");
+	mkdirSync(remotes, { recursive: true });
+	writeFileSync(join(remotes, "HEAD"), "ref: refs/remotes/origin/release/x\n");
+	const p = plan(r);
+	const refs = join(common, "refs");
+	const heads = join(refs, "heads");
+	for (const [file, parents] of [
+		[join(heads, "main"), [refs, heads]],
+		[join(heads, "release", "x"), [refs, heads, join(heads, "release")]],
+		[join(remotes, "HEAD"), [refs, join(refs, "remotes"), remotes]],
+	] as const) {
+		const ro = volumeIndex(p, file, "ro");
+		expect(ro).toBeGreaterThan(-1);
+		for (const parent of parents) {
+			const rw = volumeIndex(p, parent, "rw");
+			expect(rw).toBeGreaterThan(volumeIndex(p, common, "rw"));
+			expect(rw).toBeLessThan(ro);
+		}
+	}
+	expect(volumeIndex(p, join(common, "worktrees"), "rw")).toBe(-1);
+});
+
+test("a repository that stores refs in reftable is refused", () => {
+	const r = repo();
+	git(r.root, "config", "extensions.refStorage", "reftable");
+	const [major = 0, minor = 0] = Bun.spawnSync(["git", "--version"])
+		.stdout.toString()
+		.replace(/^git version /, "")
+		.split(".")
+		.map(Number);
+	const reachesCheck = major < 2 || (major === 2 && minor < 45);
+	// From 2.45 git itself rejects a version 0 repository that names a ref
+	// storage, so the plan fails earlier on git's own error.
+	expect(() => plan(r)).toThrow(
+		reachesCheck
+			? /refs as files/
+			: /refs as files|not a git checkout|not a worktree top level/,
+	);
+});
+
+test("a symbolic link planted as the shared HEAD or index is refused", () => {
+	for (const name of ["HEAD", "index"]) {
+		const r = repo();
+		const path = join(r.root, ".git", name);
+		const copy = join(r.base, `${name}-copy`);
+		writeFileSync(copy, readFileSync(path));
+		rmSync(path);
+		symlinkSync(copy, path);
+		expect(() => plan(r)).toThrow(/symbolic link|not a git checkout/);
+	}
+});
+
+test("a packed default branch under a symlinked refs/heads is refused before any folder is made", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	git(r.root, "branch", "release/x");
+	git(r.root, "pack-refs", "--all");
+	const remotes = join(common, "refs", "remotes", "origin");
+	mkdirSync(remotes, { recursive: true });
+	writeFileSync(join(remotes, "HEAD"), "ref: refs/remotes/origin/release/x\n");
+	const outside = join(r.base, "outside");
+	mkdirSync(outside);
+	rmSync(join(common, "refs", "heads"), { recursive: true });
+	symlinkSync(outside, join(common, "refs", "heads"));
+	expect(() => plan(r)).toThrow("symbolic link");
+	expect(existsSync(join(outside, "release"))).toBe(false);
+});
+
+test("refs/replace is mounted read-only inside a pinned refs folder, and a symlinked one is refused", () => {
+	const r = repo();
+	const common = join(r.root, ".git");
+	const refs = join(common, "refs");
+	const replace = join(refs, "replace");
+	rmSync(replace, { recursive: true, force: true });
+	const p = plan(r);
+	expect(statSync(replace).isDirectory()).toBe(true);
+	const ro = volumeIndex(p, replace, "ro");
+	expect(ro).toBeGreaterThan(-1);
+	expect(volumeIndex(p, refs, "rw")).toBeGreaterThan(-1);
+	expect(volumeIndex(p, refs, "rw")).toBeLessThan(ro);
+	rmSync(replace, { recursive: true });
+	const outside = join(r.base, "outside-replace");
+	mkdirSync(outside);
+	symlinkSync(outside, replace);
+	expect(() => plan(r)).toThrow("symbolic link");
+});
+
+test("packed-refs is created and mounted read-only even in a fresh repository", () => {
+	const r = repo();
+	const packed = join(r.root, ".git", "packed-refs");
+	rmSync(packed, { force: true });
+	const p = plan(r);
+	expect(statSync(packed).isFile()).toBe(true);
+	expect(volumeIndex(p, packed, "ro")).toBeGreaterThan(-1);
+	git(r.worktree, "switch", "--quiet", "-c", "ticket");
+	writeFileSync(join(r.worktree, "change.txt"), "change\n");
+	git(r.worktree, "add", "change.txt");
+	git(r.worktree, "commit", "--quiet", "-m", "ticket change");
+	expect(readFileSync(packed, "utf8")).toBe("");
 });
