@@ -1,9 +1,11 @@
-import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
 import {
 	mkdir,
 	mkdtemp,
 	readFile,
+	readdir,
 	rm,
 	stat,
 	writeFile,
@@ -1228,5 +1230,80 @@ describe("a needs-validation acknowledgement is an ordinary Approvals line", () 
 			OLDER_APPROVAL,
 			ACKNOWLEDGEMENT,
 		]);
+	});
+});
+
+describe("atomic lock owner record", () => {
+	test("acquiring the lock publishes a complete owner.json and no temp file", async () => {
+		await withRoot(async (root) => {
+			const original = fsp.rename;
+			let observed: { files: string[]; owner: unknown } | undefined;
+			const spy = spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+				await original(from, to);
+				if (String(to).endsWith("owner.json")) {
+					const dir = lockDir(root, "atomic");
+					observed = {
+						files: await readdir(dir),
+						owner: JSON.parse(await readFile(join(dir, "owner.json"), "utf8")),
+					};
+				}
+			});
+			try {
+				await writeLedger(root, "atomic", -1, markdown(0));
+			} finally {
+				spy.mockRestore();
+			}
+			expect(observed?.files).toEqual(["owner.json"]);
+			expect(observed?.owner).toMatchObject({
+				pid: process.pid,
+				host: hostname(),
+			});
+			expect(await lockPresent(root, "atomic")).toBe(false);
+		});
+	});
+
+	test("a failed owner rename leaves no temp file and no stale lock", async () => {
+		await withRoot(async (root) => {
+			let tempPath = "";
+			const spy = spyOn(fsp, "rename").mockImplementation(async (from) => {
+				tempPath = String(from);
+				throw new Error("rename failed");
+			});
+			try {
+				await expect(
+					writeLedger(root, "failing", -1, markdown(0)),
+				).rejects.toThrow("rename failed");
+			} finally {
+				spy.mockRestore();
+			}
+			expect(tempPath).toMatch(/owner\.\d+\..+\.tmp$/);
+			await expect(stat(tempPath)).rejects.toThrow();
+			expect(await lockPresent(root, "failing")).toBe(false);
+		});
+	});
+
+	test("a failed owner write leaves no stale lock", async () => {
+		await withRoot(async (root) => {
+			const spy = spyOn(fsp, "writeFile").mockRejectedValue(
+				new Error("disk full"),
+			);
+			try {
+				await expect(
+					writeLedger(root, "full", -1, markdown(0)),
+				).rejects.toThrow("disk full");
+			} finally {
+				spy.mockRestore();
+			}
+			expect(await lockPresent(root, "full")).toBe(false);
+		});
+	});
+
+	test("recovery stays fail-closed on a corrupt owner.json", async () => {
+		await withRoot(async (root) => {
+			await plantOwner(root, "corrupt", "unreadable");
+			const result = await recoverLock(root, "corrupt");
+			expect(result.cleared).toBe(false);
+			expect(await lockPresent(root, "corrupt")).toBe(true);
+		});
 	});
 });
