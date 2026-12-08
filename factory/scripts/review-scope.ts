@@ -10,6 +10,7 @@ import {
 	type ReviewableDiff,
 	measureReviewableDiff,
 } from "./review-fanout";
+import { safeGitArgv } from "./safe-git";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const REVIEW_SCOPE_INVOCATION =
@@ -122,11 +123,14 @@ export function decideReviewScope(input: ScopeInput): ReviewScope {
 }
 
 function git(cwd: string, args: string[]): { code: number; stdout: string } {
-	const proc = Bun.spawnSync(["git", "-c", "core.quotepath=false", ...args], {
-		cwd,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const proc = Bun.spawnSync(
+		safeGitArgv(["-c", "core.quotepath=false", ...args]),
+		{
+			cwd,
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
 	return { code: proc.exitCode ?? 1, stdout: proc.stdout.toString() };
 }
 

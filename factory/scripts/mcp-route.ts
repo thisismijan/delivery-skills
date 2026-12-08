@@ -4,6 +4,7 @@ import {
 	type McpFamilyCatalogue,
 } from "./mcp-catalogues";
 import type { McpInventory, McpToolRecord } from "./mcp-inventory";
+import { safeGitArgv } from "./safe-git";
 
 export type McpTransport = "mcp" | "unavailable";
 
@@ -124,7 +125,7 @@ export function parseRepositoryIdentity(
 export async function repositoryIdentity(
 	repositoryRoot: string,
 ): Promise<RepositoryIdentity | null> {
-	const proc = Bun.spawn(["git", "remote", "get-url", "origin"], {
+	const proc = Bun.spawn(safeGitArgv(["remote", "get-url", "origin"]), {
 		cwd: repositoryRoot,
 		stdout: "pipe",
 		stderr: "ignore",

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { GROOM_ROOT } from "./groom-paths";
+import { safeGitArgv } from "./safe-git";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const EXPLORER_HEAD_INVOCATION = "scripts/explorer-context.ts head <repoRoot>";
@@ -21,11 +22,14 @@ export interface ExplorerContext {
 const SHA = /^[0-9a-f]{40}$/;
 
 function git(repoRoot: string, args: string[]): { code: number; out: string } {
-	const proc = Bun.spawnSync(["git", "-c", "core.quotepath=false", ...args], {
-		cwd: repoRoot,
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const proc = Bun.spawnSync(
+		safeGitArgv(["-c", "core.quotepath=false", ...args]),
+		{
+			cwd: repoRoot,
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
 	return { code: proc.exitCode ?? 1, out: proc.stdout.toString() };
 }
 

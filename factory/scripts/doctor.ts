@@ -22,6 +22,7 @@ import {
 	type RuntimeManifest,
 	loadRuntimeManifest,
 } from "./runtime-manifest";
+import { safeGitArgv } from "./safe-git";
 import {
 	SANDBOX_PATH,
 	SANDBOX_REAP_INVOCATION,
@@ -407,7 +408,7 @@ export async function runDoctor(options: {
 	}
 
 	const inGit = await commandWorks(
-		["git", "rev-parse", "--is-inside-work-tree"],
+		safeGitArgv(["rev-parse", "--is-inside-work-tree"]),
 		options.cwd,
 	);
 	checks.push(

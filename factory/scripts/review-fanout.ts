@@ -2,6 +2,7 @@ import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
 import type { ReviewBreadth } from "./levels";
+import { safeGitArgv } from "./safe-git";
 
 export const REVIEW_LENSES = [
 	"correctness-security",
@@ -586,8 +587,7 @@ async function gitChangedFiles(
 	head: string,
 ): Promise<ChangedFiles> {
 	const proc = Bun.spawn(
-		[
-			"git",
+		safeGitArgv([
 			"-c",
 			"core.quotepath=false",
 			"diff",
@@ -595,7 +595,7 @@ async function gitChangedFiles(
 			"-z",
 			"--no-renames",
 			`${from}...${head}`,
-		],
+		]),
 		{ stdout: "pipe", stderr: "pipe" },
 	);
 	const [out, err, code] = await Promise.all([
@@ -637,10 +637,13 @@ function splitEarlier(
 }
 
 async function gitNumstat(base: string, head: string): Promise<string> {
-	const proc = Bun.spawn(["git", "diff", "--numstat", `${base}...${head}`], {
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const proc = Bun.spawn(
+		safeGitArgv(["diff", "--numstat", `${base}...${head}`]),
+		{
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
 	const [out, err, code] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
