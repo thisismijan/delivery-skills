@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	CONCURRENCY_CONFLICT_EXIT_CODE,
+	ConcurrencyConflict,
+} from "./ledger-store";
 import {
 	appendUsage,
 	assertSafeRunId,
@@ -14,7 +18,11 @@ import {
 	raiseCeiling,
 	readSpend,
 	recordCheckpoint,
+	recoverSpendLock,
+	spendPath,
+	unmeasuredDispatches,
 	usageCapabilityAvailable,
+	writeAtomic,
 	writeSpend,
 } from "./run-spend";
 
@@ -52,12 +60,93 @@ describe("run spend accumulator", () => {
 			createSpendRecord({ runId: "r", limit: 10, unit: "usd" }),
 			{ tier: "frontier" },
 		);
-		expect(record.spent).toBe(3);
+		expect(record.spent).toBe(0);
 		expect(record.source).toBe("dispatch-estimate");
-		expect(record.entries[0]?.label).toMatch(/dispatch estimate/i);
-		expect(formatSpendBrief(checkBudget(record, "report"))).not.toMatch(
-			/host-billed|billed total/i,
+		expect(record.dispatchesByTier.frontier).toBe(1);
+		expect(record.entries[0]?.label).toMatch(/dispatch count only/i);
+		expect(unmeasuredDispatches(record)).toBe(1);
+		const report = formatSpendBrief(checkBudget(record, "report"));
+		expect(report).not.toMatch(/host-billed|billed total/i);
+		expect(report).toMatch(/1 dispatch\(es\) have no measured usd figure/);
+	});
+
+	test("enforce fails closed on a usd budget with unmeasured dispatches", () => {
+		const record = appendUsage(
+			createSpendRecord({ runId: "r", limit: 10, unit: "usd" }),
+			{ tier: "standard" },
 		);
+		const gate = checkBudget(record, "enforce");
+		expect(gate).toMatchObject({
+			action: "pause",
+			kind: "unmeasured",
+			status: "[paused: budget]",
+			unmeasuredDispatches: 1,
+		});
+		const brief = formatSpendBrief(gate);
+		expect(brief).toMatch(
+			/1 dispatch\(es\) have no measured usd figure; cannot enforce a usd budget without host usage/,
+		);
+		expect(brief).toMatch(
+			/Continue with unmeasured dispatches \(`scripts\/run-spend\.ts confirm <repo-root> <run-id>`\), or stop\?/,
+		);
+		expect(
+			preflightBatch(record, "enforce", [], { usageAvailable: true }),
+		).toMatchObject({ action: "pause", kind: "unmeasured" });
+		const checkpointed = recordCheckpoint(
+			record,
+			gate as Extract<typeof gate, { action: "pause" }>,
+		);
+		expect(checkpointed.checkpoints.at(-1)?.kind).toBe("unmeasured");
+		expect(
+			recordCheckpoint(
+				checkpointed,
+				gate as Extract<typeof gate, { action: "pause" }>,
+			),
+		).toBe(checkpointed);
+	});
+
+	test("confirm clears only the unmeasured dispatches seen so far", () => {
+		let record = appendUsage(
+			createSpendRecord({ runId: "r", limit: 10, unit: "usd" }),
+			{ tier: "standard" },
+		);
+		record = confirmContinuation(record);
+		expect(record.unmeasuredAcknowledged).toBe(1);
+		expect(record.softArmed).toBe(true);
+		expect(checkBudget(record, "enforce")).toEqual({ action: "continue" });
+		expect(preflightBatch(record, "enforce", ["frontier"])).toEqual({
+			action: "continue",
+		});
+		record = appendUsage(record, { tier: "lens" });
+		expect(checkBudget(record, "enforce")).toMatchObject({
+			action: "pause",
+			kind: "unmeasured",
+			unmeasuredDispatches: 1,
+		});
+		record = appendUsage(confirmContinuation(record), {
+			tier: "standard",
+			usage: { costUsd: 6 },
+		});
+		expect(checkBudget(record, "enforce")).toMatchObject({
+			action: "pause",
+			kind: "soft",
+		});
+	});
+
+	test("unmeasured dispatches do not change a measured source", () => {
+		const base = createSpendRecord({ runId: "r", limit: 10, unit: "usd" });
+		const measuredFirst = appendUsage(
+			appendUsage(base, { tier: "standard", usage: { costUsd: 1 } }),
+			{ tier: "standard" },
+		);
+		expect(measuredFirst.source).toBe("host-cost");
+		const unmeasuredFirst = appendUsage(appendUsage(base, { tier: "lens" }), {
+			tier: "standard",
+			usage: { costUsd: 1 },
+		});
+		expect(unmeasuredFirst.source).toBe("host-cost");
+		expect(unmeasuredFirst.spent).toBe(1);
+		expect(unmeasuredDispatches(unmeasuredFirst)).toBe(1);
 	});
 
 	test("soft pause fires once until the ceiling rises", () => {
@@ -135,12 +224,164 @@ describe("run spend accumulator", () => {
 		expect(formatSpendBrief(gate)).toMatch(/batch of 18/);
 	});
 
+	test("tokens unit never absorbs dispatch estimates", () => {
+		const record = appendUsage(
+			createSpendRecord({ runId: "r", limit: 100, unit: "tokens" }),
+			{ tier: "frontier" },
+		);
+		expect(record.spent).toBe(0);
+		const measured = appendUsage(record, {
+			tier: "standard",
+			usage: { inputTokens: 10, outputTokens: 5 },
+		});
+		expect(measured.spent).toBe(15);
+	});
+
+	test("preflight never compares dispatch counts to usd or tokens ceilings", () => {
+		const tiers = Array.from({ length: 18 }, () => "frontier" as const);
+		for (const unit of ["usd", "tokens"] as const) {
+			const record = createSpendRecord({ runId: "r", limit: 5, unit });
+			expect(
+				preflightBatch(record, "enforce", tiers, { usageAvailable: true }),
+			).toEqual({ action: "continue" });
+			const unpriced = preflightBatch(record, "enforce", tiers);
+			expect(unpriced).toMatchObject({
+				action: "pause",
+				kind: "unmeasured",
+				batchCount: 18,
+			});
+			expect(unpriced).not.toHaveProperty("batchEstimate");
+			expect(preflightBatch(record, "report", tiers).action).toBe("report");
+		}
+		const over = appendUsage(
+			createSpendRecord({ runId: "r", limit: 5, unit: "usd" }),
+			{ tier: "standard", usage: { costUsd: 6 } },
+		);
+		expect(preflightBatch(over, "enforce", tiers)).toMatchObject({
+			action: "pause",
+			kind: "hard",
+		});
+	});
+
+	test("a held lock fails closed without overwriting the spend file", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-lock-"));
+		const created = createSpendRecord({
+			runId: "LOCK-1",
+			limit: 5,
+			unit: "dispatches",
+		});
+		const first = await writeSpend(root, "LOCK-1", 0, created);
+		const lockDir = `${spendPath(root, "LOCK-1")}.lock`;
+		await mkdir(lockDir);
+		await writeFile(
+			join(lockDir, "owner.json"),
+			JSON.stringify({ pid: 4242, host: "other-host", timestamp: "x" }),
+		);
+		const updated = appendUsage(first, { tier: "standard" });
+		const held = writeSpend(root, "LOCK-1", 0, updated);
+		await expect(held).rejects.toBeInstanceOf(ConcurrencyConflict);
+		await expect(held).rejects.toThrow(
+			/locked by another writer \(pid 4242 on other-host/,
+		);
+		expect(await readSpend(root, "LOCK-1")).toMatchObject({
+			generation: 0,
+			spent: 0,
+		});
+		await rm(lockDir, { recursive: true });
+		const second = await writeSpend(root, "LOCK-1", 0, updated);
+		expect(second.generation).toBe(1);
+		expect(await Bun.file(lockDir).exists()).toBe(false);
+	});
+
+	test("recover clears only a dead owner's spend lock on this host", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-recover-"));
+		expect(await recoverSpendLock(root, "REC-1")).toEqual({
+			cleared: false,
+			reason: "no lock",
+		});
+		const lockDir = `${spendPath(root, "REC-1")}.lock`;
+		await mkdir(lockDir, { recursive: true });
+		expect((await recoverSpendLock(root, "REC-1")).reason).toBe(
+			"owner record is unreadable",
+		);
+		const owner = { pid: 4242, host: hostname(), timestamp: "t" };
+		await writeFile(join(lockDir, "owner.json"), JSON.stringify(owner));
+		const alive = await recoverSpendLock(root, "REC-1", {
+			isAlive: () => true,
+		});
+		expect(alive).toMatchObject({ cleared: false, owner });
+		expect(await Bun.file(join(lockDir, "owner.json")).exists()).toBe(true);
+		await writeFile(
+			join(lockDir, "owner.json"),
+			JSON.stringify({ ...owner, host: "elsewhere" }),
+		);
+		expect(
+			(await recoverSpendLock(root, "REC-1", { isAlive: () => false })).cleared,
+		).toBe(false);
+		await writeFile(join(lockDir, "owner.json"), JSON.stringify(owner));
+		const dead = await recoverSpendLock(root, "REC-1", {
+			isAlive: () => false,
+		});
+		expect(dead).toMatchObject({ cleared: true, owner });
+		expect(await Bun.file(join(lockDir, "owner.json")).exists()).toBe(false);
+	});
+
+	test("a lock held by a dead local writer points at recover", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-dead-"));
+		const first = await writeSpend(
+			root,
+			"DEAD-1",
+			0,
+			createSpendRecord({ runId: "DEAD-1", limit: 5, unit: "dispatches" }),
+		);
+		const finished = Bun.spawn(["true"]);
+		await finished.exited;
+		const lockDir = `${spendPath(root, "DEAD-1")}.lock`;
+		await mkdir(lockDir);
+		await writeFile(
+			join(lockDir, "owner.json"),
+			JSON.stringify({ pid: finished.pid, host: hostname(), timestamp: "t" }),
+		);
+		await expect(
+			writeSpend(root, "DEAD-1", 0, appendUsage(first, { tier: "lens" })),
+		).rejects.toThrow(
+			/inactive owner pid .*run scripts\/run-spend\.ts recover/,
+		);
+	});
+
+	test("a failed atomic write leaves no temp file", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-tmp-"));
+		const target = join(root, "occupied");
+		await mkdir(join(target, "child"), { recursive: true });
+		await expect(writeAtomic(target, "{}")).rejects.toThrow();
+		expect(await Bun.file(`${target}.${process.pid}.tmp`).exists()).toBe(false);
+	});
+
+	test("plan estimate rejects invalid stage counts", () => {
+		for (const stages of [Number.NaN, -1, 1.5]) {
+			expect(() =>
+				estimateFromPlan({ ticketCount: 1, level: "standard", stages }),
+			).toThrow(/stages must be a whole number/);
+		}
+	});
+
+	test("plan estimate max never falls below min", () => {
+		const estimate = estimateFromPlan({
+			ticketCount: 3,
+			level: "standard",
+			stages: 0,
+		});
+		expect(estimate.workerCount.max).toBeGreaterThanOrEqual(
+			estimate.workerCount.min,
+		);
+	});
+
 	test("durable writes are generation-checked", async () => {
 		const root = await mkdtemp(join(tmpdir(), "run-spend-"));
 		const created = createSpendRecord({
 			runId: "LOCAL-1",
 			limit: 5,
-			unit: "tokens",
+			unit: "dispatches",
 		});
 		const first = await writeSpend(root, "LOCAL-1", 0, created);
 		expect(first.generation).toBe(0);
@@ -149,9 +390,9 @@ describe("run spend accumulator", () => {
 			"utf8",
 		);
 		expect(JSON.parse(raw).limit).toBe(5);
-		await expect(writeSpend(root, "LOCAL-1", 5, first)).rejects.toThrow(
-			/stale spend generation/,
-		);
+		const stale = writeSpend(root, "LOCAL-1", 5, first);
+		await expect(stale).rejects.toBeInstanceOf(ConcurrencyConflict);
+		await expect(stale).rejects.toThrow(/stale spend generation/);
 		const updated = appendUsage(first, { tier: "lens" });
 		const second = await writeSpend(root, "LOCAL-1", 0, updated);
 		expect(second.generation).toBe(1);
@@ -307,6 +548,106 @@ describe("run spend CLI", () => {
 		expect(JSON.parse(raised.stdout).approvedCeiling).toBe(4);
 		const after = await readSpend(root, "LOCAL-1");
 		expect(after?.softArmed).toBe(true);
+	});
+
+	test("a held spend lock exits with the concurrency conflict code", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-cli-"));
+		const env = {
+			BUDGET_MODE: "enforce",
+			BUDGET_LIMIT: "10",
+			BUDGET_UNIT: "dispatches",
+			DELIVERY_STATE_ROOT: root,
+		};
+		expect(
+			(await runCli(["record", root, "LOCAL-1", "standard"], env)).code,
+		).toBe(0);
+		await mkdir(`${spendPath(root, "LOCAL-1")}.lock`);
+		const blocked = await runCli(["record", root, "LOCAL-1", "standard"], env);
+		expect(blocked.code).toBe(CONCURRENCY_CONFLICT_EXIT_CODE);
+		expect(blocked.stderr).toMatch(/locked by another writer/);
+		expect(await readSpend(root, "LOCAL-1")).toMatchObject({ spent: 1 });
+	});
+
+	test("enforce preflight on a usd budget pauses without host usage", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-cli-"));
+		const result = await runCli(
+			["preflight-batch", root, "LOCAL-1", '["standard","frontier"]'],
+			{
+				BUDGET_MODE: "enforce",
+				BUDGET_LIMIT: "5",
+				BUDGET_UNIT: "usd",
+				DELIVERY_STATE_ROOT: root,
+				FACTORY_ROOT: join(root, "no-factory"),
+			},
+		);
+		expect(result.code).toBe(0);
+		const body = JSON.parse(result.stdout);
+		expect(body).toMatchObject({
+			action: "pause",
+			kind: "unmeasured",
+			batchCount: 2,
+		});
+		expect(body.brief).toMatch(
+			/cannot enforce a usd budget without host usage/,
+		);
+	});
+
+	test("estimate refuses a non-numeric or empty stage count", async () => {
+		for (const stages of ["abc", "", "1.5", "-1"]) {
+			const result = await runCli(["estimate", "2", "standard", stages]);
+			expect(result.code).toBe(2);
+			expect(result.stderr).toMatch(/stages must be a whole number/);
+			expect(result.stdout).toBe("");
+		}
+	});
+
+	test("confirm clears an unmeasured pause until the next unmeasured dispatch", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-cli-"));
+		const env = {
+			BUDGET_MODE: "enforce",
+			BUDGET_LIMIT: "10",
+			BUDGET_UNIT: "usd",
+			DELIVERY_STATE_ROOT: root,
+		};
+		expect(
+			(await runCli(["record", root, "LOCAL-1", "standard"], env)).code,
+		).toBe(0);
+		const paused = await runCli(["check", root, "LOCAL-1"], env);
+		const pausedBody = JSON.parse(paused.stdout);
+		expect(pausedBody).toMatchObject({ action: "pause", kind: "unmeasured" });
+		expect(pausedBody.brief).toContain(
+			"scripts/run-spend.ts confirm <repo-root> <run-id>",
+		);
+		await runCli(["check", root, "LOCAL-1"], env);
+		const afterRepeat = await readSpend(root, "LOCAL-1");
+		expect(
+			afterRepeat?.checkpoints.filter((c) => c.kind === "unmeasured").length,
+		).toBe(1);
+		const confirmed = await runCli(["confirm", root, "LOCAL-1"], env);
+		expect(confirmed.code).toBe(0);
+		const resumed = await runCli(["check", root, "LOCAL-1"], env);
+		expect(JSON.parse(resumed.stdout)).toMatchObject({ action: "continue" });
+		expect((await runCli(["record", root, "LOCAL-1", "lens"], env)).code).toBe(
+			0,
+		);
+		const again = await runCli(["check", root, "LOCAL-1"], env);
+		expect(JSON.parse(again.stdout)).toMatchObject({
+			action: "pause",
+			kind: "unmeasured",
+			unmeasuredDispatches: 1,
+		});
+	});
+
+	test("recover reports a missing spend lock", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-cli-"));
+		const result = await runCli(["recover", root, "LOCAL-1"], {
+			DELIVERY_STATE_ROOT: root,
+		});
+		expect(result.code).toBe(0);
+		expect(JSON.parse(result.stdout)).toEqual({
+			cleared: false,
+			reason: "no lock",
+		});
 	});
 
 	test("record accepts a usage JSON file for host cost", async () => {
