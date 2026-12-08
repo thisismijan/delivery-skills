@@ -24,10 +24,46 @@ merge, close tickets, or move tickets outside `board-status.ts sync`.
 
 Without a sandbox, parallel workers run in separate git worktrees on the host.
 With a confirmed `.delivery/sandbox.json`, each worker runs in a container that
-mounts only its worktree, its git data, and the run's journal folder, with the
-shared git config, hooks, and info read-only. The coordinator runs git on a
-worker's worktree only with filesystem monitors and hooks disabled, so a
-worker cannot plant a program for the host to run.
+mounts only its worktree, its git data, and the run's journal folder. The
+coordinator runs git on a worker's worktree only with filesystem monitors and
+hooks disabled, so a worker cannot plant a program for the host to run.
+
+The sandbox plan refuses to start a worker when:
+
+- A mount source is a symbolic link.
+- A symbolic `HEAD` names an unsafe branch.
+- The worker is on a default branch.
+- The repository does not store refs as files.
+
+Read-only git paths, under the shared git directory unless noted:
+
+- `config`, `hooks`, `info`, and `packed-refs`. The plan creates an empty `packed-refs` when it is missing.
+- `modules`, `remotes`, and `rr-cache`, when they exist when the plan is made.
+- The shared `HEAD`, and the shared `index` when it exists.
+- `refs/replace/`. The plan creates it when it is missing, because a replace ref can make the main checkout read another commit as its default branch.
+- `refs/remotes/origin/HEAD`, when it exists.
+- The default-branch ref files: `refs/heads/main`, `refs/heads/master`, and the branches that the shared `HEAD` and `refs/remotes/origin/HEAD` name. A packed default branch first gets a loose ref file.
+- The whole `worktrees/` directory. Only the worker's own `worktrees/<name>` is mounted read-write on top.
+- In the worker's own `worktrees/<name>`: `commondir`, `gitdir`, and `config.worktree`.
+- The worktree's `.git` pointer file.
+
+Pinned folders: each folder between the shared git directory and a protected ref is mounted read-write onto itself. These are `refs`, `refs/heads`, `refs/remotes`, `refs/remotes/origin`, and the parent folders of a nested branch such as `release/x`. A worker cannot rename a pinned folder, so it cannot move a protected ref out of the way. It can still add its own branch refs in these folders.
+
+Writable git paths:
+
+- `objects/`.
+- The worker's own `worktrees/<name>` directory, apart from the files above.
+- The worker's own branch ref.
+
+Known limits of sharing the git directory with the main checkout:
+
+- `objects/` stays writable, including `objects/info/alternates`.
+- An optional path that does not exist when the plan is made is not protected.
+- Other feature branch refs stay writable.
+- `refs/remotes/origin/*` stays writable, apart from `HEAD`.
+- `logs/` stays writable.
+- The main checkout's in-progress state stays writable. This includes `MERGE_HEAD`, `rebase-merge/`, and `sequencer/`.
+- A worker can create a default branch that does not exist yet.
 
 Judging agents declare read-only tools. The Claude Code adapter installs the
 agents as native subagents whose tool lists the host enforces. The Cursor
