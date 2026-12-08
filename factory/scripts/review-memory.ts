@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { sanitizeHumanText } from "./human-text";
 import { EVIDENCE_TAIL_CHARS } from "./review-packet";
+import { safeGitArgv } from "./safe-git";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const REVIEW_MEMORY_RECORD_INVOCATION =
@@ -118,11 +119,14 @@ export function rejectionRef(key: string, title: string): string {
 
 function git(cwd: string, args: string[]): { code: number; stdout: string } {
 	try {
-		const proc = Bun.spawnSync(["git", "-c", "core.quotepath=false", ...args], {
-			cwd,
-			stdout: "pipe",
-			stderr: "pipe",
-		});
+		const proc = Bun.spawnSync(
+			safeGitArgv(["-c", "core.quotepath=false", ...args]),
+			{
+				cwd,
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
 		return { code: proc.exitCode ?? 1, stdout: proc.stdout.toString() };
 	} catch {
 		throw new Unusable(`${cwd} is not a usable directory.`);

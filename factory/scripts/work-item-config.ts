@@ -5,6 +5,7 @@ import { loadMcpInventory } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { REQUIRED_REPOSITORY_SETTINGS } from "./provider-contract";
 import { type RuntimeManifest, loadRuntimeManifest } from "./runtime-manifest";
+import { safeGitArgv } from "./safe-git";
 
 export const WORK_ITEM_CONFIG_PATH = ".delivery/work-items.json";
 export const LOCAL_WORK_ITEM_PROVIDER = "local-files";
@@ -99,7 +100,7 @@ export function workItemOptions(
 // or not a git repository. The selection file is gitignored, so a worktree never has its own copy.
 export function primaryCheckoutOf(repositoryRoot: string): string | null {
 	const result = Bun.spawnSync(
-		["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+		safeGitArgv(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
 		{ cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
 	);
 	if (result.exitCode !== 0) return null;
