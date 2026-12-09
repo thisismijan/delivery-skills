@@ -274,9 +274,9 @@ DELIVERY_LEVEL=max bun "$FACTORY_ROOT/scripts/config.ts"    # effective settings
 - Holdout review, the `/code-review-max` and `/mr-review` chain, and the
   frontier model for review.
 - Every review lens on a change that touches a sensitive surface (data,
-  contracts, config, auth, infrastructure), changes a dependency, is one-way,
-  or was not fully classified. `min` on an auth change gets the same four
-  lenses as `standard`.
+  contracts, config, auth, crypto, infrastructure), changes a dependency, is
+  one-way, or was not fully classified. `min` on an auth or crypto change gets
+  the same four lenses as `standard`.
 - Release-readiness lenses, the readiness GO and its rollback plan, and the
   land gate.
 - Fast models stay evaluation-only. `min` saves through parallelism, retries,
@@ -694,9 +694,10 @@ A model does not start when a script can already prove the outcome:
 - `/draft` skips the ticket assessor and feasibility analyst on a complete
   ordinary ticket, on recorded blockers, on a size warning, and when What to
   build or Acceptance criteria name authentication, authorization, secrets,
-  credentials, OAuth, OIDC, JWT, or a data, schema, or database migration.
-  After the specs exist, `generate-tasks.ts` writes `tasks.md` from the
-  scenarios so a model does not invent the task list
+  credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or
+  cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or
+  post-quantum. After the specs exist, `generate-tasks.ts` writes `tasks.md`
+  from the scenarios so a model does not invent the task list
 - `/address-comments` skips the comment assessor on resolved, empty,
   acknowledgement-only, mention-only, URL-only, and emoji-only notes, and on
   a suggestion already present in the file. A whole-body suggestion fence,
@@ -724,7 +725,7 @@ checkpoint.
 The correctness review pins the advertised model list, resolves the standard
 tier, then asks `review-fanout.ts` which lenses to start. A small reversible
 change is at most 2 files, fewer than 50 changed lines, a two-way door, and
-none of Data, Contract, Config, Auth, or Infra. That case runs correctness and
+none of Data, Contract, Config, Auth, Crypto, or Infra. That case runs correctness and
 security plus tests and specification. So does a contained change: reversible,
 at most 6 files and fewer than 400 lines, with no sensitive surface or
 dependency change. Larger, one-way, sensitive, or uncertain changes retain all
@@ -820,10 +821,13 @@ ambiguous match stops the run instead of guessing.
   shadow quality and savings as unevaluated until a paired benchmark has
   actually run. The paired-evidence generator hashes fixed inputs and managed
   trees, reads captured usage and gate results, and measures output size
-  instead of relying on hand-transcribed benchmark evidence. A skill
+  instead of relying on hand-transcribed benchmark evidence.   A skill
   improvement is judged on three runs per arm with the arms alternating,
   decided by medians and the number of runs clearing the bar, and only a
-  close call runs five. Fast catalogue
+  close call runs five. Plans may add an optional `heldOut` arm (every
+  held-out run must clear 90 percent with zero critical misses so improvements
+  do not overfit), `evalCases` with a non-empty rationale per case, and
+  `groundTruthVersion` parity across every arm. Fast catalogue
   models stay evaluation-only until representative-run scores for that exact
   candidate clear the 90 percent bar with at least five reversible cases and
   no critical misses, then `fast-dispatch.ts promote` with `--approve` of
@@ -876,16 +880,32 @@ ambiguous match stops the run instead of guessing.
   editing what it judges (see [`adapters/`](adapters/README.md) for which hosts
   do). The mutation guard still blocks merge, close, force-push, and tracker
   writes for every caller.
+- **Discovery checks shape, readiness, and baselines before grooming.** Stage 0
+  splits each credible direction into deterministic steps (plain code or
+  existing tools) and judgment steps before recommending one, checks external
+  build-readiness prerequisites (stopping at `Not ready` when unaccepted gaps
+  remain), and records `## Baseline` and `## Readiness` in the one-pager.
+- **Readiness names an owner, cutover plan, and baselines.** Release readiness
+  carries discovery baselines into its watch list, names an operational owner
+  with unilateral rollback authority without a meeting (or marks it to be
+  confirmed for a person), and states in-flight cutover handling for stateful
+  or one-way changes. Post-merge verification carries those baselines into its
+  Signals `Before` column and supports optional dark-launch verification on one
+  rubric without acting on dark-launch outputs.
 - **Retro teaches the engineering journey.** It writes a chronological
   postmortem covering the problem, attempted models, counterexamples, design
   evolution, final invariants, DSA complexity, and system-design trade-offs. It
   does not invent algorithmic depth when the change had none. It also shows
   where the tokens went, measured when the run recorded usage and otherwise by
-  cost drivers such as review rounds, repairs, and packet size, and lists
+  cost drivers such as review rounds, repairs, and packet size, alongside
+  read-only cross-run cost and drift trends (`cost-review.ts trends`), and lists
   savings to consider. When the host can export the run's session
   transcripts, it also shows where each session's tool output went: file
   reads, re-reads, test and command output, and host tool listings. A saving
-  never removes or weakens a gate or a review.
+  never removes or weakens a gate or a review. It also surfaces durable rulings
+  from grooming `decisions.md` and acknowledged `needs-validation` entries as
+  proposal or ticket text for `openspec/specs/`, ADRs, or runbooks, without
+  editing repository documentation during retro.
 
 ## Artifacts
 
