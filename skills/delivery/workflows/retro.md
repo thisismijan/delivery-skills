@@ -265,6 +265,12 @@ output, re-reads of a file already read, reads of a factory script's source,
 and host tool listings. It counts characters of tool output, not billed
 tokens. When no transcript can be exported, say so and skip it.
 
+Also run `bun "${FACTORY_ROOT}/scripts/cost-review.ts" trends <repoRoot>`. It is
+read-only. It lists the run ledgers under the state root's `runs/` folder,
+oldest first by their Created date, with each run's keys, review rounds, green
+gate repairs, papercuts, and measured tokens and cost per ticket, and the trend
+of each across runs.
+
 Present it in plain words, with no field names:
 
 - **Where the tokens went.** When measured figures exist, give the totals and
@@ -280,12 +286,23 @@ Present it in plain words, with no field names:
 - **What drove the cost.** The tickets with the most review rounds, repairs,
   or the largest packets, and the work scripts avoided.
 - **Savings to consider.** Each finding the script prints, with its evidence.
+- **Cross-run trends.** Show the runs oldest first, then say whether review
+  rounds, green gate repairs, papercuts, and measured cost per ticket are
+  drifting up, down, or flat, as the script prints them, next to the single-run
+  token cost. Say a run that recorded no token counts was not measured, and
+  show no token or cost figure for it. Never estimate a token figure. When fewer
+  than two runs can be compared, say a trend needs at least two runs. When the
+  script lists ledger files it could not read, name each unreadable ledger file
+  with its reason and count nothing from it. A trend is evidence only: it is
+  never a work item, a candidate, or a saving by itself, and a drift becomes a
+  proposal only through steps 7 and 8.
 
 A saving becomes a proposal like any other: it needs a class, the evidence,
 the fix level, and a proof from steps 7 and 8. It may make a step cheaper; it
 may never remove or weaken a gate, a review, a holdout, or a quality check, and
-a cheaper model needs a paired benchmark first. When the script fails, report
-the cost as not reviewed, with its message, and carry on.
+a cheaper model needs a paired benchmark first. When a script fails, report the
+cost as not reviewed, or the trends as not reviewed, with its message, and carry
+on.
 
 ### 12. Present
 
