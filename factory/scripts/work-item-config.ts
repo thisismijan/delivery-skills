@@ -1,7 +1,7 @@
 import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
-import { loadMcpInventory } from "./mcp-inventory";
+import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { REQUIRED_REPOSITORY_SETTINGS } from "./provider-contract";
 import { type RuntimeManifest, loadRuntimeManifest } from "./runtime-manifest";
@@ -169,8 +169,9 @@ export async function workItemSelectionStatus(
 				"confirm a work-item provider with /delivery init before starting lifecycle work",
 		};
 	}
+	const host = resolveHostId({ runtime });
 	const mcpProviders = trackerProvidersFromMcp(
-		routeMcpInventory(await loadMcpInventory(repositoryRoot)),
+		routeMcpInventory(await loadMcpInventory(repositoryRoot, host)),
 	);
 	if (
 		!workItemOptions(runtime, mcpProviders).some(
@@ -223,8 +224,9 @@ export async function configureWorkItemProvider(options: {
 	settings?: ProviderSettings;
 }): Promise<WorkItemSelection> {
 	const requested = ProviderSettings.parse(options.settings ?? {});
+	const host = resolveHostId({ runtime: options.runtime });
 	const mcpProviders = trackerProvidersFromMcp(
-		routeMcpInventory(await loadMcpInventory(options.repositoryRoot)),
+		routeMcpInventory(await loadMcpInventory(options.repositoryRoot, host)),
 	);
 	const available = workItemOptions(options.runtime, mcpProviders);
 	const selected = available.find((option) => option.id === options.providerId);
@@ -320,10 +322,14 @@ if (import.meta.main) {
 	const [command, first, second, third] = args;
 	try {
 		if (command === "options" && first) {
-			const inventory = await loadMcpInventory(process.cwd());
+			const runtime = await loadRuntimeManifest(first);
+			const inventory = await loadMcpInventory(
+				process.cwd(),
+				resolveHostId({ runtime }),
+			);
 			console.log(
 				formatOptions(
-					await loadRuntimeManifest(first),
+					runtime,
 					trackerProvidersFromMcp(routeMcpInventory(inventory)),
 				),
 			);

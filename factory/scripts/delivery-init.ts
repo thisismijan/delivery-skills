@@ -1,7 +1,7 @@
 import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DoctorReport, formatDoctorReport, runDoctor } from "./doctor";
-import { loadMcpInventory } from "./mcp-inventory";
+import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { loadRuntimeManifest } from "./runtime-manifest";
 import type { RuntimeManifest } from "./runtime-manifest";
@@ -159,7 +159,9 @@ if (import.meta.main) {
 				runtime,
 				doctor,
 				mcpProviders: trackerProvidersFromMcp(
-					routeMcpInventory(await loadMcpInventory(root)),
+					routeMcpInventory(
+						await loadMcpInventory(root, resolveHostId({ runtime })),
+					),
 				),
 			}),
 		);

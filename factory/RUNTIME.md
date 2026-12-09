@@ -117,11 +117,15 @@ dependencies. Never call a host tool that the plan did not name. Never call a
 tool that merges, closes, approves, deletes, resolves threads, or transitions
 work-item status.
 
-Host tools are recorded in `.delivery/runtime/mcp-inventory.json` with
-`scripts/mcp-inventory.ts`. Doctor always records them. At the start of a run,
-first run `bun "$FACTORY_ROOT/scripts/mcp-inventory.ts" fresh "<repoRoot>"`.
+Host tools are recorded in `.delivery/runtime/mcp-inventory.<host>.json` (or
+legacy `.delivery/runtime/mcp-inventory.json` when no host adapter is set) with
+`scripts/mcp-inventory.ts`. The active host id comes from `--host`,
+`DELIVERY_HOST`, or `runtime-manifest.json`'s `adapter` field. Doctor always
+records them. At the start of a run, first run
+`bun "$FACTORY_ROOT/scripts/mcp-inventory.ts" fresh "<repoRoot>"`.
 Exit 0 means the recorded inventory is recent: reuse it and do not list the
-host's tools again. Otherwise record them. When a planned host tool turns out
+host's tools again. Otherwise record them. A cache written by a different host
+is treated as absent and never reused. When a planned host tool turns out
 to be missing or unauthenticated, record the inventory again and plan again.
 
 After a normalized `read`, include its exact full head revision as
@@ -169,13 +173,20 @@ current session may use. At the start of a factory run:
 1. Read the exact model identifiers advertised by the current runtime. Never
    probe by repeatedly dispatching invalid names and never invent a model that
    the runtime did not advertise.
-2. Persist this JSON to `<target repo>/.delivery/routing/model-inventory.json`:
+2. Persist this JSON to `<target repo>/.delivery/routing/model-inventory.<host>.json`
+   (matching `--host`, `DELIVERY_HOST`, or `runtime-manifest.json`'s `adapter`;
+   un-scoped `<target repo>/.delivery/routing/model-inventory.json` remains as a
+   backward-compatible fallback when no host-scoped file exists):
    `{"version":1,"recordedAt":"<ISO time>","models":["<exact id>", "..."]}`.
 3. Determine the required capability tier from the workflow first. Then run
-   `bun "$FACTORY_ROOT/scripts/model-catalogue.ts" resolve <tier> <inventory>`.
-   Dispatch the returned exact model identifier, overriding an agent prompt's
-   static `model:` value. That frontmatter is a portable fallback only when the
-   runtime cannot override models.
+   `bun "$FACTORY_ROOT/scripts/model-catalogue.ts" resolve <tier> <inventory> [--host <id>] [--prefer-family <family>]`.
+   `PREFERRED_MODEL_FAMILY` (or `--prefer-family`) reorders only `live`
+   candidates inside that same tier; if the preferred family has no live model
+   at that tier, resolution falls back to another family's live model in the
+   same tier and never lowers the safety floor. Dispatch the returned exact
+   model identifier, overriding an agent prompt's static `model:` value. That
+   frontmatter is a portable fallback only when the runtime cannot override
+   models.
 4. A missing model for the required tier is a terminal capability failure. Do
    not silently choose a model from another tier.
 5. Unpromoted `fast` candidates are `evaluation-only`. Never dispatch one in

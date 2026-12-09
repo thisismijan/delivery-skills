@@ -11,7 +11,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { mappedColumns, readBoardMap } from "./board-map";
 import { helpText, isHelpRequest } from "./cli-help";
-import { loadMcpInventory } from "./mcp-inventory";
+import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { mapMcpWorkItemResult } from "./mcp-normalize";
 import {
 	addMcpProviderContext,
@@ -571,7 +571,10 @@ export async function planWorkItemOperation(options: {
 	if (adapterCreates(options.operation, options.runtime, provider)) {
 		return { transport: "adapter", provider, operation: options.operation };
 	}
-	const inventory = await loadMcpInventory(options.repositoryRoot);
+	const inventory = await loadMcpInventory(
+		options.repositoryRoot,
+		resolveHostId({ runtime: options.runtime }),
+	);
 	const rawPlan = planMcpOperation({
 		route: routeMcpInventory(inventory),
 		kind: "tracker",
@@ -684,7 +687,10 @@ export async function runWorkItemOperation(options: {
 		}
 	}
 	const provider = status.selection.provider.id;
-	const inventory = await loadMcpInventory(options.repositoryRoot);
+	const inventory = await loadMcpInventory(
+		options.repositoryRoot,
+		resolveHostId({ runtime: options.runtime }),
+	);
 	if (
 		!BOARD_OPERATIONS.has(options.operation) &&
 		!adapterCreates(options.operation, options.runtime, provider) &&

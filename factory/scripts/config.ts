@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { DeliveryLevel, LEVEL_SETTINGS, parseLevel } from "./levels";
 import { parseQuietHours } from "./quiet-hours";
+import { HostId } from "./runtime-manifest";
 
 // These mirror LEVEL_SETTINGS.standard (levels.test.ts compares them) and the
 // skill checks parse them out of this file as text, so keep each on one line.
@@ -68,6 +69,8 @@ const settings = z.object({
 	reviewTimeZone: z.string().min(1),
 	factoryAuthors: z.array(z.string().min(1)),
 	modelDefault: z.enum(MODEL_TIERS).default("sonnet"),
+	preferredModelFamily: HostId.optional(),
+	deliveryHost: HostId.optional(),
 	routingProfiling: z
 		.enum(["off", "always"])
 		.default(DEFAULT_ROUTING_PROFILING),
@@ -193,6 +196,8 @@ export function loadConfig(env: Environment = process.env): Config {
 			env.DELIVERY_FACTORY_AUTHORS ?? DEFAULT_FACTORY_AUTHORS,
 		),
 		modelDefault: env.MODEL_DEFAULT,
+		preferredModelFamily: env.PREFERRED_MODEL_FAMILY?.trim() || undefined,
+		deliveryHost: env.DELIVERY_HOST?.trim() || undefined,
 		routingProfiling: env.ROUTING_PROFILING,
 		budgetMode: env.BUDGET_MODE,
 		budgetLimit: parseBudgetLimit(env.BUDGET_LIMIT),
