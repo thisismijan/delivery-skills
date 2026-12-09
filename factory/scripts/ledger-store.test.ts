@@ -16,6 +16,7 @@ import {
 	CONCURRENCY_CONFLICT_EXIT_CODE,
 	ConcurrencyConflict,
 	LEDGER_TIME_FORMAT,
+	adoptLedger,
 	isLedgerTime,
 	ledgerEntryLines,
 	ledgerEntryProblems,
@@ -1304,6 +1305,75 @@ describe("atomic lock owner record", () => {
 			const result = await recoverLock(root, "corrupt");
 			expect(result.cleared).toBe(false);
 			expect(await lockPresent(root, "corrupt")).toBe(true);
+		});
+	});
+});
+
+describe("adoptLedger", () => {
+	const stop = "## Stops\n\n- 2026-10-18T00:00:00Z paused\n";
+
+	test("adopts a high generation in one write with no lock left", async () => {
+		await withRoot(async (root) => {
+			const carried = markdown(50_000, stop);
+			await adoptLedger(root, "carried", carried, 50_000);
+			expect(await readFile(join(root, "carried.md"), "utf8")).toBe(carried);
+			expect(await lockPresent(root, "carried")).toBe(false);
+			expect((await readdir(root)).filter((n) => n.endsWith(".tmp"))).toEqual(
+				[],
+			);
+		});
+	});
+
+	test("replaces a strictly older ledger that the carried one extends", async () => {
+		await withRoot(async (root) => {
+			await writeFile(join(root, "older.md"), markdown(2, stop));
+			const carried = markdown(9, `${stop}- 2026-10-18T00:05:00Z resumed\n`);
+			await adoptLedger(root, "older", carried, 9);
+			expect(await readFile(join(root, "older.md"), "utf8")).toBe(carried);
+		});
+	});
+
+	test("refuses an equal or newer local ledger and leaves it", async () => {
+		await withRoot(async (root) => {
+			for (const local of [4, 5]) {
+				await writeFile(join(root, "same.md"), markdown(local));
+				await expect(
+					adoptLedger(root, "same", markdown(4), 4),
+				).rejects.toBeInstanceOf(ConcurrencyConflict);
+				expect(await readFile(join(root, "same.md"), "utf8")).toBe(
+					markdown(local),
+				);
+			}
+		});
+	});
+
+	test("refuses a carried ledger that drops a local Stops line", async () => {
+		await withRoot(async (root) => {
+			const local = markdown(1, `${stop}- 2026-10-18T00:09:00Z local only\n`);
+			await writeFile(join(root, "drop.md"), local);
+			await expect(
+				adoptLedger(root, "drop", markdown(3, stop), 3),
+			).rejects.toThrow("lost an older line");
+			expect(await readFile(join(root, "drop.md"), "utf8")).toBe(local);
+			expect(await lockPresent(root, "drop")).toBe(false);
+		});
+	});
+
+	test("refuses while another writer holds the lock", async () => {
+		await withRoot(async (root) => {
+			await plantOwner(root, "held", { pid: process.pid, host: hostname() });
+			await expect(
+				adoptLedger(root, "held", markdown(1), 1),
+			).rejects.toBeInstanceOf(ConcurrencyConflict);
+			await expect(stat(join(root, "held.md"))).rejects.toThrow();
+		});
+	});
+
+	test("refuses a generation that does not match the carried ledger", async () => {
+		await withRoot(async (root) => {
+			await expect(adoptLedger(root, "skew", markdown(3), 4)).rejects.toThrow(
+				"expected generation",
+			);
 		});
 	});
 });
