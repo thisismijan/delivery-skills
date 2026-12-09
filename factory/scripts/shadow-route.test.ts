@@ -76,6 +76,17 @@ test("auth work is always frontier even when otherwise simple", () => {
 	expect(shadowTier(auth)).toBe("frontier");
 });
 
+test("crypto work is always frontier even when otherwise simple", () => {
+	const crypto = {
+		...localSearch,
+		workType: "implement" as const,
+		stage: "execute" as const,
+		domains: ["crypto" as const],
+		reason: ["touches the TLS certificate rotation path"],
+	};
+	expect(shadowTier(crypto)).toBe("frontier");
+});
+
 test("holdout review is always frontier", () => {
 	const review = {
 		...implement,

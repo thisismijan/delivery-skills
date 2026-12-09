@@ -108,6 +108,7 @@ Mark every surface the diff touches. Each mark turns on a lens in step 3.
 | Contract | Public API routes, message schemas, events, SDKs, CLI flags others call |
 | Config | Env vars, secrets references, config files, feature flags |
 | Auth | Authentication, authorization, permissions, tokens |
+| Crypto | Cryptography, TLS, PKI, X.509, KMS, ciphers, key generation, key exchange, PQC primitives |
 | Infra | Dockerfiles, deploy manifests, CI deploy jobs, resource limits |
 | Dependencies | Lockfile or manifest changes |
 | User-facing | UI, copy, docs users read |
@@ -142,7 +143,7 @@ the stage; never guess a reduced fan-out.
   The scorecard counts avoided workers. It never estimates tokens saved. Continue at step 4
   with no lens findings.
 - **`small`:** at most 2 files, fewer than 50 changed lines, two-way, and none
-  of Data, Contract, Config, Auth, or Infra. Skip the subagents in step 3 and
+  of Data, Contract, Config, Auth, Crypto, or Infra. Skip the subagents in step 3 and
   run the rollback lens yourself. Persist that skip with `record-skip.ts`, then
   refresh `routing-scorecard.ts`. The scorecard counts avoided workers. It
   never estimates tokens saved.
@@ -178,17 +179,23 @@ evidence.
   already emitted, caches warmed in the new format, external consumers that
   already adapted. Produce the rollback procedure as exact steps and an
   estimated recovery time.
-- **Compatibility** (Data or Contract). During a rollout, old and new versions
+- **Compatibility** (Data, Contract, or Crypto). During a rollout, old and new versions
   run at the same time. Does the new schema work with the old code, and the old
   schema with the new code? Is a destructive step bundled with the expand step?
   It must be its own later change. Are the consumers of a changed contract
-  listed, and are they ready?
-- **Security** (Auth, Config, Dependencies, or a trust boundary named in
+  listed, and are they ready? When the change touches cryptography: check that
+  DB columns, protocol headers, and wire formats can hold PQC-sized keys,
+  signatures, and ciphertexts. Check that a key-rotation or re-encryption path
+  exists for long-lived ciphertext.
+- **Security** (Auth, Crypto, Config, Dependencies, or a trust boundary named in
   `design.md`). Walk each trust boundary the change crosses: spoofing,
   tampering, repudiation, information disclosure, denial of service, elevation
   of privilege. Check the diff for secrets. Check new dependencies for known
   vulnerabilities with the repo's scanner if it has one. An incompletely
   reproduced Critical or High finding keeps its severity and is marked unverified.
+  When the change touches cryptography: check algorithm agility (flag a newly
+  hardcoded classical-only algorithm where negotiation or a versioned envelope
+  applies) and long-lived confidentiality migration paths.
 - **Operability** (always on unless mode is `empty` or `small`). Take the
   on-call questions from `design.md`. If there are none, write two: "how would
   we know this is broken?" and "how would we know it is slower?". For each, name

@@ -22,10 +22,19 @@ const SENSITIVE_PATTERNS = [
 	/\bdata migrations?\b/i,
 	/\bschema migrations?\b/i,
 	/\bdatabase migrations?\b/i,
+	/\bcryptograph(y|ic)\b/i,
+	/\bTLS\b/i,
+	/\bPKI\b/i,
+	/\bX\.?509\b/i,
+	/\bKMS\b/i,
+	/\bciphers?\b/i,
+	/\bencryption\b/i,
+	/\bkey[-\s]?exchange\b/i,
+	/\bpost[-\s]?quantum\b/i,
 ] as const;
 
 const SENSITIVE_RISK =
-	"Named authentication, authorization, secrets, credentials, a token protocol, or a migration in what to build or the acceptance criteria";
+	"Named authentication, authorization, secrets, credentials, a token protocol, a migration, or cryptography, TLS, PKI, KMS, encryption, or key exchange in what to build or the acceptance criteria";
 
 const SCOPED_SECTIONS = ["What to build", "Acceptance criteria"] as const;
 

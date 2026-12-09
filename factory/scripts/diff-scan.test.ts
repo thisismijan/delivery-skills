@@ -157,6 +157,58 @@ describe("surfaces", () => {
 		["dependencies", { path: "pyproject.toml", added: ["x"] }, "python"],
 		["dependencies", { path: "service/pom.xml", added: ["x"] }, "maven"],
 		["dependencies", { path: "build.gradle.kts", added: ["x"] }, "gradle"],
+		[
+			"crypto",
+			{ path: "src/crypto/keys.ts", added: ["x"], status: "added" },
+			"crypto directory",
+		],
+		[
+			"crypto",
+			{ path: "config/tls/server.pem", added: ["x"], status: "added" },
+			"TLS PEM file",
+		],
+		[
+			"crypto",
+			{ path: "certs/ca.crt", added: ["x"], status: "added" },
+			"certificate file",
+		],
+		[
+			"crypto",
+			{ path: "lib/kms/provider.ts", added: ["x"], status: "added" },
+			"KMS path",
+		],
+		[
+			"crypto",
+			{
+				path: "src/service.ts",
+				added: ["const cipher = createCipheriv('aes-256-gcm', key, iv);"],
+			},
+			"createCipheriv line",
+		],
+		[
+			"crypto",
+			{
+				path: "src/tls.ts",
+				added: ["const ctx = new SSLContext();"],
+			},
+			"SSLContext line",
+		],
+		[
+			"crypto",
+			{
+				path: "src/sign.java",
+				added: ['KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");'],
+			},
+			"Java KeyPairGenerator line",
+		],
+		[
+			"crypto",
+			{
+				path: "src/pqc.ts",
+				added: ["const kem = ML_KEM.encapsulate(publicKey);"],
+			},
+			"ML-KEM algorithm reference",
+		],
 		["user-facing", { path: "web/src/Button.tsx", added: ["x"] }, "ui"],
 		["user-facing", { path: "README.md", added: ["x"] }, "docs"],
 	];
@@ -172,6 +224,33 @@ describe("surfaces", () => {
 			).toBe(true);
 		});
 	}
+
+	test("crypto is not marked for unrelated code that mentions hash or key casually", () => {
+		const scan = scanDiff(
+			diffOf(
+				{
+					path: "src/utils/cache.ts",
+					added: ["const key = 'user:' + id;", "const hash = new Map();"],
+				},
+				{
+					path: "src/concert/details.ts",
+					added: ["export const venue = 'hall';"],
+				},
+			),
+		);
+		expect(scan.surfaces).not.toContain("crypto");
+	});
+
+	test("crypto path rules match hyphenated and underscored crypto filenames", () => {
+		for (const path of [
+			"src/tls-config.ts",
+			"src/crypto_utils.py",
+			"pkg/ciphers.go",
+		]) {
+			const scan = scanDiff(diffOf({ path, added: ["export const ok = 1;"] }));
+			expect(scan.surfaces).toContain("crypto");
+		}
+	});
 
 	test("a plain source edit marks nothing", () => {
 		const scan = scanDiff(

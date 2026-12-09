@@ -32,6 +32,7 @@ export const HOLD_OUT_STAGES = new Set([
 ]);
 export const ALWAYS_FRONTIER_DOMAINS = new Set([
 	"auth",
+	"crypto",
 	"migration",
 	"concurrency",
 	"distributed-state",
