@@ -114,6 +114,9 @@ test("readiness keeps every lens on an unproven or sensitive change", () => {
 	expect(
 		planReadinessFanout({ ...smallInput, surfaces: ["auth"] }).lenses,
 	).toEqual(["rollback", "compatibility", "security", "operability"]);
+	expect(
+		planReadinessFanout({ ...smallInput, surfaces: ["crypto"] }).lenses,
+	).toEqual(["rollback", "compatibility", "security", "operability"]);
 });
 
 test("the readiness CLI emits the deterministic plan", async () => {
@@ -172,6 +175,7 @@ test("every sensitive surface forces all four lenses", () => {
 		"contract",
 		"config",
 		"auth",
+		"crypto",
 		"infra",
 	] as const) {
 		const plan = planReviewFanout({ ...smallInput, surfaces: [surface] });

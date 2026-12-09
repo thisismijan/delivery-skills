@@ -47,6 +47,7 @@ export const TaskProfileInput = z
 		domains: z.array(
 			z.enum([
 				"auth",
+				"crypto",
 				"migration",
 				"concurrency",
 				"distributed-state",

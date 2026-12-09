@@ -13,6 +13,7 @@ export const SURFACES = [
 	"contract",
 	"config",
 	"auth",
+	"crypto",
 	"infra",
 	"dependencies",
 	"user-facing",
@@ -188,6 +189,12 @@ const PATH_RULES: PathRule[] = [
 		signal: "authentication or authorization path",
 	},
 	{
+		surface: "crypto",
+		pattern:
+			/(^|[/_.-])(crypto|cryptography|tls|ssl|pki|x509|certificates?|certs?|kms|ciphers?|keygen|key[-_]?exchange|key[-_]?management)([/_.-]|$)|\.(pem|crt|cer|key|p12|pfx|jks|keystore|truststore)$/i,
+		signal: "cryptography, TLS, PKI, or KMS path",
+	},
+	{
 		surface: "infra",
 		pattern:
 			/(^|\/)(Dockerfile|Containerfile)[^/]*$|(^|\/)docker-compose[^/]*\.ya?ml$|(^|\/)\.gitlab-ci\.ya?ml$|(^|\/)\.gitlab\/ci\/|(^|\/)\.github\/workflows\/|(^|\/)Jenkinsfile$|\.(tf|tfvars|hcl|nomad)$|(^|\/)(helm|charts|k8s|kubernetes|deploy|deployment|terraform|nomad|infra)(\/|$)|(^|\/)Procfile$/i,
@@ -231,6 +238,12 @@ const LINE_RULES: LineRule[] = [
 		pattern:
 			/@(PreAuthorize|PostAuthorize|Secured|RolesAllowed|PermitAll|DenyAll)\b|\bEnableWebSecurity\b|\bSecurityFilterChain\b|\bjwt\.(sign|verify|decode)\(|\bbcrypt\b|\bAuthorization\b|\bBearer\b|\blogin_required\b|\bpermission_required\b/,
 		signal: "authentication or authorization code",
+	},
+	{
+		surface: "crypto",
+		pattern:
+			/\b(TLSSocket|createCipheriv|createDecipheriv|createSign|createVerify|createHash|createHmac|generateKeyPair|generateKey|scrypt|pbkdf2|randomBytes|createDiffieHellman|createECDH|X509Certificate|createSecureContext|SecureContext)\b|\b(ssl_context|SSLContext|load_cert_chain|load_verify_locations|PROTOCOL_TLS|wrap_socket)\b|\b(Cipher|KeyGenerator|KeyPairGenerator|KeyFactory|KeyStore|TrustManagerFactory|SSLContext|CertificateFactory|X509Certificate|SecretKeySpec|GCMParameterSpec|IvParameterSpec)\b|\b(RSA|ECDSA|ECDH|Ed25519|Ed448|ML[-_]?KEM|ML[-_]?DSA|SLH[-_]?DSA|Kyber|Dilithium|SPHINCS\+?|FALCON|NTRU|BIKE|Classic[-_]?McEliece|FrodoKEM|SABER|AES[-_]?256[-_]?GCM|ChaCha20[-_]?Poly1305|X25519|X448)\b|\b(CipherSuite|cipher[-_]?suite|TLS_AES|TLS_CHACHA|AEAD)\b/,
+		signal: "cryptographic primitive, algorithm, or TLS API",
 	},
 ];
 

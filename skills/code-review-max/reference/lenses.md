@@ -8,6 +8,18 @@ Every review-lens and focused-pass subagent reads this file with its brief. It h
    - Trace changed control and data flow.
    - Check boundary validation, authentication and authorization, secrets,
      injection, unsafe defaults, and contract compatibility.
+   - When a diff touches cryptography, TLS, PKI, or KMS:
+     - Check algorithm agility: flag a newly hardcoded classical-only algorithm
+       where negotiation or a versioned envelope applies.
+     - Check fixed key, signature, and ciphertext size caps: PQC keys,
+       signatures, and ciphertexts are much larger than classical ECC or RSA.
+       Flag DB columns, header limits, and wire-format size fields that assume
+       classical sizes.
+     - Check long-lived confidentiality migration paths: data encrypted today
+       must remain confidential through the PQC transition. Flag a missing
+       key-rotation or re-encryption path for long-lived ciphertext.
+   - Apply the crypto checks only to diffs that touch cryptographic code or
+     configuration. Do not raise speculative findings on non-crypto diffs.
 2. **Tests and specification**
    - Map every acceptance criterion and changed behaviour to an executed test.
    - Check that tests would fail on the likely incorrect implementations.
