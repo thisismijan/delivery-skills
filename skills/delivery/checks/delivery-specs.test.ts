@@ -2766,3 +2766,66 @@ describe("cross-run cost trends in retro", () => {
 		);
 	});
 });
+
+describe("SOP and spec sync in retro", () => {
+	const retro = spec("retro.md");
+	const heading = "### 11a. Sync SOPs and specs";
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	function syncStep(): string {
+		return flat(section(retro, heading));
+	}
+
+	test("the step sits after the token cost review and before Present", () => {
+		expect(retro).toContain(heading);
+		expect(retro.indexOf(heading)).toBeGreaterThan(
+			retro.indexOf("### 11. Review token cost"),
+		);
+		expect(retro.indexOf(heading)).toBeLessThan(
+			retro.indexOf("### 12. Present"),
+		);
+	});
+
+	test("it inspects grooming decisions and acknowledged needs-validation Approvals lines", () => {
+		const step = syncStep();
+		expect(step).toContain(".delivery/grooming/*/decisions.md");
+		expect(step).toContain("acknowledged needs-validation");
+		expect(step).toMatch(/## Approvals/);
+		expect(step).toMatch(/in scope/i);
+	});
+
+	test("each durable candidate lists its source link and a suggested target", () => {
+		const step = syncStep();
+		expect(step).toMatch(/edge-case ruling|operational fact/i);
+		expect(step).toMatch(/does not yet reflect/i);
+		expect(step).toMatch(/source link/i);
+		expect(step).toContain("`openspec/specs/`");
+		expect(step).toMatch(/\bADR\b/);
+		expect(step).toMatch(/\brunbook\b/i);
+	});
+
+	test("it reports that no candidates were found when there are none", () => {
+		expect(syncStep()).toContain("no SOP or spec sync candidates were found");
+	});
+
+	test("retro emits proposal or ticket text only and edits no repository docs or specs", () => {
+		const step = syncStep();
+		expect(step).toMatch(/proposal or ticket text only/i);
+		expect(step).toMatch(
+			/never edits? (?:repository )?docs?, ADRs?, runbooks?, or `openspec\/specs\/`/i,
+		);
+		const never = flat(section(retro, "## Never"));
+		expect(never).toMatch(
+			/Edit repository docs, ADRs, runbooks, or `openspec\/specs\/` during retro/,
+		);
+	});
+
+	test("the candidates reach the operator through Present and the ledger", () => {
+		expect(flat(section(retro, "### 12. Present"))).toMatch(
+			/SOP and spec sync candidates/i,
+		);
+		expect(flat(section(retro, "## Ledger writes"))).toMatch(
+			/SOP and spec sync candidate/i,
+		);
+	});
+});

@@ -304,10 +304,43 @@ a cheaper model needs a paired benchmark first. When a script fails, report the
 cost as not reviewed, or the trends as not reviewed, with its message, and carry
 on.
 
+### 11a. Sync SOPs and specs
+
+Decisions made during grooming, review, and release readiness can stay in
+operator notes while the repository's written procedures drift. Inspect two
+sources for every key in scope:
+
+- the `.delivery/grooming/*/decisions.md` files in scope: settled edge-case
+  rulings, not the pick-versus-recommendation record already read for the
+  timeline;
+- the `acknowledged needs-validation` lines in the ledger's `## Approvals`
+  section: external facts an operator accepted as true.
+
+A **candidate** is a durable edge-case ruling or operational fact that the
+repository's documentation does not yet reflect. Check `openspec/specs/`, the
+ADRs, and the runbooks before listing one, and skip any that are already
+recorded. A ruling that applied to one ticket only is not durable.
+
+List each candidate with:
+
+- its source link: the `decisions.md` entry or the ledger Approvals line;
+- the ruling or fact, in one sentence;
+- the suggested durable target: `openspec/specs/`, an ADR, or a runbook.
+
+When no candidates exist, report that no SOP or spec sync candidates were found.
+Say so plainly and do not invent one. A source that cannot be read is recorded
+as a gap.
+
+Retro emits proposal or ticket text only. It never edits repository docs, ADRs,
+runbooks, or `openspec/specs/`, and creates no work item for a candidate. Each
+accepted candidate becomes its own ticket or MR through the normal process, in a
+later session.
+
 ### 12. Present
 
 Show the look-away figures from step 10 and the token cost from step 11 first,
-then list proposals most severe first: production regressions first, then by how
+then the SOP and spec sync candidates from step 11a, or the statement that none
+were found, then list proposals most severe first: production regressions first, then by how
 many corrections each would have prevented. For each, give the class, its
 occurrences, the fix level, the proof, the target, and the cost.
 
@@ -343,6 +376,8 @@ and not installation.
 - Lessons: one line per class, including candidates, with its decision.
 - Lessons: one line per dismissed-finding pattern with its confidence.
 - Lessons: one line per token-cost finding presented, with its decision.
+- Lessons: one line per SOP and spec sync candidate presented, with its source
+  link, suggested target, and decision.
 - Keys: status `[retro done]` for every key in scope that had finished.
 
 ## Terminal stops
@@ -358,6 +393,8 @@ and not installation.
   conductor in this session.
 - Treat acceptance of a retro proposal as approval to install an improvement.
 - Create work items. Write the text; the operator creates them.
+- Edit repository docs, ADRs, runbooks, or `openspec/specs/` during retro. A
+  SOP or spec sync candidate is proposal or ticket text only.
 - Attribute a mistake to a person. Classes describe the environment.
 - Propose a check you cannot show would have failed on a real past case.
 - Trade a gate, a review, a holdout, or a quality check for a token saving.
