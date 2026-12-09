@@ -312,3 +312,45 @@ test("settings are validated and local files take none", async () => {
 		).rejects.toThrow(/takes no settings/);
 	});
 });
+
+test("work-item MCP discovery respects runtime adapter host isolation", async () => {
+	await withRepository(async (root) => {
+		const runtimeDir = join(root, ".delivery", "runtime");
+		await mkdir(runtimeDir, { recursive: true });
+		await writeFile(
+			join(runtimeDir, "mcp-inventory.claude-code.json"),
+			JSON.stringify({
+				version: 1,
+				host: "claude-code",
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				tools: [
+					{ server: "Atlassian", name: "getJiraIssue" },
+					{ server: "Atlassian", name: "searchJiraIssuesUsingJql" },
+					{ server: "Atlassian", name: "createJiraIssue" },
+					{ server: "Atlassian", name: "addGraphContext" },
+					{ server: "Atlassian", name: "addOrEditJiraIssueComment" },
+				],
+			}),
+		);
+		const claudeRuntime = parseRuntimeManifest({
+			...generic,
+			adapter: "claude-code",
+		});
+		const cursorRuntime = parseRuntimeManifest({
+			...generic,
+			adapter: "cursor",
+		});
+		await configureWorkItemProvider({
+			repositoryRoot: root,
+			providerId: "jira",
+			runtime: claudeRuntime,
+			settings: { project: "DEL", site: "https://example.atlassian.net" },
+		});
+		expect(await workItemSelectionStatus(root, claudeRuntime)).toMatchObject({
+			state: "ready",
+		});
+		expect(await workItemSelectionStatus(root, cursorRuntime)).toMatchObject({
+			state: "unavailable",
+		});
+	});
+});
