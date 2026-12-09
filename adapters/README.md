@@ -30,3 +30,36 @@ bun "$FACTORY_ROOT/scripts/delivery-init.ts" --work-items <provider-id>
 
 Init without `--work-items` lists options and exits until you confirm one.
 Installing a provider is not consent to use it as the work-item source.
+
+## Multi-host sync and constitution skew
+
+When you use more than one host (for example Cursor and Claude Code), sync them
+together from the same checkout so every host receives the same `_factory`
+runtime and SDLC constitution hash:
+
+```bash
+bash adapters/sync-hosts.sh
+bash adapters/sync-hosts.sh --provider gitlab
+bash adapters/sync-hosts.sh --target cursor:/path/to/cursor/skills --target claude-code:/path/to/claude/skills
+bash adapters/sync-hosts.sh --dry-run
+```
+
+Without `--target`, `sync-hosts.sh` discovers hosts from `CURSOR_SKILLS_DIR` /
+`CLAUDE_SKILLS_DIR` or existing delivery installs with
+`~/.cursor/skills/_factory/runtime-manifest.json` and
+`~/.claude/skills/_factory/runtime-manifest.json` (it will not silently install
+into a bare `~/.cursor` or `~/.claude` directory without a prior install). When
+`--provider` is omitted, each existing target preserves the providers recorded
+in its current `runtime-manifest.json`. After running `install.sh` for each
+target, `sync-hosts.sh` verifies each target's `adapter` entry in
+`runtime-manifest.json`, its constitution hash and `SDLC-CONSTITUTION.md`
+digest against the checkout, and its mutation-guard hooks, exiting non-zero if
+any install or hook verification fails.
+
+`doctor.ts` also checks active `.delivery/runs/*.run-contract.json` files
+(respecting `DELIVERY_STATE_ROOT`) against the installed constitution hash. If
+a host drifted behind or ahead of an active run contract, doctor reports the
+skew with the run id, expected and installed hashes, and the exact reinstall
+command. Re-sync hosts from the matching commit with `bash adapters/sync-hosts.sh`
+(or `./install.sh --skills-dir <dir> --adapter <name>`), or supersede the run
+contract if the constitution change was intentional.
