@@ -80,6 +80,25 @@ describe("loadConfig", () => {
 		expect(config.specTool).toBe("spec-c");
 	});
 
+	test("PREFERRED_MODEL_FAMILY and DELIVERY_HOST validate slugs and default to undefined", () => {
+		expect(loadConfig({}).preferredModelFamily).toBeUndefined();
+		expect(
+			loadConfig({ PREFERRED_MODEL_FAMILY: "   " }).preferredModelFamily,
+		).toBeUndefined();
+		expect(
+			loadConfig({ PREFERRED_MODEL_FAMILY: "gemini" }).preferredModelFamily,
+		).toBe("gemini");
+		expect(() => loadConfig({ PREFERRED_MODEL_FAMILY: "Gemini" })).toThrow();
+		expect(() => loadConfig({ PREFERRED_MODEL_FAMILY: "../evil" })).toThrow();
+
+		expect(loadConfig({}).deliveryHost).toBeUndefined();
+		expect(loadConfig({ DELIVERY_HOST: "cursor" }).deliveryHost).toBe("cursor");
+		expect(loadConfig({ DELIVERY_HOST: "claude-code" }).deliveryHost).toBe(
+			"claude-code",
+		);
+		expect(() => loadConfig({ DELIVERY_HOST: "Bad Host" })).toThrow();
+	});
+
 	test("MAX_FIX_ATTEMPTS replaces the level's value", () => {
 		const config = loadConfig({ MAX_FIX_ATTEMPTS: "3" });
 		expect(config.maxFixAttempts).toBe(3);

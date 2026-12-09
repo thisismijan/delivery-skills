@@ -433,3 +433,50 @@ test("without an adapter, creation still goes through the recorded session tools
 		});
 	});
 });
+
+test("work-item planning isolates MCP session tools by runtime adapter", async () => {
+	await withRoot(async (root) => {
+		const runtimeDir = join(root, ".delivery", "runtime");
+		await mkdir(runtimeDir, { recursive: true });
+		await writeFile(
+			join(runtimeDir, "mcp-inventory.claude-code.json"),
+			JSON.stringify({
+				version: 1,
+				host: "claude-code",
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				tools: [
+					{ server: "Atlassian", name: "getJiraIssue" },
+					{ server: "Atlassian", name: "searchJiraIssuesUsingJql" },
+					{ server: "Atlassian", name: "createJiraIssue" },
+					{ server: "Atlassian", name: "addGraphContext" },
+					{ server: "Atlassian", name: "addOrEditJiraIssueComment" },
+				],
+			}),
+		);
+		const base = jiraRuntime();
+		const claude = parseRuntimeManifest({ ...base, adapter: "claude-code" });
+		const cursor = parseRuntimeManifest({ ...base, adapter: "cursor" });
+		await configureWorkItemProvider({
+			repositoryRoot: root,
+			providerId: "jira",
+			runtime: claude,
+			settings: { project: "DEL", site: "https://example.atlassian.net" },
+		});
+		expect(
+			await planWorkItemOperation({
+				operation: "read",
+				repositoryRoot: root,
+				runtime: claude,
+				input: { ref: "DEL-7" },
+			}),
+		).toMatchObject({ transport: "mcp", provider: "jira" });
+		await expect(
+			planWorkItemOperation({
+				operation: "read",
+				repositoryRoot: root,
+				runtime: cursor,
+				input: { ref: "DEL-7" },
+			}),
+		).rejects.toThrow(/configure jira/);
+	});
+});

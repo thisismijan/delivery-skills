@@ -10,12 +10,27 @@ import {
 } from "./claude-settings";
 import { pluginDrift } from "./cursor-plugin";
 import { cursorHooksContainGuard } from "./cursor-settings";
-import { loadMcpInventory } from "./mcp-inventory";
+import {
+	loadMcpInventory,
+	mcpInventoryRelativePath,
+	resolveHostId,
+} from "./mcp-inventory";
 import {
 	type McpRouteResult,
 	mcpFamilyComplete,
 	routeMcpInventory,
 } from "./mcp-route";
+import {
+	CATALOGUE_PATH,
+	MODEL_INVENTORY_PATH,
+	type ModelCatalogue,
+	ModelFamily,
+	familyOf,
+	loadModelCatalogue,
+	loadModelInventory,
+	modelInventoryRelativePath,
+	resolveAvailableModel,
+} from "./model-catalogue";
 import { credentialState, toolsForProvider } from "./provider-contract";
 import {
 	type CapabilityId,
@@ -341,6 +356,135 @@ export function workItemDoctorCheck(
 			);
 }
 
+const REQUIRED_MODEL_TIERS = ["frontier", "standard"] as const;
+
+export async function modelTierCoverageDoctorCheck(options: {
+	cwd: string;
+	factoryRoot: string;
+	runtime: RuntimeManifest | null;
+	env?: Record<string, string | undefined>;
+	host?: string;
+	preferFamily?: string;
+}): Promise<DoctorCheck> {
+	const env = options.env ?? process.env;
+	let host: string | undefined;
+	try {
+		host =
+			options.host !== undefined
+				? resolveHostId({ host: options.host })
+				: resolveHostId({ runtime: options.runtime, env });
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			error instanceof Error ? error.message : String(error),
+		);
+	}
+	const expectedPath = modelInventoryRelativePath(host);
+	let preferFamily: string | undefined;
+	try {
+		const rawFamily =
+			options.preferFamily?.trim() ||
+			env.PREFERRED_MODEL_FAMILY?.trim() ||
+			undefined;
+		preferFamily = rawFamily ? ModelFamily.parse(rawFamily) : undefined;
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			`invalid PREFERRED_MODEL_FAMILY: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	let loaded: Awaited<ReturnType<typeof loadModelInventory>>;
+	try {
+		loaded = await loadModelInventory(options.cwd, host);
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			`repair ${expectedPath}; ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (!loaded) {
+		return setup(
+			"Model tier coverage",
+			`no model inventory recorded at ${expectedPath}; record runtime-advertised models at the start of a run`,
+		);
+	}
+
+	const cataloguePath = existsSync(
+		join(options.factoryRoot, "model-catalogue.json"),
+	)
+		? join(options.factoryRoot, "model-catalogue.json")
+		: CATALOGUE_PATH;
+	let catalogue: ModelCatalogue;
+	try {
+		catalogue = await loadModelCatalogue(cataloguePath);
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			`repair ${cataloguePath}; ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	const covered: string[] = [];
+	const missing: string[] = [];
+	try {
+		for (const tier of REQUIRED_MODEL_TIERS) {
+			try {
+				const resolved = resolveAvailableModel(
+					catalogue,
+					tier,
+					loaded.inventory,
+					{
+						preferFamily,
+					},
+				);
+				const resolvedFamily = familyOf(catalogue, tier, resolved.model);
+				const familyNote =
+					preferFamily && resolvedFamily !== preferFamily
+						? ` (fallback from ${preferFamily})`
+						: "";
+				covered.push(`${tier}=${resolved.model}${familyNote}`);
+			} catch {
+				missing.push(tier);
+			}
+		}
+		try {
+			const fast = resolveAvailableModel(catalogue, "fast", loaded.inventory, {
+				preferFamily,
+			});
+			covered.push(`fast=${fast.model}`);
+		} catch {
+			// Fast tier is optional.
+		}
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			`unable to evaluate model tiers: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+
+	const prefix = host
+		? loaded.fallback
+			? `host ${host} (fallback to ${MODEL_INVENTORY_PATH}): `
+			: `host ${host}: `
+		: "";
+	if (missing.length > 0) {
+		const coveredNote =
+			covered.length > 0 ? ` (covered: ${covered.join(", ")})` : "";
+		return setup(
+			"Model tier coverage",
+			`${prefix}missing required tier${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}${coveredNote}; update ${expectedPath}`,
+		);
+	}
+	const fallbackHint = loaded.fallback
+		? `; record ${expectedPath} for host isolation`
+		: "";
+	return ready(
+		"Model tier coverage",
+		`${prefix}${covered.join(", ")}${fallbackHint}`,
+	);
+}
+
 export async function runDoctor(options: {
 	factoryRoot: string;
 	cwd: string;
@@ -477,16 +621,42 @@ export async function runDoctor(options: {
 	if (agentSummary) checks.push(agentSummary);
 
 	let route: McpRouteResult = { families: [] };
+	let activeHost: string | undefined;
+	let hostValid = true;
 	try {
-		route = routeMcpInventory(await loadMcpInventory(options.cwd));
-		checks.push(...sessionToolDoctorChecks(route));
+		activeHost = resolveHostId({ runtime, env });
 	} catch (error) {
+		hostValid = false;
 		checks.push(
 			setup(
-				"Session tools",
-				`repair .delivery/runtime/mcp-inventory.json; ${error instanceof Error ? error.message : String(error)}`,
-				true,
+				"Active host",
+				`invalid DELIVERY_HOST: ${error instanceof Error ? error.message : String(error)}`,
 			),
+		);
+	}
+	if (hostValid) {
+		try {
+			route = routeMcpInventory(
+				await loadMcpInventory(options.cwd, activeHost),
+			);
+			checks.push(...sessionToolDoctorChecks(route));
+		} catch (error) {
+			checks.push(
+				setup(
+					"Session tools",
+					`repair ${mcpInventoryRelativePath(activeHost)}; ${error instanceof Error ? error.message : String(error)}`,
+					true,
+				),
+			);
+		}
+		checks.push(
+			await modelTierCoverageDoctorCheck({
+				cwd: options.cwd,
+				factoryRoot: options.factoryRoot,
+				runtime,
+				env,
+				host: activeHost,
+			}),
 		);
 	}
 	checks.push(...remoteProviderDoctorChecks(runtime, env, which, route));

@@ -4,7 +4,7 @@ import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
 import { decideLand } from "./land-gate";
-import { loadMcpInventory } from "./mcp-inventory";
+import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { mapMcpForgeResult } from "./mcp-normalize";
 import {
 	addMcpProviderContext,
@@ -1137,7 +1137,10 @@ export async function planForgeOperation(options: {
 			operation: options.operation,
 		};
 	}
-	const inventory = await loadMcpInventory(options.repositoryRoot);
+	const inventory = await loadMcpInventory(
+		options.repositoryRoot,
+		resolveHostId({ runtime: options.runtime }),
+	);
 	const route = routeMcpInventory(inventory);
 	const provider =
 		advertised?.available && advertised.provider
