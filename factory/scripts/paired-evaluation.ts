@@ -23,6 +23,39 @@ const Controls = z.object({
 	modelInventoryHash: Sha256.optional(),
 });
 
+const EvalCase = z.object({
+	id: z.string().min(1),
+	rationale: z.string().min(1),
+});
+export type EvalCase = z.infer<typeof EvalCase>;
+
+const EvalCases = z
+	.array(EvalCase)
+	.min(1)
+	.superRefine((cases, ctx) => {
+		for (const c of cases) {
+			if (c.id.trim().length === 0) {
+				ctx.addIssue({
+					code: z.ZodIssueCode.custom,
+					message: "eval case id must be non-empty after trimming",
+				});
+			}
+			if (c.rationale.trim().length === 0) {
+				ctx.addIssue({
+					code: z.ZodIssueCode.custom,
+					message: "missing rationale",
+				});
+			}
+		}
+		const ids = cases.map((c) => c.id.trim());
+		if (new Set(ids).size !== ids.length) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: "eval case ids must be unique",
+			});
+		}
+	});
+
 const Usage = z.discriminatedUnion("unit", [
 	z.object({
 		unit: z.literal("tokens"),
@@ -50,6 +83,7 @@ const Run = z.object({
 	scoring: UtilityScoring.optional(),
 	criticalMisses: z.number().int().nonnegative(),
 	checks: z.array(Check).min(1),
+	groundTruthVersion: z.string().min(1).optional(),
 	metrics: z.object({
 		usage: Usage,
 		costUsd: z.number().finite().nonnegative().optional(),
@@ -59,33 +93,83 @@ const Run = z.object({
 	}),
 });
 
-function checkAblationShape(
+function checkArmShape(
+	label: "ablation" | "heldOut",
 	baseline: z.infer<typeof Run>,
-	ablation: z.infer<typeof Run>,
+	arm: z.infer<typeof Run>,
 	fail: (message: string) => void,
 ): void {
-	if (JSON.stringify(baseline.controls) !== JSON.stringify(ablation.controls)) {
+	if (JSON.stringify(baseline.controls) !== JSON.stringify(arm.controls)) {
 		fail(
-			"baseline and ablation controls must match exactly; only the managed skill tree may vary",
+			`baseline and ${label} controls must match exactly; only the managed skill tree may vary`,
 		);
 	}
-	if (baseline.managedTreeHash === ablation.managedTreeHash) {
-		fail("baseline and ablation managed tree hashes must differ");
+	if (baseline.managedTreeHash === arm.managedTreeHash) {
+		fail(`baseline and ${label} managed tree hashes must differ`);
 	}
-	if (scoringKind(baseline.scoring) !== scoringKind(ablation.scoring)) {
-		fail("baseline and ablation utility must be scored the same way");
+	if (scoringKind(baseline.scoring) !== scoringKind(arm.scoring)) {
+		fail(`baseline and ${label} utility must be scored the same way`);
 	}
-	if (baseline.metrics.usage.unit !== ablation.metrics.usage.unit) {
-		fail("baseline and ablation usage units must match");
+	if (baseline.metrics.usage.unit !== arm.metrics.usage.unit) {
+		fail(`baseline and ${label} usage units must match`);
 	}
 	const wanted = new Map(baseline.checks.map((c) => [c.id, c.hidden]));
 	if (
-		ablation.checks.length !== wanted.size ||
-		ablation.checks.some((c) => wanted.get(c.id) !== c.hidden)
+		arm.checks.length !== wanted.size ||
+		arm.checks.some((c) => wanted.get(c.id) !== c.hidden)
 	) {
 		fail(
-			"baseline and ablation must run the same checks with the same visibility",
+			`baseline and ${label} must run the same checks with the same visibility`,
 		);
+	}
+}
+
+function validateGroundTruthVersion(
+	evidence: {
+		baseline: z.infer<typeof Run>;
+		candidate: z.infer<typeof Run>;
+		ablation?: z.infer<typeof Run>;
+		heldOut?: z.infer<typeof Run>;
+		groundTruthVersion?: string;
+		evalCases?: z.infer<typeof EvalCases>;
+	},
+	context: z.RefinementCtx,
+): void {
+	const arms = [
+		["baseline", evidence.baseline],
+		["candidate", evidence.candidate],
+		...(evidence.ablation ? [["ablation", evidence.ablation] as const] : []),
+		...(evidence.heldOut ? [["heldOut", evidence.heldOut] as const] : []),
+	] as const;
+
+	const topVersion = evidence.groundTruthVersion;
+	const hasEvalCases =
+		evidence.evalCases !== undefined && evidence.evalCases.length > 0;
+	const anyArmHasVersion = arms.some(
+		([, run]) => run.groundTruthVersion !== undefined,
+	);
+
+	if (anyArmHasVersion || hasEvalCases || topVersion !== undefined) {
+		for (const [name, run] of arms) {
+			if (run.groundTruthVersion === undefined) {
+				context.addIssue({
+					code: z.ZodIssueCode.custom,
+					message: `missing groundTruthVersion on ${name}`,
+				});
+			}
+		}
+		const versions = new Set(
+			arms
+				.map(([, run]) => run.groundTruthVersion)
+				.filter((v) => v !== undefined),
+		);
+		if (topVersion !== undefined) versions.add(topVersion);
+		if (versions.size > 1) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: "groundTruthVersion mismatch",
+			});
+		}
 	}
 }
 
@@ -97,6 +181,9 @@ export const PairedEvaluationEvidence = z
 		baseline: Run,
 		candidate: Run,
 		ablation: Run.optional(),
+		heldOut: Run.optional(),
+		groundTruthVersion: z.string().min(1).optional(),
+		evalCases: EvalCases.optional(),
 		hiddenChecks: z.discriminatedUnion("available", [
 			z.object({ available: z.literal(true) }),
 			z.object({
@@ -194,10 +281,19 @@ export const PairedEvaluationEvidence = z
 			});
 		}
 		if (evidence.ablation) {
-			checkAblationShape(evidence.baseline, evidence.ablation, (message) =>
+			checkArmShape(
+				"ablation",
+				evidence.baseline,
+				evidence.ablation,
+				(message) => context.addIssue({ code: z.ZodIssueCode.custom, message }),
+			);
+		}
+		if (evidence.heldOut) {
+			checkArmShape("heldOut", evidence.baseline, evidence.heldOut, (message) =>
 				context.addIssue({ code: z.ZodIssueCode.custom, message }),
 			);
 		}
+		validateGroundTruthVersion(evidence, context);
 		if (evidence.baseline.checks.some((check) => !check.passed)) {
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
@@ -241,6 +337,13 @@ export const PairedEvaluationEvidence = z
 	});
 export type PairedEvaluationEvidence = z.infer<typeof PairedEvaluationEvidence>;
 
+export interface HeldOutArmResult {
+	relativeUtility: number;
+	criticalMisses: number;
+	checksPassed: number;
+	checksTotal: number;
+}
+
 export interface AblationArmResult {
 	relativeUtility: number;
 	relativeToCandidate: number;
@@ -264,6 +367,7 @@ export interface PairedEvaluationResult {
 	mutationCaught: boolean | null;
 	reasons: string[];
 	ablation: AblationArmResult | null;
+	heldOut: HeldOutArmResult | null;
 	efficiency: {
 		usageUnit: "tokens" | "characters";
 		inputDelta: number;
@@ -330,12 +434,40 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 			checksTotal: arm.checks.length,
 		};
 	}
+	let heldOut: HeldOutArmResult | null = null;
+	if (evidence.heldOut) {
+		const arm = evidence.heldOut;
+		const problem = judgeSelfTestProblem(arm.scoring);
+		if (problem) reasons.push(`heldOut utility: ${problem}`);
+		if (arm.criticalMisses > 0) {
+			reasons.push(`heldOut has ${arm.criticalMisses} Critical miss(es)`);
+		}
+		const passedChecks = arm.checks.filter((check) => check.passed).length;
+		if (passedChecks !== arm.checks.length) {
+			reasons.push(
+				`heldOut passed ${passedChecks}/${arm.checks.length} required checks`,
+			);
+		}
+		const heldOutRelative = arm.utility / evidence.baseline.utility;
+		if (heldOutRelative < PAIRED_UTILITY_THRESHOLD) {
+			reasons.push(
+				`heldOut relative utility ${heldOutRelative.toFixed(3)} is below ${PAIRED_UTILITY_THRESHOLD.toFixed(1)}`,
+			);
+		}
+		heldOut = {
+			relativeUtility: heldOutRelative,
+			criticalMisses: arm.criticalMisses,
+			checksPassed: passedChecks,
+			checksTotal: arm.checks.length,
+		};
+	}
 	const baselineUsage = evidence.baseline.metrics.usage;
 	const candidateUsage = evidence.candidate.metrics.usage;
 	return {
 		candidateId: evidence.candidateId,
 		passed: reasons.length === 0,
 		ablation,
+		heldOut,
 		relativeUtility,
 		criticalMisses: evidence.candidate.criticalMisses,
 		checksPassed: candidateChecksPassed,
@@ -386,6 +518,8 @@ export const RepeatedPairedEvidence = z
 		intendedEffect: z.enum(["behaviour", "worker-selection"]),
 		hiddenChecks: PairedEvaluationEvidence.innerType().shape.hiddenChecks,
 		mutation: PairedEvaluationEvidence.innerType().shape.mutation,
+		groundTruthVersion: z.string().min(1).optional(),
+		evalCases: EvalCases.optional(),
 		pairs: z
 			.array(
 				z.object({
@@ -393,6 +527,7 @@ export const RepeatedPairedEvidence = z
 					baseline: Run,
 					candidate: Run,
 					ablation: Run.optional(),
+					heldOut: Run.optional(),
 				}),
 			)
 			.refine(
@@ -412,6 +547,14 @@ export const RepeatedPairedEvidence = z
 					"the ablation arm needs the same number of runs as every other arm",
 			});
 		}
+		const withHeldOut = evidence.pairs.filter((pair) => pair.heldOut).length;
+		if (withHeldOut !== 0 && withHeldOut !== evidence.pairs.length) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message:
+					"the heldOut arm needs the same number of runs as every other arm",
+			});
+		}
 		evidence.pairs.forEach((pair, index) => {
 			if (pair.order !== expectedOrder(index)) {
 				context.addIssue({
@@ -429,7 +572,12 @@ export const RepeatedPairedEvidence = z
 					message: `run ${index + 1} controls differ from run 1`,
 				});
 			}
-			for (const arm of ["baseline", "candidate", "ablation"] as const) {
+			for (const arm of [
+				"baseline",
+				"candidate",
+				"ablation",
+				"heldOut",
+			] as const) {
 				const run = pair[arm];
 				const firstRun = first[arm];
 				if (
@@ -468,6 +616,15 @@ export function signTestP(wins: number, n: number): number {
 	return total / 2 ** n;
 }
 
+export interface HeldOutVerdict {
+	relativeUtility: number;
+	criticalMisses: number;
+	checksPassed: number;
+	checksTotal: number;
+	passed: boolean;
+	reasons: string[];
+}
+
 export interface RepeatedPairedResult {
 	candidateId: string;
 	decision: "pass" | "fail" | "extend";
@@ -480,6 +637,7 @@ export interface RepeatedPairedResult {
 	criticalMisses: number;
 	reasons: string[];
 	ablation: AblationVerdict | null;
+	heldOut: HeldOutVerdict | null;
 	efficiency: PairedEvaluationResult["efficiency"];
 	pairs: {
 		order: z.infer<typeof PairOrder>;
@@ -557,7 +715,56 @@ function judgeAblation(
 	};
 }
 
-const UTILITY_REASON = /^relative utility /;
+function judgeHeldOut(
+	evidence: RepeatedPairedEvidence,
+	results: PairedEvaluationResult[],
+): HeldOutVerdict | null {
+	const arms = evidence.pairs.flatMap((pair) =>
+		pair.heldOut ? [pair.heldOut] : [],
+	);
+	if (arms.length === 0) return null;
+	const reasons: string[] = [];
+	const baselineMedian = median(evidence.pairs.map((p) => p.baseline.utility));
+	const heldOutMedian = median(arms.map((arm) => arm.utility));
+	const relativeUtility = heldOutMedian / baselineMedian;
+	if (relativeUtility < PAIRED_UTILITY_THRESHOLD) {
+		reasons.push(
+			`heldOut relative utility ${relativeUtility.toFixed(3)} is below ${PAIRED_UTILITY_THRESHOLD.toFixed(1)}`,
+		);
+	}
+	const maxCritical = Math.max(
+		...results.map((r) => r.heldOut?.criticalMisses ?? 0),
+	);
+	if (maxCritical > 0) {
+		reasons.push(`heldOut has ${maxCritical} Critical miss(es)`);
+	}
+	const minPassed = Math.min(
+		...results.map((r) => r.heldOut?.checksPassed ?? 0),
+	);
+	const totalChecks = results[0]?.heldOut?.checksTotal ?? 0;
+	if (minPassed < totalChecks) {
+		reasons.push(`heldOut passed ${minPassed}/${totalChecks} required checks`);
+	}
+	for (const result of results) {
+		if (result.heldOut) {
+			for (const r of result.reasons) {
+				if (r.startsWith("heldOut ") && !reasons.includes(r)) {
+					reasons.push(r);
+				}
+			}
+		}
+	}
+	return {
+		relativeUtility,
+		criticalMisses: maxCritical,
+		checksPassed: minPassed,
+		checksTotal: totalChecks,
+		passed: reasons.length === 0,
+		reasons,
+	};
+}
+
+const UTILITY_REASON = /^(?:relative utility |heldOut )/;
 
 export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 	const evidence = RepeatedPairedEvidence.parse(input);
@@ -569,6 +776,9 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 			baseline: pair.baseline,
 			candidate: pair.candidate,
 			ablation: pair.ablation,
+			heldOut: pair.heldOut,
+			groundTruthVersion: evidence.groundTruthVersion,
+			evalCases: evidence.evalCases,
 			hiddenChecks: evidence.hiddenChecks,
 			mutation: evidence.mutation,
 		}),
@@ -617,6 +827,13 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 		}
 	}
 	const ablation = judgeAblation(evidence, results, decision);
+	const heldOutVerdict = judgeHeldOut(evidence, results);
+	if (heldOutVerdict && !heldOutVerdict.passed) {
+		for (const r of heldOutVerdict.reasons) {
+			if (!reasons.includes(r)) reasons.push(r);
+		}
+		if (decision === "pass" || decision === "extend") decision = "fail";
+	}
 	const medianOf = (pick: (result: PairedEvaluationResult) => number) =>
 		median(results.map(pick));
 	const costs = results.map((result) => result.efficiency.costUsdDelta);
@@ -632,6 +849,7 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 		criticalMisses: Math.max(...results.map((result) => result.criticalMisses)),
 		reasons,
 		ablation,
+		heldOut: heldOutVerdict,
 		efficiency: {
 			usageUnit: results[0]?.efficiency.usageUnit ?? "tokens",
 			inputDelta: medianOf((result) => result.efficiency.inputDelta),

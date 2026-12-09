@@ -73,6 +73,27 @@ function evidence() {
 	};
 }
 
+function versionedEvidence(version: string) {
+	const e = evidence();
+	return {
+		...e,
+		baseline: { ...e.baseline, groundTruthVersion: version },
+		candidate: { ...e.candidate, groundTruthVersion: version },
+	};
+}
+
+function heldOutEvidence(overrides: Record<string, unknown> = {}) {
+	const e = evidence();
+	return {
+		...e,
+		heldOut: {
+			...structuredClone(e.candidate),
+			managedTreeHash: hash("e"),
+			...overrides,
+		},
+	};
+}
+
 test("a paired candidate clears the quality gates and reports efficiency deltas", () => {
 	const result = evaluatePairedEvidence(evidence());
 	expect(PAIRED_UTILITY_THRESHOLD).toBe(0.9);
@@ -463,4 +484,248 @@ test("ablation needs every run, with matching controls", () => {
 	const drift = withAblation(1, 1);
 	if (drift.pairs[0]) drift.pairs[0].ablation.controls.model = "other";
 	expect(() => evaluateRepeatedPairs(drift)).toThrow("ablation controls");
+});
+
+// --- groundTruthVersion tests ---
+
+test("mismatched groundTruthVersion across arms fails closed", () => {
+	const e = evidence();
+	const input = {
+		...e,
+		baseline: { ...e.baseline, groundTruthVersion: "v1" },
+		candidate: { ...e.candidate, groundTruthVersion: "v2" },
+	};
+	expect(() => evaluatePairedEvidence(input)).toThrow(
+		"groundTruthVersion mismatch",
+	);
+});
+
+test("one arm sets groundTruthVersion but the other does not fails closed", () => {
+	const e = evidence();
+	const input = {
+		...e,
+		candidate: { ...e.candidate, groundTruthVersion: "v1" },
+	};
+	expect(() => evaluatePairedEvidence(input)).toThrow(
+		"missing groundTruthVersion",
+	);
+});
+
+test("matching groundTruthVersion on both arms passes", () => {
+	const result = evaluatePairedEvidence(versionedEvidence("v1"));
+	expect(result.passed).toBe(true);
+});
+
+test("evidence without groundTruthVersion remains valid", () => {
+	const result = evaluatePairedEvidence(evidence());
+	expect(result.passed).toBe(true);
+});
+
+test("top-level groundTruthVersion requires matching arm versions", () => {
+	const e = evidence();
+	expect(() =>
+		evaluatePairedEvidence({ ...e, groundTruthVersion: "v1" }),
+	).toThrow("missing groundTruthVersion");
+	const v = versionedEvidence("v1");
+	expect(
+		evaluatePairedEvidence({ ...v, groundTruthVersion: "v1" }).passed,
+	).toBe(true);
+});
+
+// --- evalCases tests ---
+
+test("evalCases with empty rationale fails closed", () => {
+	const v = versionedEvidence("v1");
+	expect(() =>
+		evaluatePairedEvidence({
+			...v,
+			evalCases: [{ id: "case-1", rationale: "  " }],
+		}),
+	).toThrow("missing rationale");
+});
+
+test("evalCases with duplicate ids fails closed", () => {
+	const v = versionedEvidence("v1");
+	expect(() =>
+		evaluatePairedEvidence({
+			...v,
+			evalCases: [
+				{ id: "case-1", rationale: "good reason" },
+				{ id: "case-1", rationale: "another reason" },
+			],
+		}),
+	).toThrow("unique");
+});
+
+test("evalCases triggers groundTruthVersion requirement", () => {
+	const e = evidence();
+	expect(() =>
+		evaluatePairedEvidence({
+			...e,
+			evalCases: [{ id: "case-1", rationale: "good reason" }],
+		}),
+	).toThrow("missing groundTruthVersion");
+});
+
+test("valid evalCases with matching groundTruthVersion passes", () => {
+	const v = versionedEvidence("v1");
+	expect(
+		evaluatePairedEvidence({
+			...v,
+			evalCases: [
+				{ id: "case-1", rationale: "tests routing" },
+				{ id: "case-2", rationale: "tests edge case" },
+			],
+		}).passed,
+	).toBe(true);
+});
+
+// --- heldOut arm tests (v1 single pair) ---
+
+test("a held-out run that passes all gates does not block the candidate", () => {
+	const result = evaluatePairedEvidence(heldOutEvidence({ utility: 0.95 }));
+	expect(result.passed).toBe(true);
+	expect(result.heldOut).not.toBeNull();
+	expect(result.heldOut?.relativeUtility).toBeCloseTo(0.95);
+});
+
+test("a held-out run below the utility bar fails the candidate", () => {
+	const result = evaluatePairedEvidence(heldOutEvidence({ utility: 0.85 }));
+	expect(result.passed).toBe(false);
+	expect(result.reasons).toContain(
+		"heldOut relative utility 0.850 is below 0.9",
+	);
+});
+
+test("a held-out run with a Critical miss fails the candidate", () => {
+	const result = evaluatePairedEvidence(heldOutEvidence({ criticalMisses: 1 }));
+	expect(result.passed).toBe(false);
+	expect(result.reasons).toContain("heldOut has 1 Critical miss(es)");
+});
+
+test("a held-out run with a failed check fails the candidate", () => {
+	const input = heldOutEvidence({
+		checks: [
+			{ id: "contract", hidden: false, passed: false },
+			{ id: "security-boundary", hidden: true, passed: true },
+		],
+	});
+	const result = evaluatePairedEvidence(input);
+	expect(result.passed).toBe(false);
+	expect(result.reasons.some((r) => r.startsWith("heldOut passed"))).toBe(true);
+});
+
+test("no heldOut arm reports null in the result", () => {
+	const result = evaluatePairedEvidence(evidence());
+	expect(result.heldOut).toBeNull();
+});
+
+// --- heldOut arm tests (v2 repeated) ---
+
+function withHeldOut(candidateUtility: number, heldOutUtility: number) {
+	const input = repeated([
+		candidateUtility,
+		candidateUtility,
+		candidateUtility,
+	]);
+	return {
+		...input,
+		pairs: input.pairs.map((pair) => ({
+			...pair,
+			heldOut: {
+				...structuredClone(pair.candidate),
+				managedTreeHash: hash("e"),
+				utility: heldOutUtility,
+			},
+		})),
+	};
+}
+
+test("a passing heldOut arm does not block a passing candidate in repeated pairs", () => {
+	const result = evaluateRepeatedPairs(withHeldOut(1, 0.95));
+	expect(result.decision).toBe("pass");
+	expect(result.heldOut).not.toBeNull();
+	expect(result.heldOut?.passed).toBe(true);
+});
+
+test("a heldOut regression fails the candidate even when the targeted arm passes", () => {
+	const result = evaluateRepeatedPairs(withHeldOut(1, 0.85));
+	expect(result.decision).toBe("fail");
+	expect(result.passed).toBe(false);
+	expect(result.heldOut?.passed).toBe(false);
+	expect(result.heldOut?.reasons.some((r) => r.includes("below 0.9"))).toBe(
+		true,
+	);
+});
+
+test("a heldOut Critical miss fails even when the candidate passes", () => {
+	const input = withHeldOut(1, 1);
+	for (const pair of input.pairs) {
+		pair.heldOut.criticalMisses = 1;
+	}
+	const result = evaluateRepeatedPairs(input);
+	expect(result.decision).toBe("fail");
+	expect(result.heldOut?.passed).toBe(false);
+});
+
+test("a heldOut failed check in any run fails the candidate", () => {
+	const input = withHeldOut(1, 1);
+	const check = input.pairs[1]?.heldOut?.checks[0];
+	if (check) check.passed = false;
+	const result = evaluateRepeatedPairs(input);
+	expect(result.decision).toBe("fail");
+	expect(result.heldOut?.passed).toBe(false);
+});
+
+test("two-arm repeated evidence reports no heldOut verdict", () => {
+	expect(evaluateRepeatedPairs(repeated([1, 1, 1])).heldOut).toBeNull();
+});
+
+test("heldOut needs every run", () => {
+	const input = withHeldOut(1, 1);
+	const pair = input.pairs[2] as { heldOut?: unknown };
+	pair.heldOut = undefined;
+	expect(() => evaluateRepeatedPairs(input)).toThrow("same number of runs");
+});
+
+// --- groundTruthVersion on v2 repeated ---
+
+test("repeated pairs with mismatched groundTruthVersion across runs fail closed", () => {
+	const input = repeated([1, 1, 1]);
+	expect(() =>
+		evaluateRepeatedPairs({ ...input, groundTruthVersion: "v1" }),
+	).toThrow("missing groundTruthVersion");
+});
+
+test("repeated pairs with matching groundTruthVersion pass", () => {
+	const input = repeated([1, 1, 1]);
+	const versioned = {
+		...input,
+		groundTruthVersion: "v1",
+		pairs: input.pairs.map((pair) => ({
+			...pair,
+			baseline: { ...pair.baseline, groundTruthVersion: "v1" },
+			candidate: { ...pair.candidate, groundTruthVersion: "v1" },
+		})),
+	};
+	const result = evaluateRepeatedPairs(versioned);
+	expect(result.decision).toBe("pass");
+});
+
+// --- evalCases on v2 repeated ---
+
+test("repeated pairs with valid evalCases and groundTruthVersion pass", () => {
+	const input = repeated([1, 1, 1]);
+	const versioned = {
+		...input,
+		groundTruthVersion: "v1",
+		evalCases: [{ id: "case-1", rationale: "tests routing" }],
+		pairs: input.pairs.map((pair) => ({
+			...pair,
+			baseline: { ...pair.baseline, groundTruthVersion: "v1" },
+			candidate: { ...pair.candidate, groundTruthVersion: "v1" },
+		})),
+	};
+	const result = evaluateRepeatedPairs(versioned);
+	expect(result.decision).toBe("pass");
 });
