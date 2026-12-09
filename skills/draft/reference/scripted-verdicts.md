@@ -14,9 +14,11 @@ URL, inline code, or optional syntax does not count.
 
 A complete ticket with no question mark
 and no named authentication, authorization, secrets, credentials,
-OAuth, OIDC, JWT, or data, schema, or database migration copies a scripted
-feasible verdict at medium complexity. A question still uses the analyst. A
-question mark in a URL, inline code, or optional syntax does not count.
+OAuth, OIDC, JWT, data, schema, or database migration, or cryptography, TLS,
+PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum copies a
+scripted feasible verdict at medium complexity. A question still uses the
+analyst. A question mark in a URL, inline code, or optional syntax does not
+count.
 
 A ticket that names one of those terms copies a scripted `needs_human`
 verdict, unless the Approvals file holds an approach confirmation for its exact

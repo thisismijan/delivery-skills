@@ -120,10 +120,10 @@ Classify the pinned diff from its paths and diff, never its description:
 
 - A **small reversible change** touches at most 2 files, has fewer than 50
   changed lines, is a two-way door, and touches none of Data, Contract, Config,
-  Auth, or Infra.
+  Auth, Crypto, or Infra.
 - A **contained change** is reversible, touches at most 6 files with fewer
   than 400 changed lines, and touches none of Data, Contract, Config, Auth,
-  Infra, or Dependencies.
+  Crypto, Infra, or Dependencies.
 - Anything else is a **full review**, including an unknown classification.
 
 Measure with
