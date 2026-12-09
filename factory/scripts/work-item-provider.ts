@@ -160,7 +160,7 @@ function localDirectory(repositoryRoot: string): string {
 	return join(repositoryRoot, ".delivery", "work-items");
 }
 
-function localJsonPath(repositoryRoot: string, ref: string): string {
+export function localJsonPath(repositoryRoot: string, ref: string): string {
 	return join(
 		localDirectory(repositoryRoot),
 		`${encodeURIComponent(ref)}.json`,
