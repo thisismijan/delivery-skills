@@ -9,6 +9,8 @@ import type { RoutingObservation } from "./routing-observation";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const COST_REVIEW_INVOCATION = "scripts/cost-review.ts <repoRoot> <ledger.md>";
+// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
+export const COST_REVIEW_TRENDS_INVOCATION = "scripts/cost-review.ts trends <repoRoot>";
 
 export const REVIEW_ROUNDS_FLAG = 3;
 export const GREEN_ATTEMPTS_FLAG = 3;
@@ -372,8 +374,387 @@ export function findingsFor(
 	return findings;
 }
 
+// The run ids a ledger's papercuts and measurements are filed under.
+function ledgerRunIds(
+	repoRoot: string,
+	runId: string,
+	ledger: string,
+): Set<string> {
+	const runIds = new Set<string>([runId]);
+	for (const { key } of ledgerKeys(ledger)) {
+		runIds.add(key);
+		const change = changeFor(repoRoot, key);
+		if (change) runIds.add(change);
+	}
+	return runIds;
+}
+
+async function collectPapercuts(
+	stateRoot: string,
+	runIds: ReadonlySet<string>,
+): Promise<{ papercuts: Papercut[]; papercutError?: string }> {
+	const papercuts: Papercut[] = [];
+	try {
+		for (const runId of runIds) {
+			papercuts.push(...(await listPapercuts(stateRoot, runId)));
+		}
+	} catch (error) {
+		return {
+			papercuts,
+			papercutError: error instanceof Error ? error.message : String(error),
+		};
+	}
+	return { papercuts };
+}
+
+export const TREND_METRICS = [
+	"reviewRounds",
+	"greenGateRepairs",
+	"papercuts",
+	"tokens",
+	"costUsd",
+] as const;
+export type TrendMetric = (typeof TREND_METRICS)[number];
+
+export interface RunTrend {
+	runId: string;
+	file: string;
+	/** The ledger's `Created:` value as written, or null when it has none. */
+	created: string | null;
+	keys: number;
+	reviewRounds: number;
+	/** Green gate runs across the run's keys, as the single-run review counts them. */
+	greenGateRepairs: number;
+	/** Null when the papercuts could not be read, so none are counted. */
+	papercuts: number | null;
+	papercutError?: string;
+	measurement: "measured" | "not measured";
+	/** Recorded usage only. Null when the run recorded no token counts. */
+	measured: {
+		tasks: number;
+		inputTokens: number;
+		outputTokens: number;
+		totalTokens: number;
+		costUsd: number | null;
+	} | null;
+	/** Each figure divided by the key count; null where it cannot be measured. */
+	perTicket: Record<TrendMetric, number | null>;
+}
+
+export interface TrendDirection {
+	runs: number;
+	firstHalf: number | null;
+	secondHalf: number | null;
+	delta: number | null;
+	direction: "up" | "down" | "flat" | "insufficient data";
+}
+
+export interface UnreadableLedger {
+	file: string;
+	reason: string;
+}
+
+export interface TrendsReport {
+	runsDir: string;
+	/** Oldest first by `Created:`, then run id; undated runs come last. */
+	runs: RunTrend[];
+	unreadable: UnreadableLedger[];
+	/** Per-ticket mean over the runs where the figure could be measured. */
+	averages: Record<TrendMetric, { value: number | null; runs: number }>;
+	trends: ({ metric: TrendMetric } & TrendDirection)[];
+	summary: string[];
+	routingError?: string;
+}
+
+const round = (value: number) => Math.round(value * 100) / 100;
+const mean = (values: number[]) =>
+	values.reduce((sum, value) => sum + value, 0) / values.length;
+
+// First half against second half of the runs in order, leaving out the middle run of an odd count.
+export function trendOf(values: readonly number[]): TrendDirection {
+	if (values.length < 2) {
+		return {
+			runs: values.length,
+			firstHalf: null,
+			secondHalf: null,
+			delta: null,
+			direction: "insufficient data",
+		};
+	}
+	const half = Math.floor(values.length / 2);
+	const first = mean(values.slice(0, half));
+	const second = mean(values.slice(values.length - half));
+	const delta = second - first;
+	return {
+		runs: values.length,
+		firstHalf: round(first),
+		secondHalf: round(second),
+		delta: round(delta),
+		direction: Math.abs(delta) < 0.005 ? "flat" : delta > 0 ? "up" : "down",
+	};
+}
+
+function createdOf(ledger: string): string | null {
+	for (const line of ledger.split(/\r?\n/)) {
+		if (/^## /.test(line)) break;
+		const match = line.match(/^Created:\s*(\S+)/);
+		if (match) return match[1] ?? null;
+	}
+	return null;
+}
+
+function createdTime(created: string | null): number | null {
+	if (created === null) return null;
+	const time = Date.parse(created);
+	return Number.isNaN(time) ? null : time;
+}
+
+function perTicket(
+	keys: number,
+	values: Record<TrendMetric, number | null>,
+): Record<TrendMetric, number | null> {
+	const out = {} as Record<TrendMetric, number | null>;
+	for (const metric of TREND_METRICS) {
+		const value = values[metric];
+		out[metric] = keys > 0 && value !== null ? round(value / keys) : null;
+	}
+	return out;
+}
+
+function readLedger(path: string): string {
+	const bytes = readFileSync(path);
+	try {
+		return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+	} catch {
+		throw new Error("the file is not valid text");
+	}
+}
+
+function trendSummary(report: Omit<TrendsReport, "summary">): string[] {
+	const lines: string[] = [];
+	const { runs, unreadable } = report;
+	if (runs.length === 0) {
+		lines.push(
+			unreadable.length === 0
+				? "No run ledgers were found under .delivery/runs."
+				: "No readable run ledgers were found.",
+		);
+	} else {
+		const measured = runs.filter((run) => run.measurement === "measured");
+		lines.push(
+			`${plural(runs.length, "run")} read; ${measured.length} of ${runs.length} runs recorded token counts. Runs without them are not measured, and no token figure is estimated for them.`,
+		);
+		const undated = runs.filter((run) => run.created === null);
+		if (undated.length > 0) {
+			lines.push(
+				`Left out of every trend because they have no usable Created date: ${undated.map((run) => run.runId).join(", ")}.`,
+			);
+		}
+		if (runs.length === 1) {
+			lines.push("Only one run was found, so a trend needs at least two runs.");
+		} else {
+			for (const trend of report.trends) {
+				if (trend.direction === "insufficient data") {
+					lines.push(
+						`${trend.metric}: not enough comparable runs for a trend (${trend.runs}).`,
+					);
+				}
+			}
+		}
+	}
+	if (unreadable.length > 0) {
+		lines.push(
+			`${plural(unreadable.length, "ledger file")} could not be read: ${unreadable.map((item) => item.file).join(", ")}.`,
+		);
+	}
+	if (report.routingError !== undefined) {
+		lines.push(
+			`Routing records could not be read, so every run is shown as not measured. ${report.routingError}`,
+		);
+	}
+	return lines;
+}
+
+export async function reviewTrends(
+	repoRoot: string,
+	options: {
+		env?: Record<string, string | undefined>;
+		observations?: RoutingObservation[];
+		skipsByRun?: Map<string, number>;
+	} = {},
+): Promise<TrendsReport> {
+	const stateRoot = resolveStateRoot(options.env ?? process.env, repoRoot);
+	const runsDir = join(stateRoot, "runs");
+	const routing = join(repoRoot, ".delivery", "routing");
+	let observations = options.observations;
+	let routingError: string | undefined;
+	if (observations === undefined) {
+		try {
+			observations = await loadObservations(routing);
+		} catch (error) {
+			observations = [];
+			routingError = error instanceof Error ? error.message : String(error);
+		}
+	}
+	let skipsByRun = options.skipsByRun;
+	if (skipsByRun === undefined) {
+		skipsByRun = new Map();
+		try {
+			for (const skip of await loadSkips(routing)) {
+				skipsByRun.set(skip.runId, (skipsByRun.get(skip.runId) ?? 0) + 1);
+			}
+		} catch {
+			// Skips only name avoided workers; no trend metric depends on them.
+		}
+	}
+
+	const names = existsSync(runsDir)
+		? readdirSync(runsDir)
+				.filter((name) => name.endsWith(".md") && name.length > 3)
+				.filter((name) => !name.endsWith("-postmortem.md"))
+				.sort()
+		: [];
+	const found: { run: RunTrend; time: number | null }[] = [];
+	const unreadable: UnreadableLedger[] = [];
+	for (const file of names) {
+		const path = join(runsDir, file);
+		const runId = basename(file, ".md");
+		try {
+			if (statSync(path).isDirectory()) continue;
+			const ledger = readLedger(path);
+			if (!/^## Keys\s*$/m.test(ledger) && createdOf(ledger) === null) {
+				throw new Error(
+					"it is not a delivery ledger: no Keys section or Created date",
+				);
+			}
+			const { papercuts, papercutError } = await collectPapercuts(
+				stateRoot,
+				ledgerRunIds(repoRoot, runId, ledger),
+			);
+			const review = reviewCosts({
+				repoRoot,
+				ledger,
+				observations,
+				skipsByRun,
+				papercuts,
+				papercutError,
+			});
+			const created = createdOf(ledger);
+			const keys = review.keys.length;
+			const total = review.measuredTotal;
+			const reviewRounds = review.keys.reduce(
+				(sum, key) => sum + key.reviewRounds,
+				0,
+			);
+			const greenGateRepairs = review.keys.reduce(
+				(sum, key) => sum + key.greenAttempts,
+				0,
+			);
+			const papercutCount = review.papercuts.count;
+			const totalTokens = total ? total.inputTokens + total.outputTokens : null;
+			found.push({
+				time: createdTime(created),
+				run: {
+					runId,
+					file,
+					created,
+					keys,
+					reviewRounds,
+					greenGateRepairs,
+					papercuts: papercutCount,
+					...(papercutError === undefined ? {} : { papercutError }),
+					measurement: total ? "measured" : "not measured",
+					measured: total
+						? {
+								tasks: total.tasks,
+								inputTokens: total.inputTokens,
+								outputTokens: total.outputTokens,
+								totalTokens: totalTokens as number,
+								costUsd: total.costUsd,
+							}
+						: null,
+					perTicket: perTicket(keys, {
+						reviewRounds,
+						greenGateRepairs,
+						papercuts: papercutCount,
+						tokens: totalTokens,
+						costUsd: total?.costUsd ?? null,
+					}),
+				},
+			});
+		} catch (error) {
+			unreadable.push({
+				file,
+				reason: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+	found.sort((a, b) => {
+		if (a.time !== null && b.time !== null && a.time !== b.time) {
+			return a.time - b.time;
+		}
+		if ((a.time === null) !== (b.time === null))
+			return a.time === null ? 1 : -1;
+		return a.run.runId.localeCompare(b.run.runId);
+	});
+	const runs = found.map((item) => item.run);
+	const dated = found
+		.filter((item) => item.time !== null)
+		.map((item) => item.run);
+
+	const averages = {} as TrendsReport["averages"];
+	const trends: TrendsReport["trends"] = [];
+	for (const metric of TREND_METRICS) {
+		const counted = runs.filter((run) => run.perTicket[metric] !== null);
+		const total = (
+			metric === "tokens"
+				? counted.map((run) => run.measured?.totalTokens ?? 0)
+				: metric === "costUsd"
+					? counted.map((run) => run.measured?.costUsd ?? 0)
+					: counted.map((run) => run[metric] ?? 0)
+		).reduce((sum, value) => sum + value, 0);
+		const keys = counted.reduce((sum, run) => sum + run.keys, 0);
+		averages[metric] = {
+			value: keys > 0 ? round(total / keys) : null,
+			runs: counted.length,
+		};
+		trends.push({
+			metric,
+			...trendOf(
+				dated
+					.map((run) => run.perTicket[metric])
+					.filter((value): value is number => value !== null),
+			),
+		});
+	}
+	const report = {
+		runsDir,
+		runs,
+		unreadable,
+		averages,
+		trends,
+		...(routingError === undefined ? {} : { routingError }),
+	};
+	return { ...report, summary: trendSummary(report) };
+}
+
 if (import.meta.main) {
-	const [repoRoot, ledgerPath] = process.argv.slice(2);
+	const args = process.argv.slice(2);
+	if (args[0] === "trends") {
+		const repoRoot = args[1];
+		if (!repoRoot) {
+			console.error(`usage: ${COST_REVIEW_TRENDS_INVOCATION}`);
+			process.exit(2);
+		}
+		try {
+			console.log(JSON.stringify(await reviewTrends(repoRoot), null, 2));
+		} catch (error) {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exit(1);
+		}
+		process.exit(0);
+	}
+	const [repoRoot, ledgerPath] = args;
 	if (!repoRoot || !ledgerPath) {
 		console.error(`usage: ${COST_REVIEW_INVOCATION}`);
 		process.exit(2);
@@ -386,21 +767,10 @@ if (import.meta.main) {
 		}
 		const ledger = readFileSync(ledgerPath, "utf8");
 		const stateRoot = resolveStateRoot(process.env, repoRoot);
-		const runIds = new Set<string>([basename(ledgerPath, ".md")]);
-		for (const { key } of ledgerKeys(ledger)) {
-			runIds.add(key);
-			const change = changeFor(repoRoot, key);
-			if (change) runIds.add(change);
-		}
-		const papercuts: Papercut[] = [];
-		let papercutError: string | undefined;
-		try {
-			for (const runId of runIds) {
-				papercuts.push(...(await listPapercuts(stateRoot, runId)));
-			}
-		} catch (error) {
-			papercutError = error instanceof Error ? error.message : String(error);
-		}
+		const { papercuts, papercutError } = await collectPapercuts(
+			stateRoot,
+			ledgerRunIds(repoRoot, basename(ledgerPath, ".md"), ledger),
+		);
 		const review = reviewCosts({
 			repoRoot,
 			ledger,
