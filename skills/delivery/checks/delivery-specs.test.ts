@@ -2469,3 +2469,60 @@ describe("review memory in the review skills", () => {
 		expect(text).toMatch(/own (finding|evidence)/i);
 	});
 });
+
+describe("the conductor accepts the on-disk max review handoff", () => {
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+	const rule = flat(SKILL.slice(SKILL.indexOf("## Hard rules")));
+	test("/mr-review accepts a verified .review max.md artifact for the same iid and head", () => {
+		expect(rule).toContain(".review/mr-<iid>/<full-head-sha>/max.md");
+		expect(rule).toContain(
+			"<!-- code-review-max:mr=<iid> head=<full-head-sha> -->",
+		);
+		expect(rule).toContain("matching the live head SHA");
+		expect(rule).not.toContain("in **this**");
+		expect(MR_REVIEW).toContain(".review/mr-<iid>/<full-head-sha>/max.md");
+	});
+	test("the other review hard rules stay intact", () => {
+		expect(rule).toContain("Never substitute another review skill");
+		expect(rule).toContain("lightweight built-in review");
+		expect(rule).toContain("same iid and current head SHA");
+	});
+
+	const HANDOFF_DOCS: Array<[string, string]> = [
+		["workflows/mr-review-to-ready.md", spec("mr-review-to-ready.md")],
+		["reference/entries.md", ENTRIES],
+		["workflows/NOTES.md", spec("NOTES.md")],
+	];
+	const CONVERSATION_ONLY = /same[ -]conversation|this conversation/i;
+	// A table row, list item, or paragraph is one claim; split before flattening
+	// so a line wrap never hides or joins a claim.
+	const claims = (doc: string) =>
+		doc
+			.split(/\n(?=\s*(?:\||- |\d+\. |#|\n))/)
+			.map(flat)
+			.filter((claim) => CONVERSATION_ONLY.test(claim));
+	for (const [name, doc] of HANDOFF_DOCS) {
+		test(`${name} never limits the max handoff to the same conversation`, () => {
+			if (HISTORICAL_INDEPENDENCE && name === "workflows/NOTES.md") return;
+			const text = flat(doc);
+			expect(text).toContain(".review/mr-<iid>/");
+			expect(text).not.toMatch(/\*\*Same conversation\*\* must hold/i);
+			expect(text).not.toMatch(/same-conversation ordering/i);
+			expect(text).not.toMatch(/in this same conversation/i);
+			expect(text).not.toMatch(
+				/No current max-pass findings in conversation \|/,
+			);
+			for (const claim of claims(doc)) {
+				expect(claim).toMatch(/\.review\/mr-<iid>\/|fresh/);
+			}
+		});
+	}
+	test("mr-review-to-ready skips the max pass only for a verified artifact at the live head", () => {
+		const step = flat(
+			section(spec("mr-review-to-ready.md"), "### 1. Correctness pass"),
+		);
+		expect(step).toContain(
+			"Skip this step when a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md` already matches the live iid and head SHA. Run it when that artifact is missing or stale.",
+		);
+	});
+});

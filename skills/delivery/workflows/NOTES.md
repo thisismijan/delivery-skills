@@ -37,7 +37,7 @@ Do not confuse these review surfaces:
 
 | Term | What it is | When |
 |------|------------|------|
-| **`/code-review-max !<iid>`** | Pack skill. Pinned, multi-lens correctness pass for a merge request. Ends with an iid + head-SHA marker. | After a ready merge request exists, before `/mr-review` in the same conversation. |
+| **`/code-review-max !<iid>`** | Pack skill. Pinned, multi-lens correctness pass for a merge request. Ends with an iid + head-SHA marker. | After a ready merge request exists, before `/mr-review` in the same conversation or a fresh one using the persisted `.review/mr-<iid>/<head-sha>/max.md`. |
 | **`/mr-review <iid>`** | Pack skill. Approach pass; validates the correctness pass against the current head, merges both passes, drafts under `.review/mr-<iid>/<head-sha>/`, and posts via `forge-provider.ts` `note` only after human confirm. | Same conversation or a fresh one using the matching pinned max artifact. |
 | **Lightweight built-in review** | A host review command that is not the max pass. | **Not** the max pass `/mr-review` depends on; it has no fan-out or freshness marker. |
 

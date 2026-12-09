@@ -373,8 +373,11 @@ The factory owns simple decisions and escalates only what the operator must own.
   work items, or invoke destructive tool variants. Create work items only from approved, verified groom drafts in continuous
   mode, with the run-and-slice audit marker and idempotency check.
 - Review is `/code-review-max`, then `/mr-review`, through the review provider.
-  `/mr-review` requires stamped `/code-review-max !<iid>` findings in **this**
-  conversation for the same iid and current head SHA. Never substitute another review skill. Extra lenses feed `/mr-review`; they
+  `/mr-review` requires stamped `/code-review-max !<iid>` findings for the same
+  iid and current head SHA, either in this conversation or on disk at
+  `.review/mr-<iid>/<full-head-sha>/max.md` with a verified trailing marker
+  `<!-- code-review-max:mr=<iid> head=<full-head-sha> -->` matching the live
+  head SHA. Never substitute another review skill. Extra lenses feed `/mr-review`; they
   never replace the max pass. A lightweight built-in review is **out of this chain**.
 - Fail closed with the stage's failure modes; do not soften terminal stops.
 - No GO without a rollback plan. A Critical finding means NO-GO unless the
