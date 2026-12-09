@@ -26,7 +26,7 @@ const SECRET_NAMES: RegExp[] = [
 	/^credentials/i,
 ];
 
-const SECRET_CONTENT: RegExp[] = [
+export const SECRET_CONTENT: RegExp[] = [
 	/\bglpat-[A-Za-z0-9_-]+/,
 	/(?<![A-Za-z0-9])glrt-(?:t\d_)?[A-Za-z0-9_-]{20,}\b/,
 	/(?<![A-Za-z0-9])gloas-[A-Za-z0-9]{40,}\b/,
