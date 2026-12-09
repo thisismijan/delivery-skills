@@ -58,8 +58,34 @@ If it has none:
 
 For each row in the readiness brief's watch list, check the signal at the end
 of the watch window and compare it with the same signal before the deploy. Use
-whatever observability tools are connected. A signal you cannot read is
-recorded as unread, never as fine.
+whatever observability tools are connected. Carry the readiness brief's
+`Baseline` for that row, which is the discovery or readiness baseline, into the
+`Before` column of the Signals table. When the brief gives "pre-deploy baseline
+to record before rollout" and nothing was recorded, read the signal's history if
+you can; otherwise the `Before` cell says unread. A signal you cannot read is
+recorded as unread, never as fine or healthy.
+
+### 2a. Dark-launch verification (optional)
+
+Use this only when the readiness brief or the operator names a high-risk or
+non-deterministic behaviour that was dark launched: the new behaviour runs
+alongside live processing on the same inputs, and its results are recorded but
+never used. Skip it for ordinary changes.
+
+1. Confirm the dark launch is running and that live behaviour is unchanged by
+   it. The stage never acts on dark-launch outputs: no user sees them and no
+   downstream system consumes them.
+2. Grade the dark-launch outputs and the live outputs for the same inputs
+   against the same rubric, and report both results side by side. Take the
+   rubric from the OpenSpec change or the operator. A dark launch with no
+   rubric is inconclusive.
+3. State the evidence required to widen exposure or reduce human review: the
+   sample size, the rubric score the new behaviour must hold, and the failure
+   count that blocks widening. Mark any number the repo or operator did not
+   give as "default, confirm". Say whether the evidence so far meets it.
+
+The result is a recommendation. The operator widens exposure or reduces review;
+this stage recommends and never toggles a flag or a rollout.
 
 ### 3. Decide
 
@@ -133,4 +159,5 @@ Follow the human-facing output rules.
 - Treat the open-change pipeline as default-branch evidence.
 - Write to the environment without the operator's go-ahead.
 - Treat a signal you could not read as healthy.
+- Act on dark-launch outputs, or widen exposure or reduce human review on them.
 - Fix a regression in this session. It goes back through intake.

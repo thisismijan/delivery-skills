@@ -79,6 +79,10 @@ Collect the inputs the lenses need. Link them in the ledger; do not copy them.
 - The OpenSpec change on the source branch: `proposal.md`, `design.md`, `tasks.md`.
 - The work item.
 - Stage 3's findings: what was fixed, what was dismissed, and why.
+- The discovery one-pager's `## Baseline` metrics, when the ledger links a
+  discovery one-pager. Read the values and where each was measured; do not
+  copy the one-pager. If it has no `## Baseline` section, or the ledger links
+  no one-pager, note that and continue.
 - ADRs the change adds, supersedes, or contradicts.
 - How the target repo deploys: its CI deploy jobs, deploy manifests, and
   runbooks. Read them; do not guess a rollout from general practice.
@@ -221,9 +225,21 @@ Write the plan from how the target repo actually deploys (step 1).
   step. Mark any number you did not take from the repo as "default, confirm",
   such as a canary percentage or watch window.
 - **Watch list.** From the operability lens: what to look at, where, for how
-  long after deploy, and what counts as bad.
+  long after deploy, and what counts as bad. Carry each discovery baseline
+  value from step 1 onto the watch-list row for the signal it measures. A
+  signal with no discovery baseline is marked "pre-deploy baseline to record
+  before rollout", never given a guessed number.
 - **Rollback.** From the rollback lens. The trigger (which watch-list signal, at
   what level), the exact steps, and the expected recovery time.
+- **Operational owner.** The named person or team who monitors the release
+  through the watch window, owns the runbooks, and holds unilateral authority
+  to trigger rollback without a meeting. Name a real owner from the repo's
+  runbooks or the operator's words; if none is recorded, write "owner to
+  confirm" and list it under steps only a person can do. Never invent one.
+- **In-flight cutover.** For a stateful or one-way change, how in-flight
+  requests, jobs, or records are handled across the cutover window: drained,
+  finished on the old version, replayed, migrated, or dropped, and who checks
+  that none are stranded. Omit this for a stateless two-way change.
 - **Steps only a person can do.** Secrets to set, manual config, people to tell.
 
 ### 6. Decide
@@ -312,8 +328,20 @@ verdict unless the change itself stays the same.
 ### Rollout
 1. <step> — continue when <signal holds>
 
+### Operational owner
+- Owner: <who monitors the release and owns the runbooks>
+- Authority: <named person or team> has unilateral rollback authority and can
+  trigger rollback without a meeting.
+
+### In-flight cutover
+<how in-flight requests, jobs, or records are handled across the cutover; only
+for a stateful or one-way change>
+
 ### Watch after deploy
-| What | Where | For how long | Bad looks like |
+| What | Baseline | Where | For how long | Bad looks like |
+
+`Baseline` is the discovery baseline value, or "pre-deploy baseline to record
+before rollout" when discovery recorded none.
 
 ### Rollback
 - Trigger: <signal and level>
