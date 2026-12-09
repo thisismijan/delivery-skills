@@ -10,7 +10,11 @@ operator-owned decisions. The live cheat-sheet is `/delivery help`, from
 1. **Install and doctor.** [Getting started](getting-started.md).
 2. **Init.** Confirm one work-item provider. Local files need no service.
 3. **Shape.** `/delivery <idea>` or `/delivery discover` / `groom` until the
-   atomic ticket plan is honest.
+   atomic ticket plan is honest. Discovery runs a solution-shape check
+   (splitting deterministic steps for plain code from judgment steps), checks
+   external build-readiness prerequisites (stopping at `Not ready` when
+   unaccepted gaps remain), and records `## Baseline` and `## Readiness` in the
+   one-pager.
 4. **Approve the plan.** That is the single routine authorization for the run.
    It does not authorize an ungated merge, closing tickets, risk acceptance,
    or skill install. Tickets move forward on the confirmed board map as stages finish.
@@ -28,8 +32,10 @@ operator-owned decisions. The live cheat-sheet is `/delivery help`, from
    branch. An attributable in-scope failure fixes forward through a new
    reviewed change within a bounded budget; ambiguous, unrelated, transient,
    out-of-scope, or exhausted failures escalate. After success it runs
-   `/delivery archive`, `verify`, `retro`, and optionally `improve` with a
-   separate install/rollback approval.
+   `/delivery archive`, `verify` (carrying readiness baselines into the Signals
+   `Before` column and supporting optional dark-launch verification on one
+   rubric without acting on dark-launch outputs), `retro`, and optionally
+   `improve` with a separate install/rollback approval.
 
 Resume with `/delivery <KEY>` or `/delivery auto <key>`. Do not skip a failed
 gate.
@@ -43,7 +49,7 @@ gate.
 | First review | `/code-review-max` lenses, then `/mr-review` | The whole change |
 | Address comments | A test commit and a fix commit per bug, then tests, lint, and typecheck across the branch | None of its own |
 | Later reviews | `/code-review-max` and `/mr-review` again | Only what changed since the last review, when it is small and stays in reviewed files with nothing sensitive; otherwise the whole change |
-| Readiness | GO or NO-GO with a rollback plan | The whole change |
+| Readiness | GO or NO-GO with a rollback plan, operational owner with unilateral rollback authority, in-flight cutover handling for stateful or one-way changes, and discovery baselines carried into the watch list | The whole change |
 
 Address comments and later reviews repeat until the review says ready, up to
 the level's review-round limit. Two rules keep that loop short:
@@ -151,7 +157,7 @@ tier. Release-readiness lens subagents use that same resolved standard model;
 reversible measured diff. The main conversation still decides GO or NO-GO.
 `review-fanout.ts` chooses no lenses when the measured diff has no reviewable code, two essential lenses for a proven small
 reversible change (at most 2 files, fewer than 50 changed lines, two-way, no
-Data/Contract/Config/Auth/Infra) or a contained one (at most 6 files, fewer
+Data/Contract/Config/Auth/Crypto/Infra) or a contained one (at most 6 files, fewer
 than 400 lines, two-way, none of those surfaces and no dependency change), and
 all four lenses otherwise. Invalid input fails closed. Only a candidate at
 Medium or above is verified by the main conversation; all-Low candidates go to
@@ -200,11 +206,15 @@ still run.
 `/delivery improve` judges a skill change on three runs per arm, alternating
 which arm goes first, and extends to five only when the result is within 0.05
 of the 90 percent bar (`paired-evaluation.ts`). One run per arm is refused.
+Plans may also carry an optional `heldOut` arm (every held-out run must clear
+90 percent with zero Critical misses), `evalCases` with per-case rationales,
+and `groundTruthVersion` parity across arms.
 
 `/groom` and `/draft` skip their assessors and analysts when a script already
 has the verdict: a ticket that verifies, a size warning, recorded blockers,
 or named authentication, authorization, secrets, credentials, OAuth, OIDC,
-JWT, or a data, schema, or database migration. After the specs exist,
+JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509,
+KMS, cipher, encryption, key exchange, or post-quantum. After the specs exist,
 `generate-tasks.ts` writes `tasks.md` from the scenarios. OpenSpec authoring and
 holdout still run when the ticket proceeds.
 
@@ -298,7 +308,12 @@ honest:
 | Improve intake | Papercut groups and optional ablation arms may seed a candidate; apply stays human-owned |
 
 The retro's cost review prints papercut counts and top `scriptOrSkill` groups
-when reports exist, without inventing token figures. See
+when reports exist, without inventing token figures, and runs
+`cost-review.ts trends` to show chronological cross-run cost and drift trends
+without mutating state. Retro Step `11a` also checks grooming `decisions.md`
+and acknowledged `needs-validation` ledger lines to surface SOP and spec sync
+proposals (`openspec/specs/`, ADRs, or runbooks) as proposal or ticket text
+only, without editing repository documentation during retro. See
 [Reference](reference.md#skill-efficiency-scripts) and
 [Troubleshooting](troubleshooting.md#a-stage-keeps-hitting-the-same-failure).
 

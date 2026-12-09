@@ -90,6 +90,7 @@ bun "$FACTORY_ROOT/scripts/routing-scorecard.ts" <routing-root> <run-id>
 bun "$FACTORY_ROOT/scripts/review-packet.ts" --ticket <file> --spec <change-dir> [--diff <file>] [--evidence <file>]... [--context <file>]... --out <file>
 bun "$FACTORY_ROOT/scripts/look-away-metrics.ts" <state-root> <run-id>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" <repoRoot> <ledger.md>
+bun "$FACTORY_ROOT/scripts/cost-review.ts" trends <repoRoot>
 bun "$FACTORY_ROOT/scripts/transcript-cost.ts" <transcript.json>... [--json]
 bun "$FACTORY_ROOT/scripts/quiet-run.ts" <log-file> -- <command> [args...]
 bun "$FACTORY_ROOT/scripts/ste-check.ts" <file.md | ->
@@ -143,6 +144,13 @@ of 60,000 characters or more, one kind of work holding half the measured
 tokens, cheaper shadow recommendations, and an unmeasured run. It never
 estimates a token figure and changes nothing. The run spend gate is separate:
 it pauses at labelled checkpoints and does not replace this retro step.
+`cost-review.ts trends <repoRoot>` reads every run ledger under
+`<state-root>/runs/` oldest first by `Created:` date and reports per-run and
+per-ticket averages for keys, review rounds, green gate repairs, papercuts,
+and measured tokens/cost alongside their cross-run trends (when at least two
+runs are comparable). It labels unmeasured runs without estimating tokens,
+names unreadable or non-ledger `.md` files with the reason without counting
+them, and mutates nothing.
 
 `transcript-cost.ts` reads exported session transcripts after a run, so it
 costs the run nothing. It reports where the main session's tool output went:
@@ -336,7 +344,15 @@ A judge-scored run must carry a passing judge self-test.
 A pair may carry an optional `ablation` arm in every run: the candidate with
 sections removed. It faces the same gates and run counts. The result's
 `ablation` entry marks it preferred when it ties or beats the candidate within
-0.05 and the candidate passes. `improve-intake.ts seeds <repo-root>` lists
+0.05 and the candidate passes. A pair may also carry an optional `heldOut`
+arm in every run to prevent overfitting: every held-out run must clear the
+90 percent bar, have zero Critical misses, and pass all checks, or the
+candidate fails even when the targeted arm passes. Plans and evidence may
+declare `evalCases` (`{ id, rationale }`, unique non-empty ids and non-empty
+trimmed rationales) and `groundTruthVersion` per arm; whenever any arm sets
+`groundTruthVersion` or `evalCases` is present, every arm must carry a
+matching `groundTruthVersion` or evaluation fails closed.
+`improve-intake.ts seeds <repo-root>` lists
 papercut groups (2 or more, or any `bug`) that may seed an improve candidate;
 a seed never installs anything.
 
@@ -678,10 +694,15 @@ subagents on an empty or proven small reversible measured diff. The main
 conversation still decides GO or NO-GO. Fast-tier models do not run those
 lenses.
 
-`diff-scan.ts` marks sensitive surfaces, one-way signals, and lowered quality
+`diff-scan.ts` marks sensitive surfaces (Data, Contract, Config, Auth, Crypto,
+Infra, Dependencies, and User-facing), one-way signals, and lowered quality
 bars in a `base...head` diff from paths and changed lines, for TypeScript,
-Python, and Java. Its marks are a floor for review and release readiness:
-they can be added to, never removed. `--diff <file>` scans a saved diff.
+Python, and Java. The `Crypto` surface covers segment-bounded cryptography,
+TLS, SSL, PKI, X.509, certificate, KMS, cipher, keygen, and key-exchange paths,
+key/certificate file extensions, and cryptographic or post-quantum (ML-KEM,
+ML-DSA, SLH-DSA) APIs and algorithm identifiers; it forces full review and
+readiness lenses and blocks fast-tier dispatch. Its marks are a floor for
+review and release readiness: they can be added to, never removed. `--diff <file>` scans a saved diff.
 
 `forge-comments.ts scope` records resolved, empty, acknowledgement-only,
 mention-only, URL-only, and emoji-only notes, and already-applied
@@ -698,8 +719,9 @@ tokens saved. Skip recording does not depend on `ROUTING_PROFILING`.
 
 `ticket-structure.ts` and `ticket-feasibility.ts` skip the draft assessor and
 analyst when the ticket is complete, blocked, oversized, or names
-authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a
-data, schema, or database migration.
+authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a
+data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS,
+cipher, encryption, key exchange, or post-quantum.
 A named sensitive term gives a `needs_human` verdict unless the approvals file
 holds an Approvals line for the exact key whose approved text contains
 `approach confirmed`; then the verdict is feasible at high complexity and
