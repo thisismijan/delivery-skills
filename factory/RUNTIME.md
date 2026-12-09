@@ -16,7 +16,8 @@ and a configuration remedy. Do not invent a tool the host did not expose.
 Every install writes `runtime-manifest.json` here. Setup checks it from the
 target repository with `scripts/doctor.ts`, `scripts/work-item-config.ts
 options`, and `scripts/delivery-init.ts`; init never infers a provider from
-remotes or credentials. The SDLC constitution (`SDLC-CONSTITUTION.md`) is
+remotes or credentials. An install with `--adapter <name>` records that name
+in the manifest's optional `adapter` field. The SDLC constitution (`SDLC-CONSTITUTION.md`) is
 required on every run; a missing or mismatched constitution is a terminal
 stop, and `bun "$FACTORY_ROOT/scripts/sdlc-constitution.ts" preflight`
 verifies it alone. After plan approval, later stages also check

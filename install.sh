@@ -51,6 +51,10 @@ while [[ $# -gt 0 ]]; do
     --adapter)
       [[ $# -ge 2 ]] || usage
       adapter="$2"
+      [[ "$adapter" =~ ^[a-z0-9][a-z0-9-]*$ ]] || {
+        echo "invalid adapter name: $adapter" >&2
+        exit 2
+      }
       shift 2
       ;;
     --provider)
