@@ -4,6 +4,7 @@ import { dirname, isAbsolute, relative, resolve, win32 } from "node:path";
 import { z } from "zod";
 import { UtilityScoring } from "./judge-self-test";
 import {
+	type EvalCase,
 	PairOrder,
 	PairedEvaluationEvidence,
 	RepeatedPairedEvidence,
@@ -23,6 +24,7 @@ const RunResult = z.object({
 	repairAttempts: z.number().int().nonnegative(),
 	checks: z.array(Check).min(1),
 	selectedWorkerModel: z.string().min(1).optional(),
+	groundTruthVersion: z.string().min(1).optional(),
 });
 
 const RunArtifacts = z.object({
@@ -32,12 +34,46 @@ const RunArtifacts = z.object({
 	outputs: z.array(z.string().min(1)).min(1),
 });
 
+const EvalCaseSchema = z.object({
+	id: z.string().min(1),
+	rationale: z.string().min(1),
+});
+
+const EvalCasesSchema = z
+	.array(EvalCaseSchema)
+	.min(1)
+	.superRefine((cases, ctx) => {
+		for (const c of cases) {
+			if (c.id.trim().length === 0) {
+				ctx.addIssue({
+					code: z.ZodIssueCode.custom,
+					message: "eval case id must be non-empty after trimming",
+				});
+			}
+			if (c.rationale.trim().length === 0) {
+				ctx.addIssue({
+					code: z.ZodIssueCode.custom,
+					message: "missing rationale",
+				});
+			}
+		}
+		const ids = cases.map((c) => c.id.trim());
+		if (new Set(ids).size !== ids.length) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: "eval case ids must be unique",
+			});
+		}
+	});
+
 const PlanShared = {
 	candidateId: z.string().min(1),
 	intendedEffect: z.enum(["behaviour", "worker-selection"]),
 	model: z.string().min(1),
 	timeoutMs: z.number().int().positive(),
 	controllerModel: z.string().min(1).optional(),
+	groundTruthVersion: z.string().min(1).optional(),
+	evalCases: EvalCasesSchema.optional(),
 	fixed: z.object({
 		taskFixture: z.string().min(1),
 		environment: z.string().min(1),
@@ -84,6 +120,7 @@ export const RepeatedPairedEvidencePlan = z.object({
 				baseline: RunArtifacts,
 				candidate: RunArtifacts,
 				ablation: RunArtifacts.optional(),
+				heldOut: RunArtifacts.optional(),
 			}),
 		)
 		.min(1),
@@ -254,6 +291,9 @@ async function runBuilder(
 			...(result.scoring ? { scoring: result.scoring } : {}),
 			criticalMisses: result.criticalMisses,
 			checks: result.checks,
+			...(result.groundTruthVersion
+				? { groundTruthVersion: result.groundTruthVersion }
+				: {}),
 			metrics: {
 				usage: comparableUsage(usage),
 				...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}),
@@ -279,6 +319,10 @@ export async function generatePairedEvidence(
 		intendedEffect: plan.intendedEffect,
 		baseline: await buildRun(plan.baseline),
 		candidate: await buildRun(plan.candidate),
+		...(plan.groundTruthVersion
+			? { groundTruthVersion: plan.groundTruthVersion }
+			: {}),
+		...(plan.evalCases ? { evalCases: plan.evalCases } : {}),
 		hiddenChecks: plan.hiddenChecks,
 		mutation: plan.mutation,
 	});
@@ -297,6 +341,7 @@ export async function generateRepeatedPairedEvidence(
 			baseline: await buildRun(pair.baseline),
 			candidate: await buildRun(pair.candidate),
 			...(pair.ablation ? { ablation: await buildRun(pair.ablation) } : {}),
+			...(pair.heldOut ? { heldOut: await buildRun(pair.heldOut) } : {}),
 		});
 	}
 	return RepeatedPairedEvidence.parse({
@@ -305,6 +350,10 @@ export async function generateRepeatedPairedEvidence(
 		intendedEffect: plan.intendedEffect,
 		hiddenChecks: plan.hiddenChecks,
 		mutation: plan.mutation,
+		...(plan.groundTruthVersion
+			? { groundTruthVersion: plan.groundTruthVersion }
+			: {}),
+		...(plan.evalCases ? { evalCases: plan.evalCases } : {}),
 		pairs,
 	});
 }

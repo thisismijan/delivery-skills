@@ -249,3 +249,158 @@ test("a repeated plan may carry an ablation arm into the evidence", async () => 
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("a repeated plan may carry a heldOut arm into the evidence", async () => {
+	const root = await fixture();
+	try {
+		await mkdir(join(root, "heldout-skill"));
+		await Bun.write(join(root, "heldout-skill", "SKILL.md"), "heldout");
+		const base = repeatedPlan([0, 1, 2].map(expectedOrder));
+		const heldOut = {
+			...base.pairs[0]?.candidate,
+			managedTree: "heldout-skill",
+		};
+		const evidence = await generateRepeatedPairedEvidence(
+			{
+				...base,
+				pairs: base.pairs.map((pair) => ({ ...pair, heldOut })),
+			},
+			root,
+		);
+		expect(evidence.pairs.every((pair) => pair.heldOut)).toBe(true);
+		const result = evaluateRepeatedPairs(evidence);
+		expect(result.heldOut).not.toBeNull();
+		expect(result.decision).toBe("pass");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a plan with groundTruthVersion generates evidence that carries it through", async () => {
+	const root = await fixture();
+	try {
+		await Bun.write(
+			join(root, "baseline-result.json"),
+			JSON.stringify({
+				utility: 1,
+				criticalMisses: 0,
+				repairAttempts: 1,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		await Bun.write(
+			join(root, "candidate-result.json"),
+			JSON.stringify({
+				utility: 0.95,
+				criticalMisses: 0,
+				repairAttempts: 0,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		const p = {
+			...plan(),
+			groundTruthVersion: "v1",
+		};
+		const evidence = await generatePairedEvidence(p, root);
+		expect(evidence.groundTruthVersion).toBe("v1");
+		expect(evaluatePairedEvidence(evidence).passed).toBe(true);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a plan with evalCases generates evidence with the cases", async () => {
+	const root = await fixture();
+	try {
+		await Bun.write(
+			join(root, "baseline-result.json"),
+			JSON.stringify({
+				utility: 1,
+				criticalMisses: 0,
+				repairAttempts: 1,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		await Bun.write(
+			join(root, "candidate-result.json"),
+			JSON.stringify({
+				utility: 0.95,
+				criticalMisses: 0,
+				repairAttempts: 0,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		const p = {
+			...plan(),
+			groundTruthVersion: "v1",
+			evalCases: [
+				{ id: "routing-edge", rationale: "tests cold-start routing" },
+			],
+		};
+		const evidence = await generatePairedEvidence(p, root);
+		expect(evidence.evalCases).toEqual([
+			{ id: "routing-edge", rationale: "tests cold-start routing" },
+		]);
+		expect(evaluatePairedEvidence(evidence).passed).toBe(true);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a repeated plan with groundTruthVersion carries it into evidence", async () => {
+	const root = await fixture();
+	try {
+		await Bun.write(
+			join(root, "baseline-result.json"),
+			JSON.stringify({
+				utility: 1,
+				criticalMisses: 0,
+				repairAttempts: 1,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		await Bun.write(
+			join(root, "candidate-result.json"),
+			JSON.stringify({
+				utility: 0.95,
+				criticalMisses: 0,
+				repairAttempts: 0,
+				checks: [
+					{ id: "contract", hidden: false, passed: true },
+					{ id: "security", hidden: true, passed: true },
+				],
+				groundTruthVersion: "v1",
+			}),
+		);
+		const base = repeatedPlan([0, 1, 2].map(expectedOrder));
+		const evidence = await generateRepeatedPairedEvidence(
+			{ ...base, groundTruthVersion: "v1" },
+			root,
+		);
+		expect(evidence.groundTruthVersion).toBe("v1");
+		const result = evaluateRepeatedPairs(evidence);
+		expect(result.decision).toBe("pass");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

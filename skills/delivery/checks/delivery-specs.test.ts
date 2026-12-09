@@ -1187,6 +1187,30 @@ describe("approval-gated self-improvement", () => {
 			expect(never).toContain(phrase);
 		}
 	});
+
+	test("improve Step 3a requires held-out evaluation before awaiting-approval", () => {
+		const paired = section(improve, "### 3a. Paired benchmark");
+		expect(paired).toMatch(/held-out task set/i);
+		expect(paired).toMatch(/heldOut/);
+		expect(paired).toMatch(/awaiting-approval/);
+		expect(paired).toMatch(/overfit/i);
+		expect(paired).toMatch(
+			/held-out run regresses[\s\S]*candidate evaluation fails/i,
+		);
+		expect(paired).toMatch(/even when the targeted\s+task arm passed/i);
+		expect(paired).toMatch(/heldOut.*summary/i);
+	});
+
+	test("improve Step 3a requires per-case rationale and ground-truth versioning", () => {
+		const paired = section(improve, "### 3a. Paired benchmark");
+		expect(paired).toMatch(/per-case.*rationale/i);
+		expect(paired).toMatch(/groundTruthVersion/);
+		expect(paired).toMatch(/ground-truth label is\s+corrected/i);
+		expect(paired).toMatch(/missing rationale/i);
+		expect(paired).toMatch(/groundTruthVersion mismatch/i);
+		expect(paired).toMatch(/missing groundTruthVersion/i);
+		expect(paired).toMatch(/evalCases/);
+	});
 });
 
 describe("engineering learning postmortem", () => {
