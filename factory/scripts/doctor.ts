@@ -1,7 +1,7 @@
 import { constants, existsSync } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { bunRuntimeDetail, expectedBunVersion } from "./bun-runtime";
 import {
 	AGENT_SUMMARY_PRELOAD_RELATIVE,
@@ -10,6 +10,7 @@ import {
 } from "./claude-settings";
 import { pluginDrift } from "./cursor-plugin";
 import { cursorHooksContainGuard } from "./cursor-settings";
+import { resolveStateRoot } from "./improvement-state";
 import {
 	loadMcpInventory,
 	mcpInventoryRelativePath,
@@ -90,8 +91,12 @@ export function doctorReadiness(checks: DoctorCheck[]): {
 	const readOnlyReady = checks.every((check) => !check.required || check.ok);
 	const bun = checks.find((check) => check.name === "Bun runtime");
 	const mutation = checks.find((check) => check.name === "Mutation guard");
+	const skew = checks.find((check) => check.name === "Constitution skew");
 	const fullLifecycleReady =
-		readOnlyReady && (bun?.ok ?? true) && (mutation?.ok ?? false);
+		readOnlyReady &&
+		(bun?.ok ?? true) &&
+		(mutation?.ok ?? false) &&
+		(skew?.ok ?? true);
 	return {
 		coreReady: readOnlyReady,
 		readOnlyReady,
@@ -485,6 +490,165 @@ export async function modelTierCoverageDoctorCheck(options: {
 	);
 }
 
+const RUN_CONTRACT_SUFFIX = ".run-contract.json";
+const SAFE_RUN_ID = /^[A-Za-z0-9._-]{1,128}$/;
+const NON_INSTALLABLE_PROVIDERS = new Set(["local-files"]);
+const PROVIDER_CAPABILITY_ORDER: readonly CapabilityId[] = [
+	"forge.change",
+	"review.publish",
+	"tracker.item",
+];
+
+function shellArg(value: string): string {
+	return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value)
+		? value
+		: `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function installedProviders(
+	runtime: RuntimeManifest | null | undefined,
+): string[] {
+	if (!runtime) return [];
+	const orderedIds: CapabilityId[] = [
+		...PROVIDER_CAPABILITY_ORDER,
+		...(Object.keys(runtime.capabilities) as CapabilityId[]).filter(
+			(id) => !PROVIDER_CAPABILITY_ORDER.includes(id),
+		),
+	];
+	const seen = new Set<string>();
+	const providers: string[] = [];
+	for (const id of orderedIds) {
+		const capability = runtime.capabilities[id];
+		const provider = capability?.available ? capability.provider : undefined;
+		if (
+			!provider ||
+			NON_INSTALLABLE_PROVIDERS.has(provider) ||
+			seen.has(provider)
+		) {
+			continue;
+		}
+		seen.add(provider);
+		providers.push(provider);
+	}
+	return providers;
+}
+
+function constitutionReinstallCommand(
+	factoryRoot: string,
+	runtime: RuntimeManifest | null | undefined,
+): string {
+	const adapterFlag = runtime?.adapter ? ` --adapter ${runtime.adapter}` : "";
+	const providerFlags = installedProviders(runtime)
+		.map((provider) => ` --provider ${provider}`)
+		.join("");
+	const skillsArg =
+		basename(factoryRoot) === "_factory"
+			? shellArg(dirname(factoryRoot))
+			: "<skills-dir>";
+	return `./install.sh --skills-dir ${skillsArg}${adapterFlag}${providerFlags}`;
+}
+
+export async function constitutionSkewDoctorCheck(options: {
+	cwd: string;
+	factoryRoot: string;
+	installedHash: string;
+	env?: Record<string, string | undefined>;
+	runtime?: RuntimeManifest | null;
+}): Promise<DoctorCheck> {
+	const runsDir = join(
+		resolveStateRoot(options.env ?? process.env, options.cwd),
+		"runs",
+	);
+	let entries: string[];
+	try {
+		entries = (await readdir(runsDir))
+			.filter((name) => name.endsWith(RUN_CONTRACT_SUFFIX))
+			.sort();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			return ready("Constitution skew", "no active run contracts");
+		}
+		return setup(
+			"Constitution skew",
+			`cannot read ${runsDir}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	if (entries.length === 0) {
+		return ready("Constitution skew", "no active run contracts");
+	}
+
+	const mismatches: Array<{ runId: string; expected: string }> = [];
+	const unreadable: string[] = [];
+	let matched = 0;
+
+	for (const filename of entries) {
+		const fallbackId = filename.slice(0, -RUN_CONTRACT_SUFFIX.length);
+		try {
+			const parsed = JSON.parse(
+				await readFile(join(runsDir, filename), "utf8"),
+			) as unknown;
+			if (
+				typeof parsed !== "object" ||
+				parsed === null ||
+				Array.isArray(parsed)
+			) {
+				unreadable.push(`${filename} (expected JSON object)`);
+				continue;
+			}
+			const record = parsed as Record<string, unknown>;
+			const runId =
+				typeof record.runId === "string" && SAFE_RUN_ID.test(record.runId)
+					? record.runId
+					: fallbackId;
+			const contractHash = record.constitutionHash;
+			if (
+				typeof contractHash !== "string" ||
+				contractHash.trim().length === 0
+			) {
+				unreadable.push(`${filename} (missing constitutionHash)`);
+				continue;
+			}
+			if (contractHash !== options.installedHash) {
+				mismatches.push({ runId, expected: contractHash });
+			} else {
+				matched += 1;
+			}
+		} catch (error) {
+			unreadable.push(
+				`${filename} (${error instanceof Error ? error.message : String(error)})`,
+			);
+		}
+	}
+
+	if (mismatches.length === 0 && unreadable.length === 0) {
+		return ready(
+			"Constitution skew",
+			`${matched} active run contract${matched === 1 ? "" : "s"} match ${options.installedHash}`,
+		);
+	}
+
+	const details: string[] = [];
+	if (mismatches.length > 0) {
+		const summary = mismatches
+			.map(
+				(item) =>
+					`run ${item.runId} expects ${item.expected} (installed ${options.installedHash})`,
+			)
+			.join("; ");
+		const reinstallCmd = constitutionReinstallCommand(
+			options.factoryRoot,
+			options.runtime,
+		);
+		details.push(
+			`${summary}. Reinstall from the matching delivery-skills commit with \`${reinstallCmd}\` or sync all hosts with \`bash adapters/sync-hosts.sh\`, or supersede the run contract`,
+		);
+	}
+	if (unreadable.length > 0) {
+		details.push(`unreadable run contract: ${unreadable.join("; ")}`);
+	}
+	return setup("Constitution skew", details.join("; "));
+}
+
 export async function runDoctor(options: {
 	factoryRoot: string;
 	cwd: string;
@@ -520,8 +684,10 @@ export async function runDoctor(options: {
 				),
 	);
 
+	let installedConstitutionHash: string | null = null;
 	try {
 		const constitution = loadConstitution(options.factoryRoot);
+		installedConstitutionHash = constitution.hash;
 		checks.push(ready("SDLC constitution", constitution.hash, true));
 	} catch (error) {
 		checks.push(
@@ -548,6 +714,18 @@ export async function runDoctor(options: {
 				`reinstall the pack; ${error instanceof Error ? error.message : String(error)}`,
 				true,
 			),
+		);
+	}
+
+	if (installedConstitutionHash !== null) {
+		checks.push(
+			await constitutionSkewDoctorCheck({
+				cwd: options.cwd,
+				factoryRoot: options.factoryRoot,
+				installedHash: installedConstitutionHash,
+				env,
+				runtime,
+			}),
 		);
 	}
 
@@ -785,12 +963,20 @@ export function formatDoctorVerdict(report: DoctorReport): string {
 	const mutation = report.checks.find(
 		(check) => check.name === "Mutation guard",
 	);
+	const skew = report.checks.find(
+		(check) => check.name === "Constitution skew",
+	);
 	const parts = ["Read-only lifecycle is available."];
 	if (bun && !bun.ok) {
 		parts.push("Install the pinned Bun runtime so gates match package.json.");
 	}
 	if (mutation && !mutation.ok) {
 		parts.push("Mutating stages need a verified denial hook.");
+	}
+	if (skew && !skew.ok) {
+		parts.push(
+			"Re-sync installed hosts so active run contracts match the constitution.",
+		);
 	}
 	parts.push("Optional setup items remain above.");
 	return parts.join(" ");
