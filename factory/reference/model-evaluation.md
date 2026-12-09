@@ -16,7 +16,7 @@ inherit scores.
 `fast-dispatch.ts` still gates the exact candidate and task class on
 representative-run scores. Live scores are never mixed into that sample.
 Fewer than five cases, a mean below the 90 percent bar, or any critical miss
-keeps an unpromoted model evaluation-only. Named safety floors block auth,
+keeps an unpromoted model evaluation-only. Named safety floors block auth, crypto,
 migration, concurrency, distributed-state, weak-verification, and holdout work
 even after the bar clears. Passing evidence does not change live availability
 without an exact operator promotion approval naming that candidate.

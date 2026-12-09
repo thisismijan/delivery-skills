@@ -26,6 +26,7 @@ export const MIN_EVALUATED_FAST_SAMPLES = 5;
 
 export const FAST_SAFETY_FLOORS = [
 	"auth",
+	"crypto",
 	"migration",
 	"concurrency",
 	"distributed-state",
