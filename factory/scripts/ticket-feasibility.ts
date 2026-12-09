@@ -11,7 +11,7 @@ export type TicketFeasibilityResult =
 	| { skipAnalyst: false }
 	| { skipAnalyst: true; verdict: FeasibilityVerdict };
 
-const SENSITIVE_PATTERNS = [
+export const SENSITIVE_PATTERNS = [
 	/\bauthentication\b/i,
 	/\bauthorization\b/i,
 	/\bsecrets?\b/i,
