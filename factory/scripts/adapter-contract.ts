@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { HOST_ID_PATTERN } from "./runtime-manifest";
 
 export const ADAPTER_CAPABILITY_IDS = [
 	"process.run",
@@ -33,6 +34,7 @@ export interface AdapterManifest {
 
 export interface GeneratedRuntimeManifest {
 	version: 1;
+	adapter: string;
 	capabilities: Record<
 		string,
 		{
@@ -56,6 +58,9 @@ export function validateAdapterManifest(
 	const errors: string[] = [];
 	if (!isRecord(raw)) {
 		return ["manifest must be an object"];
+	}
+	if (typeof raw.name !== "string" || !HOST_ID_PATTERN.test(raw.name)) {
+		errors.push("name is not a valid adapter id");
 	}
 	if (raw.name !== dirName) {
 		errors.push(`name must match directory '${dirName}'`);
@@ -95,7 +100,7 @@ export function validateAdapterManifest(
 		if (
 			entry.provider !== undefined &&
 			(typeof entry.provider !== "string" ||
-				!/^[a-z0-9][a-z0-9-]*$/.test(entry.provider))
+				!HOST_ID_PATTERN.test(entry.provider))
 		) {
 			errors.push(`capabilities[${index}].provider is not a valid provider id`);
 		}
@@ -165,7 +170,7 @@ export function adapterRuntimeManifest(
 				: {}),
 		};
 	}
-	return { version: 1, capabilities };
+	return { version: 1, adapter: manifest.name, capabilities };
 }
 
 if (import.meta.main) {
