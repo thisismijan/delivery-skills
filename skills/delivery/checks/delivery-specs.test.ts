@@ -2526,3 +2526,72 @@ describe("the conductor accepts the on-disk max review handoff", () => {
 		);
 	});
 });
+
+describe("release readiness ownership, cutover, baselines, and dark launch", () => {
+	const readiness = spec("release-readiness.md");
+	const verify = spec("post-merge-verify.md");
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	test("readiness gathers the discovery baseline and carries it into the watch list", () => {
+		const gather = flat(section(readiness, "### 1. Gather (read-only)"));
+		expect(gather).toContain("discovery one-pager");
+		expect(gather).toContain("## Baseline");
+		const plan = flat(section(readiness, "### 5. Plan the rollout"));
+		expect(plan).toMatch(/Watch list[\s\S]*discovery baseline/i);
+		expect(plan).toMatch(/pre-deploy baseline to record before rollout/i);
+		const brief = section(readiness, "### 7. Write the brief");
+		expect(brief).toContain(
+			"| What | Baseline | Where | For how long | Bad looks like |",
+		);
+	});
+
+	test("readiness names an operational owner with unilateral rollback authority", () => {
+		const plan = flat(section(readiness, "### 5. Plan the rollout"));
+		expect(plan).toContain("**Operational owner.**");
+		expect(plan).toMatch(/monitors the release/);
+		expect(plan).toMatch(/owns the runbooks/);
+		expect(plan).toMatch(/unilateral authority to trigger rollback/);
+		expect(plan).toMatch(/without a meeting/);
+		const brief = section(readiness, "### 7. Write the brief");
+		expect(brief).toContain("### Operational owner");
+		expect(brief).toMatch(/unilateral rollback authority/);
+	});
+
+	test("readiness specifies in-flight cutover handling for stateful or one-way changes", () => {
+		const plan = flat(section(readiness, "### 5. Plan the rollout"));
+		expect(plan).toContain("**In-flight cutover.**");
+		expect(plan).toMatch(/stateful or one-way/);
+		expect(plan).toMatch(/in-flight requests, jobs, or records/);
+		const brief = section(readiness, "### 7. Write the brief");
+		expect(brief).toContain("### In-flight cutover");
+	});
+
+	test("post-merge verify carries the baseline into the Before column honestly", () => {
+		const watch = flat(section(verify, "### 2. Check the watch list"));
+		expect(watch).toMatch(/discovery or readiness baseline/);
+		expect(watch).toContain("`Before` column");
+		expect(watch).toMatch(/unread[\s\S]*never as (?:fine|healthy)/);
+	});
+
+	test("post-merge verify offers dark-launch verification without acting on its outputs", () => {
+		const dark = flat(
+			section(verify, "### 2a. Dark-launch verification (optional)"),
+		);
+		expect(dark).toMatch(/high-risk or non-deterministic/);
+		expect(dark).toMatch(/alongside live processing/);
+		expect(dark).toMatch(/never acts on dark-launch outputs/i);
+		expect(dark).toMatch(/same rubric/);
+		expect(dark).toMatch(
+			/evidence required to widen exposure or reduce human review/,
+		);
+		expect(dark).toMatch(/recommends and never toggles/i);
+		const never = section(verify, "## Never");
+		expect(never).toContain("- Roll back, deploy, restart, or change a flag.");
+		expect(never).toMatch(/Act on dark-launch outputs/);
+	});
+
+	test("dark-launch wording stays distinct from shadow routing", () => {
+		expect(verify).not.toMatch(/shadow mode|shadow-route/i);
+		expect(readiness).not.toMatch(/shadow mode|shadow-route/i);
+	});
+});
