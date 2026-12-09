@@ -11,7 +11,7 @@ export const REVIEW_LENSES = [
 	"repository-blast-radius",
 ] as const;
 
-const SENSITIVE_SURFACES = new Set([
+export const SENSITIVE_SURFACES = new Set([
 	"data",
 	"contract",
 	"config",
