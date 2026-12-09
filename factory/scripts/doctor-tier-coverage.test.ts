@@ -1,0 +1,386 @@
+import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { modelTierCoverageDoctorCheck, runDoctor } from "./doctor";
+import { writeMcpInventory } from "./mcp-inventory";
+import { writeModelInventory } from "./model-catalogue";
+import {
+	defaultRuntimeManifest,
+	overlayRuntimeManifest,
+	parseRuntimeManifest,
+} from "./runtime-manifest";
+
+const FACTORY_ROOT = join(import.meta.dir, "..");
+
+function runtimeForHost(adapter?: string) {
+	const base = defaultRuntimeManifest(true);
+	return adapter
+		? overlayRuntimeManifest(
+				base,
+				parseRuntimeManifest({
+					version: 1,
+					adapter,
+					capabilities: base.capabilities,
+				}),
+			)
+		: base;
+}
+
+test("reports missing model inventory with the active host path", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-missing-"));
+	try {
+		const check = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(check).toMatchObject({
+			category: "Needs setup",
+			name: "Model tier coverage",
+			required: false,
+			ok: false,
+		});
+		expect(check.detail).toContain(
+			".delivery/routing/model-inventory.cursor.json",
+		);
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("reports ready when the active host covers required tiers", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-ready-"));
+	try {
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				models: ["gemini-4-neon-xhigh", "gemini-4-argon-medium"],
+			},
+			"cursor",
+		);
+		const check = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(check).toMatchObject({
+			category: "Ready now",
+			name: "Model tier coverage",
+			required: false,
+			ok: true,
+		});
+		expect(check.detail).toContain("frontier=gemini-4-neon-xhigh");
+		expect(check.detail).toContain("standard=gemini-4-argon-medium");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("reports legacy un-scoped fallback when host-scoped inventory does not exist", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-fallback-"));
+	try {
+		await writeModelInventory(cwd, {
+			version: 1,
+			recordedAt: "2026-12-09T09:00:00.000Z",
+			models: ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"],
+		});
+		const check = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(check).toMatchObject({
+			category: "Ready now",
+			name: "Model tier coverage",
+			ok: true,
+		});
+		expect(check.detail).toContain("fallback");
+		expect(check.detail).toContain("model-inventory.json");
+		expect(check.detail).toContain("model-inventory.cursor.json");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("does not reuse another host's scoped model inventory", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-isolated-"));
+	try {
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				models: ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"],
+			},
+			"claude-code",
+		);
+		const cursorCheck = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(cursorCheck.ok).toBe(false);
+		expect(cursorCheck.category).toBe("Needs setup");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("reports missing required tiers and family preference fallback clearly", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-gaps-"));
+	try {
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				models: ["claude-sonnet-5-5-medium"],
+			},
+			"cursor",
+		);
+		const missingFrontier = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(missingFrontier).toMatchObject({
+			category: "Needs setup",
+			ok: false,
+		});
+		expect(missingFrontier.detail).toContain("frontier");
+		expect(missingFrontier.detail).toContain("claude-sonnet-5-5-medium");
+
+		// Preferred family lacks frontier, so frontier falls back to Claude while standard uses Gemini.
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:05:00.000Z",
+				models: ["claude-opus-5-5-high", "gemini-4-argon-medium"],
+			},
+			"cursor",
+		);
+		const prefFallback = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: { PREFERRED_MODEL_FAMILY: "gemini" },
+		});
+		expect(prefFallback.ok).toBe(true);
+		expect(prefFallback.detail).toContain("frontier=claude-opus-5-5-high");
+		expect(prefFallback.detail).toContain("fallback from gemini");
+		expect(prefFallback.detail).toContain("standard=gemini-4-argon-medium");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("malformed model inventory reports a repair hint without crashing", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-bad-"));
+	try {
+		await mkdir(join(cwd, ".delivery", "routing"), { recursive: true });
+		await writeFile(
+			join(cwd, ".delivery", "routing", "model-inventory.cursor.json"),
+			"{ not valid json",
+		);
+		const check = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env: {},
+		});
+		expect(check).toMatchObject({
+			category: "Needs setup",
+			ok: false,
+		});
+		expect(check.detail).toContain("repair");
+		expect(check.detail).toContain("model-inventory.cursor.json");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+});
+
+test("runDoctor checks host-scoped MCP and model inventories without cross-host bleed", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-host-bleed-"));
+	try {
+		const factoryDir = join(root, "factory");
+		await mkdir(factoryDir, { recursive: true });
+		// Copy minimal files needed by runDoctor.
+		const repoRoot = join(FACTORY_ROOT, "..");
+		for (const [src, dest] of [
+			[join(FACTORY_ROOT, "package.json"), "package.json"],
+			[join(FACTORY_ROOT, "model-catalogue.json"), "model-catalogue.json"],
+			[
+				join(repoRoot, "skills", "delivery", "SDLC-CONSTITUTION.md"),
+				"SDLC-CONSTITUTION.md",
+			],
+			[
+				join(repoRoot, "skills", "delivery", "sdlc-constitution.json"),
+				"sdlc-constitution.json",
+			],
+		] as const) {
+			await writeFile(join(factoryDir, dest), await Bun.file(src).text());
+		}
+		await writeFile(
+			join(factoryDir, "runtime-manifest.json"),
+			JSON.stringify(runtimeForHost("cursor")),
+		);
+
+		const repo = join(root, "repo");
+		await mkdir(repo, { recursive: true });
+		// Only claude-code has MCP and model inventories recorded.
+		await writeMcpInventory(
+			repo,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				tools: [
+					{ server: "GitLab", name: "get_merge_request", status: "ready" },
+				],
+			},
+			"claude-code",
+		);
+		await writeModelInventory(
+			repo,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				models: ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"],
+			},
+			"claude-code",
+		);
+
+		const report = await runDoctor({
+			factoryRoot: factoryDir,
+			cwd: repo,
+			env: {},
+			which: () => null,
+		});
+		const tierCheck = report.checks.find(
+			(check) => check.name === "Model tier coverage",
+		);
+		expect(tierCheck?.ok).toBe(false);
+		expect(
+			report.checks.find((check) => check.name === "GitLab session tools"),
+		).toBeUndefined();
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("runDoctor handles malformed model-catalogue.json gracefully without crashing", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-bad-catalogue-"));
+	try {
+		const factoryDir = join(root, "factory");
+		await mkdir(factoryDir, { recursive: true });
+		const repoRoot = join(FACTORY_ROOT, "..");
+		for (const [src, dest] of [
+			[join(FACTORY_ROOT, "package.json"), "package.json"],
+			[
+				join(repoRoot, "skills", "delivery", "SDLC-CONSTITUTION.md"),
+				"SDLC-CONSTITUTION.md",
+			],
+			[
+				join(repoRoot, "skills", "delivery", "sdlc-constitution.json"),
+				"sdlc-constitution.json",
+			],
+		] as const) {
+			await writeFile(join(factoryDir, dest), await Bun.file(src).text());
+		}
+		await writeFile(join(factoryDir, "model-catalogue.json"), "{ broken json");
+		await writeFile(
+			join(factoryDir, "runtime-manifest.json"),
+			JSON.stringify(runtimeForHost("cursor")),
+		);
+
+		const repo = join(root, "repo");
+		await mkdir(repo, { recursive: true });
+		await writeModelInventory(
+			repo,
+			{
+				version: 1,
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				models: ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"],
+			},
+			"cursor",
+		);
+
+		const report = await runDoctor({
+			factoryRoot: factoryDir,
+			cwd: repo,
+			env: {},
+			which: () => null,
+		});
+		const tierCheck = report.checks.find(
+			(check) => check.name === "Model tier coverage",
+		);
+		expect(tierCheck).toMatchObject({
+			category: "Needs setup",
+			ok: false,
+		});
+		expect(tierCheck?.detail).toContain("repair");
+		expect(tierCheck?.detail).toContain("model-catalogue.json");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("runDoctor reports an invalid DELIVERY_HOST once as Active host without duplicating host errors", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-bad-host-"));
+	try {
+		const factoryDir = join(root, "factory");
+		await mkdir(factoryDir, { recursive: true });
+		const repoRoot = join(FACTORY_ROOT, "..");
+		for (const [src, dest] of [
+			[join(FACTORY_ROOT, "package.json"), "package.json"],
+			[join(FACTORY_ROOT, "model-catalogue.json"), "model-catalogue.json"],
+			[
+				join(repoRoot, "skills", "delivery", "SDLC-CONSTITUTION.md"),
+				"SDLC-CONSTITUTION.md",
+			],
+			[
+				join(repoRoot, "skills", "delivery", "sdlc-constitution.json"),
+				"sdlc-constitution.json",
+			],
+		] as const) {
+			await writeFile(join(factoryDir, dest), await Bun.file(src).text());
+		}
+		await writeFile(
+			join(factoryDir, "runtime-manifest.json"),
+			JSON.stringify(runtimeForHost("cursor")),
+		);
+
+		const repo = join(root, "repo");
+		await mkdir(repo, { recursive: true });
+		const report = await runDoctor({
+			factoryRoot: factoryDir,
+			cwd: repo,
+			env: { DELIVERY_HOST: "../evil" },
+			which: () => null,
+		});
+		const hostCheck = report.checks.find(
+			(check) => check.name === "Active host",
+		);
+		expect(hostCheck).toMatchObject({
+			category: "Needs setup",
+			ok: false,
+		});
+		expect(hostCheck?.detail).toContain("DELIVERY_HOST");
+		expect(
+			report.checks.find((check) => check.name === "Model tier coverage"),
+		).toBeUndefined();
+		expect(
+			report.checks.find((check) => check.name === "Session tools"),
+		).toBeUndefined();
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

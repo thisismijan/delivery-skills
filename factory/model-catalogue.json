@@ -6,16 +6,34 @@
 				{
 					"id": "claude-opus-5-5-high",
 					"availability": "live",
+					"aliases": [
+						"claude-opus-5-5",
+						"claude-opus-5-5-xhigh",
+						"claude-opus-5-5-thinking-high",
+						"claude-4.6-opus-high-thinking"
+					],
 					"family": "claude"
 				},
 				{
 					"id": "opus",
 					"availability": "live",
+					"aliases": [
+						"claude-opus-4-6",
+						"claude-opus-4-6-high",
+						"claude-opus-4-6-thinking"
+					],
 					"family": "claude"
 				},
 				{
 					"id": "gemini-4-neon-xhigh",
 					"availability": "live",
+					"aliases": [
+						"gemini-4-neon-high",
+						"gemini-4-neon",
+						"gemini-4-carbon-high",
+						"gemini-4-pro",
+						"gemini-4-pro-high"
+					],
 					"family": "gemini"
 				},
 				{
@@ -27,6 +45,22 @@
 					"id": "muse-wonder-1.0-high",
 					"availability": "live",
 					"family": "muse"
+				},
+				{
+					"id": "gpt-5.6-sol-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-5.6-terra-high",
+						"gpt-5.6-luna-high",
+						"gpt-5.6-high",
+						"gpt-5.5-high",
+						"gpt-5.4-high",
+						"gpt-5.4",
+						"gpt-6",
+						"gpt-6-high",
+						"gpt-6.0-high"
+					],
+					"family": "gpt"
 				}
 			],
 			"purpose": "routing, architecture, high-risk reasoning, and adjudication"
@@ -36,17 +70,51 @@
 				{
 					"id": "claude-sonnet-5-5-medium",
 					"availability": "live",
+					"aliases": [
+						"claude-sonnet-5-5-high",
+						"claude-sonnet-5-5",
+						"claude-sonnet-5-5-thinking-medium",
+						"claude-sonnet-4-6",
+						"claude-sonnet-4-6-medium",
+						"claude-sonnet-4-6-high"
+					],
 					"family": "claude"
 				},
 				{
 					"id": "gemini-4-argon-medium",
 					"availability": "live",
+					"aliases": [
+						"gemini-4-argon",
+						"gemini-4-argon-high",
+						"gemini-4-flash",
+						"gemini-4-flash-medium",
+						"gemini-4-flash-high"
+					],
 					"family": "gemini"
 				},
 				{
 					"id": "sonnet",
 					"availability": "live",
+					"aliases": [
+						"claude-sonnet-4-5",
+						"claude-sonnet-4-5-medium"
+					],
 					"family": "claude"
+				},
+				{
+					"id": "gpt-5.6-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-5.6-sol-medium",
+						"gpt-5.6-terra-medium",
+						"gpt-5.6-luna-medium",
+						"gpt-5.5-medium",
+						"gpt-5.4-medium",
+						"gpt-5.3-codex",
+						"gpt-6-medium",
+						"gpt-6.0-medium"
+					],
+					"family": "gpt"
 				}
 			],
 			"purpose": "ordinary implementation and bounded reasoning"
@@ -67,7 +135,10 @@
 					"id": "haiku",
 					"availability": "live",
 					"aliases": [
-						"claude-haiku-5-5-medium"
+						"claude-haiku-5-5-medium",
+						"claude-haiku-5-5",
+						"claude-haiku-4-5",
+						"claude-haiku-4-5-medium"
 					],
 					"family": "claude"
 				}

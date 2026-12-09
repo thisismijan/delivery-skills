@@ -641,3 +641,48 @@ test("plan prefers recorded session tools over a missing adapter", async () => {
 		});
 	});
 });
+
+test("plan isolates host-scoped MCP inventories by runtime adapter", async () => {
+	await withRoot(async (root) => {
+		await mkdir(join(root, ".delivery", "runtime"), { recursive: true });
+		await writeFile(
+			join(root, ".delivery", "runtime", "mcp-inventory.claude-code.json"),
+			`${JSON.stringify({
+				version: 1,
+				host: "claude-code",
+				recordedAt: "2026-12-09T09:00:00.000Z",
+				tools: [
+					{
+						server: "GitLab",
+						name: "get_merge_request",
+						status: "ready",
+					},
+				],
+			})}\n`,
+		);
+		const claudeRuntime = parseRuntimeManifest({
+			...defaultRuntimeManifest(true),
+			adapter: "claude-code",
+		});
+		const cursorRuntime = parseRuntimeManifest({
+			...defaultRuntimeManifest(true),
+			adapter: "cursor",
+		});
+		expect(
+			await planForgeOperation({
+				operation: "read",
+				repositoryRoot: root,
+				runtime: claudeRuntime,
+				input: { ref: "12" },
+			}),
+		).toMatchObject({ transport: "mcp", provider: "gitlab" });
+		await expect(
+			planForgeOperation({
+				operation: "read",
+				repositoryRoot: root,
+				runtime: cursorRuntime,
+				input: { ref: "12" },
+			}),
+		).rejects.toThrow(/forge/i);
+	});
+});

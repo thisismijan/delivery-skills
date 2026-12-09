@@ -44,6 +44,8 @@ Environment:
 | `BUDGET_LIMIT` | Positive spend ceiling for the run. Required when `BUDGET_MODE=enforce`. Optional in `report` |
 | `BUDGET_UNIT` | Ceiling unit: `usd`, `tokens`, or `dispatches` (default when a record is created) |
 | `BUDGET_SOFT_FRACTION` | Soft pause fraction of the ceiling (`scripts/config.ts`, default `0.5`). Must be greater than 0 and at most 1 |
+| `PREFERRED_MODEL_FAMILY` | Optional same-tier model family preference (e.g. `gemini`, `claude`, `gpt`). Reorders only `live` candidates inside the requested tier and never lowers safety floors (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
+| `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
 
 ## Cost-control scripts
 
@@ -87,7 +89,7 @@ bun "$FACTORY_ROOT/scripts/transcript-cost.ts" <transcript.json>... [--json]
 bun "$FACTORY_ROOT/scripts/quiet-run.ts" <log-file> -- <command> [args...]
 bun "$FACTORY_ROOT/scripts/ste-check.ts" <file.md | ->
 bun "$FACTORY_ROOT/scripts/test-gate.ts" <command.json> <red|green> [--out <report.json>]
-bun "$FACTORY_ROOT/scripts/mcp-inventory.ts" fresh <repoRoot> [--max-age-hours <n>]
+bun "$FACTORY_ROOT/scripts/mcp-inventory.ts" fresh <repoRoot> [--host <id>] [--max-age-hours <n>]
 bun "$FACTORY_ROOT/scripts/walkthrough.ts" topics <repoRoot> <changeDir> <base> <head>
 bun "$FACTORY_ROOT/scripts/walkthrough.ts" record <repoRoot> <record.json>
 bun "$FACTORY_ROOT/scripts/walkthrough.ts" summary <repoRoot> <ref> <head>
@@ -244,10 +246,17 @@ defect is a `bug` and keeps the red gate.
 ## Review lens model families
 
 ```text
-bun "$FACTORY_ROOT/scripts/model-catalogue.ts" second-family standard <inventory.json>
+bun "$FACTORY_ROOT/scripts/model-catalogue.ts" resolve <fast|standard|frontier> <inventory.json> [--host <id>] [--prefer-family <family>]
+bun "$FACTORY_ROOT/scripts/model-catalogue.ts" second-family standard <inventory.json> [--host <id>] [--prefer-family <family>]
 ```
 
 Each catalogue entry in `factory/model-catalogue.json` records its `family`.
+Setting `PREFERRED_MODEL_FAMILY` or passing `--prefer-family <family>` ranks
+live candidates from that family first within the requested tier without moving
+candidates across tiers or promoting `evaluation-only` models. When a host
+adapter is active (`--host`, `DELIVERY_HOST`, or `runtime-manifest.json`'s
+`adapter`), `.delivery/routing/model-inventory.<host>.json` is preferred and
+falls back to un-scoped `.delivery/routing/model-inventory.json` when absent.
 `/code-review-max` asks for the first live, advertised standard model from a
 different family than the usual one. When there is one, exactly one lens runs on
 it instead of the usual model, so the lens count and cost stay the same. When
@@ -794,12 +803,14 @@ branch.
 
 ## Session tools
 
-`/delivery doctor` writes `.delivery/runtime/mcp-inventory.json` from the host
-tools visible in the current session. A later run reuses it while
-`mcp-inventory.ts fresh` exits 0, and records it again when a planned host tool
-turns out to be missing or unauthenticated. `mcp-route.ts` maps those tools onto the
-portable forge and work-item operations. Authenticated session tools do not
-need the matching CLI binary or env token for the operations they cover.
+`/delivery doctor` writes `.delivery/runtime/mcp-inventory.<host>.json` (or
+legacy `.delivery/runtime/mcp-inventory.json` when no host adapter is set) from
+the host tools visible in the current session. Each host keeps its own cache so
+switching between hosts never reuses another host's tools. A later run reuses it
+while `mcp-inventory.ts fresh` exits 0, and records it again when a planned host
+tool turns out to be missing or unauthenticated. `mcp-route.ts` maps those tools
+onto the portable forge and work-item operations. Authenticated session tools do
+not need the matching CLI binary or env token for the operations they cover.
 
 Never call a host tool that merges, closes, approves, deletes, resolves a
 thread, or transitions work-item status.
