@@ -48,10 +48,10 @@ frontier holdout reviewer, or any quality gate.
 
 ### Requirement: Review fan-out is proportional to demonstrated risk
 
-The max correctness review SHALL run no review-lens subagents when the measured diff has no reviewable code, the classification is complete, the change is reversible, and it touches none of Data, Contract, Config, Auth, or Infra. It SHALL run the correctness/security and
+The max correctness review SHALL run no review-lens subagents when the measured diff has no reviewable code, the classification is complete, the change is reversible, and it touches none of Data, Contract, Config, Auth, Crypto, or Infra. It SHALL run the correctness/security and
 tests/specification lenses only when the pinned diff touches at most two files,
 has fewer than 50 changed lines, is reversible, and touches none of Data,
-Contract, Config, Auth, or Infra. Every other change SHALL run all four lenses.
+Contract, Config, Auth, Crypto, or Infra. Every other change SHALL run all four lenses.
 A deterministic helper SHALL enforce the boundaries and reject malformed input.
 
 #### Scenario: No reviewable code skips the lenses
@@ -65,7 +65,7 @@ A deterministic helper SHALL enforce the boundaries and reject malformed input.
   tier
 
 #### Scenario: Risky change retains the full review
-- **WHEN** a change touches auth, migrations, a public contract, configuration,
+- **WHEN** a change touches auth, crypto, migrations, a public contract, configuration,
   infrastructure, or a one-way operation
 - **THEN** all four review lenses run
 
@@ -78,7 +78,7 @@ A deterministic helper SHALL enforce the boundaries and reject malformed input.
 Stage 4 SHALL dispatch no readiness-lens subagents when `review-fanout.ts readiness` returns `empty` or `small`. An empty measured diff SHALL also skip the rollback lens in the main conversation. A small reversible change SHALL still run the rollback lens in the main conversation. Every other change SHALL run the lenses the classification turned on. The helper SHALL refuse malformed input.
 
 #### Scenario: No reviewable code skips readiness lenses
-- **WHEN** the measured diff has no reviewable code, classification is complete, the change is reversible, and it touches none of Data, Contract, Config, Auth, or Infra
+- **WHEN** the measured diff has no reviewable code, classification is complete, the change is reversible, and it touches none of Data, Contract, Config, Auth, Crypto, or Infra
 - **THEN** no readiness-lens subagent is dispatched
 - **AND** the main conversation does not run the rollback lens itself
 
@@ -88,7 +88,7 @@ Stage 4 SHALL dispatch no readiness-lens subagents when `review-fanout.ts readin
 - **AND** the main conversation runs the rollback lens itself
 
 #### Scenario: Risky change retains the classified lenses
-- **WHEN** a change touches auth, migrations, a public contract, configuration, infrastructure, or a one-way operation
+- **WHEN** a change touches auth, crypto, migrations, a public contract, configuration, infrastructure, or a one-way operation
 - **THEN** the helper returns `full`
 - **AND** the classified readiness lenses still run
 
@@ -318,25 +318,25 @@ When `/execute` applies a mechanical-edit unit and `apply` is `script`, it SHALL
 
 ### Requirement: Named safety-sensitive work does not start a feasibility analyst
 
-When `/draft` finds authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a data, schema, or database migration named in What to build or Acceptance criteria, it SHALL write a `needs_human` feasibility verdict and SHALL NOT dispatch the feasibility-analyst. A complete ordinary ticket SHALL skip the analyst as feasible at medium complexity. A question mark SHALL still dispatch exactly one analyst.
+When `/draft` finds authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum named in What to build or Acceptance criteria, it SHALL write a `needs_human` feasibility verdict and SHALL NOT dispatch the feasibility-analyst. A complete ordinary ticket SHALL skip the analyst as feasible at medium complexity. A question mark SHALL still dispatch exactly one analyst.
 
-#### Scenario: Named authentication skips the analyst
-- **WHEN** What to build or Acceptance criteria names authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a data, schema, or database migration
+#### Scenario: Named authentication or crypto skips the analyst
+- **WHEN** What to build or Acceptance criteria names authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum
 - **THEN** no feasibility-analyst is dispatched
 - **AND** feasibility is `needs_human`
 
 #### Scenario: Ordinary tickets still use the analyst
-- **WHEN** those sections do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a data, schema, or database migration
+- **WHEN** those sections do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum
 - **AND** Context, User stories, What to build, or Acceptance criteria contains `?`
 - **THEN** exactly one feasibility-analyst is dispatched
 
 ### Requirement: A complete ordinary ticket does not start a feasibility analyst
 
-When `/draft` finds a work item whose body passes `verify-ticket.ts` with no size warning, whose Context, User stories, What to build, and Acceptance criteria contain no `?`, and whose What to build and Acceptance criteria do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a data, schema, or database migration, it SHALL write a `feasible` verdict at medium complexity and SHALL NOT dispatch the feasibility-analyst. A question mark SHALL still dispatch exactly one analyst.
+When `/draft` finds a work item whose body passes `verify-ticket.ts` with no size warning, whose Context, User stories, What to build, and Acceptance criteria contain no `?`, and whose What to build and Acceptance criteria do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum, it SHALL write a `feasible` verdict at medium complexity and SHALL NOT dispatch the feasibility-analyst. A question mark SHALL still dispatch exactly one analyst.
 
 #### Scenario: A complete ticket skips the analyst as feasible
 - **WHEN** the body passes `verify-ticket.ts` with no size warning and those sections contain no `?`
-- **AND** What to build and Acceptance criteria do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, or a data, schema, or database migration
+- **AND** What to build and Acceptance criteria do not name authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS, cipher, encryption, key exchange, or post-quantum
 - **THEN** no feasibility-analyst is dispatched
 - **AND** feasibility is `yes` with medium complexity
 
