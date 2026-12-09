@@ -722,6 +722,9 @@ packet; an empty diff file fails, because a review needs the complete diff.
 `forge.change`, `tracker.item`, `review.publish`, `mutation.guard`,
 `usage.read`.
 
+The optional `adapter` field names the adapter chosen with
+`install.sh --adapter <name>` and is left out when none was chosen.
+
 `usage.read` is optional. Cursor and Claude Code list it with
 `available: false` until a host can fill it in. When it is unavailable, spend
 recording falls back to a labelled dispatch estimate, and an `enforce` budget

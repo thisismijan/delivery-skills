@@ -370,3 +370,65 @@ describe("advertised model resolution", () => {
 		).not.toThrow(/cursor|claudeCode/i);
 	});
 });
+
+describe("runtime manifest adapter identity", () => {
+	const caps = defaultRuntimeManifest().capabilities;
+
+	test("accepts valid adapter ids", () => {
+		for (const adapter of ["cursor", "claude-code"]) {
+			expect(
+				parseRuntimeManifest({ version: 1, capabilities: caps, adapter })
+					.adapter,
+			).toBe(adapter);
+		}
+	});
+
+	test("rejects invalid adapter ids", () => {
+		for (const adapter of ["", "Cursor", "my host", "../evil", "-lead", 3]) {
+			expect(() =>
+				parseRuntimeManifest({ version: 1, capabilities: caps, adapter }),
+			).toThrow(/adapter/);
+		}
+	});
+
+	test("older manifests without adapter still parse and omit it", () => {
+		const parsed = parseRuntimeManifest({ version: 1, capabilities: caps });
+		expect(parsed.adapter).toBeUndefined();
+		expect("adapter" in defaultRuntimeManifest()).toBe(false);
+	});
+
+	test("overlay carries the adapter and keeps the base adapter when absent", () => {
+		const base = defaultRuntimeManifest();
+		const withAdapter = overlayRuntimeManifest(
+			base,
+			parseRuntimeManifest({
+				version: 1,
+				capabilities: caps,
+				adapter: "cursor",
+			}),
+		);
+		expect(withAdapter.adapter).toBe("cursor");
+		expect(overlayRuntimeManifest(withAdapter, base).adapter).toBe("cursor");
+		expect("adapter" in overlayRuntimeManifest(base, base)).toBe(false);
+		expect(overlayRuntimeManifest(withAdapter, withAdapter).adapter).toBe(
+			"cursor",
+		);
+	});
+
+	test("overlay rejects a conflicting adapter", () => {
+		const cursor = parseRuntimeManifest({
+			version: 1,
+			capabilities: caps,
+			adapter: "cursor",
+		});
+		const claude = parseRuntimeManifest({
+			version: 1,
+			capabilities: caps,
+			adapter: "claude-code",
+		});
+		expect(() => overlayRuntimeManifest(cursor, claude)).toThrow(
+			/conflicting runtime adapters: base 'cursor' and overlay 'claude-code'/,
+		);
+		expect(() => overlayRuntimeManifest(claude, cursor)).toThrow(/adapter/);
+	});
+});
