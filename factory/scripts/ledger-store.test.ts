@@ -11,23 +11,38 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
 	CONCURRENCY_CONFLICT_EXIT_CODE,
 	ConcurrencyConflict,
 	LEDGER_TIME_FORMAT,
+	UNKNOWN_HOST,
 	adoptLedger,
+	appendDecisionEntry,
+	appendDecisionToLedger,
+	appendVerdictEntry,
+	appendVerdictToLedger,
+	formatAttributionTag,
+	formatDecisionEntry,
+	formatVerdictRow,
 	isLedgerTime,
+	latestLedgerAttribution,
 	ledgerEntryLines,
 	ledgerEntryProblems,
 	ledgerGeneration,
 	ledgerLineTime,
 	ledgerTarget,
 	nextLedger,
+	parseDecisionAttribution,
+	parseDecisionEntries,
+	parseVerdictRows,
 	recoverLock,
+	resolveActiveHost,
+	sanitizeAttribution,
 	writeLedger,
 } from "./ledger-store";
 import { NEEDS_VALIDATION_ACK_PHRASE } from "./needs-validation";
+import { defaultRuntimeManifest } from "./runtime-manifest";
 
 setDefaultTimeout(60_000);
 
@@ -1374,6 +1389,771 @@ describe("adoptLedger", () => {
 			await expect(adoptLedger(root, "skew", markdown(3), 4)).rejects.toThrow(
 				"expected generation",
 			);
+		});
+	});
+});
+
+describe("host and model attribution", () => {
+	const HEAD = "a".repeat(40);
+	const BASE = "b".repeat(40);
+	const PATCH = "c".repeat(40);
+
+	test("resolves active host from explicit option, runtime-manifest adapter, env, or unknown fallback", async () => {
+		await withRoot(async (root) => {
+			const cursorManifest = join(root, "cursor-manifest.json");
+			await writeFile(
+				cursorManifest,
+				JSON.stringify({
+					...defaultRuntimeManifest(true),
+					adapter: "cursor",
+				}),
+			);
+			const legacyManifest = join(root, "legacy-manifest.json");
+			await writeFile(
+				legacyManifest,
+				JSON.stringify(defaultRuntimeManifest(true)),
+			);
+			const corruptManifest = join(root, "corrupt-manifest.json");
+			await writeFile(corruptManifest, "{not json");
+			const factoryDir = join(root, "factory");
+			await mkdir(factoryDir, { recursive: true });
+			await writeFile(
+				join(factoryDir, "runtime-manifest.json"),
+				JSON.stringify({
+					...defaultRuntimeManifest(true),
+					adapter: "claude-code",
+				}),
+			);
+
+			expect(
+				resolveActiveHost({
+					host: "cursor",
+					manifestPath: join(factoryDir, "runtime-manifest.json"),
+					env: { DELIVERY_HOST: "other" },
+				}),
+			).toBe("cursor");
+			expect(
+				resolveActiveHost({
+					manifestPath: cursorManifest,
+					env: { DELIVERY_HOST: "other" },
+				}),
+			).toBe("cursor");
+			expect(
+				resolveActiveHost({
+					env: { DELIVERY_HOST: "claude-code", FACTORY_ROOT: factoryDir },
+				}),
+			).toBe("claude-code");
+			expect(
+				resolveActiveHost({
+					env: { FACTORY_ROOT: factoryDir },
+				}),
+			).toBe("claude-code");
+			expect(
+				resolveActiveHost({
+					manifestPath: legacyManifest,
+					env: {},
+				}),
+			).toBe(UNKNOWN_HOST);
+			expect(
+				resolveActiveHost({
+					manifestPath: join(root, "missing.json"),
+					env: {},
+				}),
+			).toBe(UNKNOWN_HOST);
+			expect(
+				resolveActiveHost({
+					manifestPath: corruptManifest,
+					env: {},
+				}),
+			).toBe(UNKNOWN_HOST);
+			expect(
+				resolveActiveHost({
+					host: "Bad Host!",
+					env: { DELIVERY_HOST: "INVALID_HOST" },
+				}),
+			).toBe(UNKNOWN_HOST);
+		});
+	});
+
+	test("sanitizes invalid, placeholder, and secret-shaped host and model values", () => {
+		expect(
+			sanitizeAttribution({
+				host: " cursor ",
+				model: " claude-opus-5-5-high ",
+			}),
+		).toEqual({
+			host: "cursor",
+			model: "claude-opus-5-5-high",
+		});
+		expect(
+			sanitizeAttribution({
+				host: "claude-code",
+				model: "anthropic/claude-opus-4-6:2026",
+			}),
+		).toEqual({
+			host: "claude-code",
+			model: "anthropic/claude-opus-4-6:2026",
+		});
+		for (const badHost of [
+			"",
+			"-",
+			"Cursor",
+			"my host",
+			"host|pipe",
+			"host\ninject",
+			"a".repeat(65),
+		]) {
+			expect(sanitizeAttribution({ host: badHost })).toEqual({});
+		}
+		for (const badModel of [
+			"",
+			"-",
+			"model with space",
+			"model|pipe",
+			"model\ninject",
+			"api_key=secret123",
+			"password:secret",
+			"sk-secret12345",
+			"ghp_1234567890abcdef",
+			"glpat-1234567890abcdef",
+			"AKIAIOSFODNN7EXAMPLE",
+			"xoxb-12345",
+			"m".repeat(129),
+		]) {
+			expect(sanitizeAttribution({ model: badModel })).toEqual({});
+		}
+	});
+
+	test("formats and appends attributed Verdict and Decision rows while preserving legacy rows", async () => {
+		expect(
+			formatAttributionTag({
+				host: "cursor",
+				model: "gemini-4-neon-xhigh",
+			}),
+		).toBe("[host=cursor model=gemini-4-neon-xhigh]");
+		expect(formatAttributionTag({ host: "cursor" })).toBe("[host=cursor]");
+		expect(formatAttributionTag({ model: "opus" })).toBe("[model=opus]");
+		expect(formatAttributionTag({ host: "BAD", model: "sk-secret" })).toBe("");
+
+		expect(
+			formatDecisionEntry(
+				"- 2026-12-09 XHP-5 — recorded host and model — traceability — none",
+				{ host: "cursor", model: "gemini-4-neon-xhigh" },
+			),
+		).toBe(
+			"- 2026-12-09 XHP-5 — recorded host and model — traceability — none [host=cursor model=gemini-4-neon-xhigh]",
+		);
+		expect(
+			formatDecisionEntry(
+				"- 2026-12-09 XHP-5 — legacy decision — no attribution — none",
+			),
+		).toBe("- 2026-12-09 XHP-5 — legacy decision — no attribution — none");
+
+		expect(
+			formatVerdictRow({
+				date: "2026-12-09",
+				mr: "!55",
+				kind: "review",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "ready",
+				by: "factory",
+				host: "cursor",
+				model: "claude-opus-5-5-high",
+			}),
+		).toBe(
+			`| 2026-12-09 | !55 | review | ${HEAD} | ${BASE} | ${PATCH} | ready | factory | cursor | claude-opus-5-5-high |`,
+		);
+
+		const legacyLedger = [
+			"# Run",
+			"",
+			"Generation: 0",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+			"|------|----|------|------|------|----------|---------|----|",
+			`| 2026-12-08 | !54 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory |`,
+			"",
+			"## Decisions",
+			"",
+			"- 2026-12-08 run — legacy decision — kept — none",
+			"",
+		].join("\n");
+
+		const withVerdict = appendVerdictEntry(legacyLedger, {
+			date: "2026-12-09",
+			mr: "!55",
+			kind: "readiness",
+			head: HEAD,
+			base: BASE,
+			patchId: PATCH,
+			verdict: "go",
+			by: "factory",
+			host: "cursor",
+			model: "claude-opus-5-5-high",
+		});
+		const updated = appendDecisionEntry(
+			withVerdict,
+			"- 2026-12-09 XHP-5 — chose trailing columns — backward compatible — none",
+			{ host: "claude-code", model: "claude-sonnet-5-5-medium" },
+		);
+
+		expect(updated).toContain(
+			`| 2026-12-08 | !54 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory |`,
+		);
+		expect(updated).toContain(
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+		);
+		expect(updated).toContain(
+			`| 2026-12-09 | !55 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory | cursor | claude-opus-5-5-high |`,
+		);
+		expect(updated).toContain(
+			"- 2026-12-09 XHP-5 — chose trailing columns — backward compatible — none [host=claude-code model=claude-sonnet-5-5-medium]",
+		);
+
+		await withRoot(async (root) => {
+			await writeLedger(root, "attr-run", -1, legacyLedger);
+			await writeLedger(root, "attr-run", 0, nextLedger(updated, 0));
+			const storedText = await readFile(join(root, "attr-run.md"), "utf8");
+			const verdicts = parseVerdictRows(storedText);
+			expect(verdicts).toHaveLength(2);
+			expect(verdicts[0]).toEqual({
+				date: "2026-12-08",
+				mr: "!54",
+				kind: "readiness",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "go",
+				by: "factory",
+			});
+			expect(verdicts[1]).toEqual({
+				date: "2026-12-09",
+				mr: "!55",
+				kind: "readiness",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "go",
+				by: "factory",
+				host: "cursor",
+				model: "claude-opus-5-5-high",
+			});
+		});
+	});
+
+	test("parses attributed and legacy Decisions without stripping ordinary trailing brackets", () => {
+		expect(
+			parseDecisionAttribution(
+				"- 2026-12-09 XHP-5 — reconciled [ready !12] [host=cursor model=gemini-4-neon-xhigh]",
+			),
+		).toEqual({
+			raw: "- 2026-12-09 XHP-5 — reconciled [ready !12] [host=cursor model=gemini-4-neon-xhigh]",
+			body: "- 2026-12-09 XHP-5 — reconciled [ready !12]",
+			host: "cursor",
+			model: "gemini-4-neon-xhigh",
+		});
+		expect(
+			parseDecisionAttribution(
+				"- 2026-12-09 XHP-5 — reconciled: [drafted] → [ready !12]",
+			),
+		).toEqual({
+			raw: "- 2026-12-09 XHP-5 — reconciled: [drafted] → [ready !12]",
+			body: "- 2026-12-09 XHP-5 — reconciled: [drafted] → [ready !12]",
+		});
+		expect(
+			parseDecisionAttribution(
+				"- 2026-12-09 XHP-5 — switched [model=opus, host=claude-code]",
+			),
+		).toEqual({
+			raw: "- 2026-12-09 XHP-5 — switched [model=opus, host=claude-code]",
+			body: "- 2026-12-09 XHP-5 — switched",
+			host: "claude-code",
+			model: "opus",
+		});
+		expect(
+			parseDecisionAttribution(
+				"- 2026-12-09 XHP-5 — bad tag [host=BAD! model=sk-secret123]",
+			),
+		).toEqual({
+			raw: "- 2026-12-09 XHP-5 — bad tag [host=BAD! model=sk-secret123]",
+			body: "- 2026-12-09 XHP-5 — bad tag",
+		});
+
+		const ledgerText = [
+			"# Run",
+			"",
+			"## Decisions",
+			"",
+			"- 2026-12-08 run — legacy line — why — none",
+			"- 2026-12-09 run — attributed line — why — none [host=cursor model=opus]",
+			"",
+		].join("\n");
+		expect(parseDecisionEntries(ledgerText)).toEqual([
+			{
+				raw: "- 2026-12-08 run — legacy line — why — none",
+				body: "- 2026-12-08 run — legacy line — why — none",
+			},
+			{
+				raw: "- 2026-12-09 run — attributed line — why — none [host=cursor model=opus]",
+				body: "- 2026-12-09 run — attributed line — why — none",
+				host: "cursor",
+				model: "opus",
+			},
+		]);
+	});
+
+	test("parses 10-column verdict rows under an 8-column header and handles empty or invalid attribution cells", () => {
+		const mixed = [
+			"# Run",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+			"|------|----|------|------|------|----------|---------|----|",
+			`| 2026-12-08 | !10 | verify | ${HEAD} |  |  | verified | factory | cursor | gemini-4-neon-xhigh |`,
+			`| 2026-12-09 | !11 | review | ${HEAD} | ${BASE} | ${PATCH} | ready | factory | - | - |`,
+			`| 2026-12-09 | !12 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory | Bad Host | sk-secret123 |`,
+			"",
+		].join("\n");
+		expect(parseVerdictRows(mixed)).toEqual([
+			{
+				date: "2026-12-08",
+				mr: "!10",
+				kind: "verify",
+				head: HEAD,
+				base: "",
+				patchId: "",
+				verdict: "verified",
+				by: "factory",
+				host: "cursor",
+				model: "gemini-4-neon-xhigh",
+			},
+			{
+				date: "2026-12-09",
+				mr: "!11",
+				kind: "review",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "ready",
+				by: "factory",
+			},
+			{
+				date: "2026-12-09",
+				mr: "!12",
+				kind: "readiness",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "go",
+				by: "factory",
+			},
+		]);
+	});
+
+	test("latestLedgerAttribution picks the most recent attributed entry and clears stale model on host change", () => {
+		expect(latestLedgerAttribution(OLDER_LEDGER)).toEqual({});
+
+		const verdictNewer = [
+			"# Run",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+			"|------|----|------|------|------|----------|---------|----|------|-------|",
+			`| 2026-12-09 | !12 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory | claude-code | claude-opus-5-5-high |`,
+			"",
+			"## Decisions",
+			"",
+			"- 2026-12-08 run — started — why — none [host=cursor model=gemini-4-neon-xhigh]",
+			"",
+		].join("\n");
+		expect(latestLedgerAttribution(verdictNewer)).toEqual({
+			host: "claude-code",
+			model: "claude-opus-5-5-high",
+		});
+
+		const hostSwitchWithoutModel = [
+			"# Run",
+			"",
+			"## Decisions",
+			"",
+			"- 2026-12-08 run — started — why — none [host=cursor model=gemini-4-neon-xhigh]",
+			"- 2026-12-09 run — resumed — why — none [host=claude-code]",
+			"",
+		].join("\n");
+		expect(latestLedgerAttribution(hostSwitchWithoutModel)).toEqual({
+			host: "claude-code",
+		});
+
+		const sameHostPartial = [
+			"# Run",
+			"",
+			"## Decisions",
+			"",
+			"- 2026-12-08 run — started — why — none [host=cursor]",
+			"- 2026-12-09 run — selected model — why — none [model=claude-opus-5-5-high]",
+			"- 2026-12-10 run — legacy follow-up — why — none",
+			"",
+		].join("\n");
+		expect(latestLedgerAttribution(sameHostPartial)).toEqual({
+			host: "cursor",
+			model: "claude-opus-5-5-high",
+		});
+	});
+
+	test("appendVerdictEntry and appendDecisionEntry create missing sections and handle CRLF ledgers", () => {
+		const bare = "# Run\r\n\r\nGeneration: 0\r\n";
+		const withBoth = appendDecisionEntry(
+			appendVerdictEntry(bare, {
+				date: "2026-12-09",
+				mr: "!70",
+				kind: "review",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "ready",
+				by: "factory",
+				host: "cursor",
+				model: "opus",
+			}),
+			"2026-12-09 run — created missing sections — why — none",
+			{ host: "cursor", model: "opus" },
+		);
+		expect(parseVerdictRows(withBoth)).toEqual([
+			{
+				date: "2026-12-09",
+				mr: "!70",
+				kind: "review",
+				head: HEAD,
+				base: BASE,
+				patchId: PATCH,
+				verdict: "ready",
+				by: "factory",
+				host: "cursor",
+				model: "opus",
+			},
+		]);
+		expect(parseDecisionEntries(withBoth)).toEqual([
+			{
+				raw: "- 2026-12-09 run — created missing sections — why — none [host=cursor model=opus]",
+				body: "- 2026-12-09 run — created missing sections — why — none",
+				host: "cursor",
+				model: "opus",
+			},
+		]);
+
+		const crlf = [
+			"# Run",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+			"|------|----|------|------|------|----------|---------|----|------|-------|",
+			"",
+		].join("\r\n");
+		const appendedUnattributed = appendVerdictEntry(crlf, {
+			date: "2026-12-09",
+			mr: "!71",
+			kind: "verify",
+			head: HEAD,
+			verdict: "verified",
+			by: "factory",
+		});
+		expect(parseVerdictRows(appendedUnattributed)).toEqual([
+			{
+				date: "2026-12-09",
+				mr: "!71",
+				kind: "verify",
+				head: HEAD,
+				base: "",
+				patchId: "",
+				verdict: "verified",
+				by: "factory",
+			},
+		]);
+	});
+
+	test("appendVerdictEntry inserts a 10-column separator when upgrading a malformed 8-column header with no separator", () => {
+		const malformedHeaderOnly = [
+			"# Run",
+			"",
+			"Generation: 0",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+			`| 2026-12-08 | !54 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory |`,
+			"",
+		].join("\n");
+		const upgraded = appendVerdictEntry(malformedHeaderOnly, {
+			date: "2026-12-09",
+			mr: "!55",
+			kind: "readiness",
+			head: HEAD,
+			base: BASE,
+			patchId: PATCH,
+			verdict: "go",
+			by: "factory",
+			host: "cursor",
+			model: "claude-opus-5-5-high",
+		});
+		const verdictLines = sectionLines(upgraded, "## Verdicts");
+		expect(verdictLines[0]).toBe(
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+		);
+		expect(verdictLines[1]).toBe(
+			"|------|----|------|------|------|----------|---------|----|------|-------|",
+		);
+		expect(verdictLines[2]).toBe(
+			`| 2026-12-08 | !54 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory |`,
+		);
+		expect(verdictLines[3]).toBe(
+			`| 2026-12-09 | !55 | readiness | ${HEAD} | ${BASE} | ${PATCH} | go | factory | cursor | claude-opus-5-5-high |`,
+		);
+		expect(parseVerdictRows(upgraded)).toHaveLength(2);
+
+		const headerOnlyNoRows = [
+			"# Run",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+			"",
+		].join("\n");
+		const upgradedEmpty = appendVerdictEntry(headerOnlyNoRows, {
+			date: "2026-12-09",
+			mr: "!56",
+			kind: "review",
+			head: HEAD,
+			base: BASE,
+			patchId: PATCH,
+			verdict: "ready",
+			by: "factory",
+			host: "cursor",
+			model: "opus",
+		});
+		const emptyLines = sectionLines(upgradedEmpty, "## Verdicts");
+		expect(emptyLines).toEqual([
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+			"|------|----|------|------|------|----------|---------|----|------|-------|",
+			`| 2026-12-09 | !56 | review | ${HEAD} | ${BASE} | ${PATCH} | ready | factory | cursor | opus |`,
+		]);
+	});
+
+	test("append-verdict and append-decision CLI subcommands bump generation atomically, resolve host/model, honor worker journal, and conflict on stale generation", async () => {
+		await withRoot(async (root) => {
+			const runsDir = join(root, "runs");
+			const initial = [
+				"# Run",
+				"",
+				"Generation: 0",
+				"",
+				"## Verdicts",
+				"",
+				"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+				"|------|----|------|------|------|----------|---------|----|",
+				"",
+				"## Decisions",
+				"",
+				"- 2026-12-08 run — initial legacy decision — why — none",
+				"",
+			].join("\n");
+			await writeLedger(runsDir, "cli-run", -1, initial);
+
+			const manifestPath = join(root, "runtime-manifest.json");
+			await writeFile(
+				manifestPath,
+				JSON.stringify({
+					...defaultRuntimeManifest(true),
+					adapter: "cursor",
+				}),
+			);
+			const verdictPath = join(root, "verdict.json");
+			await writeFile(
+				verdictPath,
+				JSON.stringify({
+					date: "2026-12-09",
+					mr: "!55",
+					kind: "readiness",
+					head: HEAD,
+					base: BASE,
+					patchId: PATCH,
+					verdict: "go",
+					by: "factory",
+				}),
+			);
+
+			const runCli = async (
+				cliArgs: string[],
+				extraEnv: Record<string, string | undefined> = {},
+			) => {
+				const {
+					DELIVERY_WORKER_JOURNAL: _j,
+					DELIVERY_HOST: _h,
+					DELIVERY_MODEL: _m,
+					FACTORY_ROOT: _f,
+					...baseEnv
+				} = process.env;
+				const proc = Bun.spawn(["bun", WRITER, ...cliArgs], {
+					env: { ...baseEnv, ...extraEnv },
+					stdout: "pipe",
+					stderr: "pipe",
+				});
+				const [stdout, stderr, exitCode] = await Promise.all([
+					new Response(proc.stdout).text(),
+					new Response(proc.stderr).text(),
+					proc.exited,
+				]);
+				return { stdout, stderr, exitCode };
+			};
+
+			const vRes = await runCli([
+				"append-verdict",
+				runsDir,
+				"cli-run",
+				"0",
+				verdictPath,
+				"--manifest",
+				manifestPath,
+				"--model",
+				"claude-opus-5-5-high",
+			]);
+			expect(vRes.exitCode, vRes.stderr).toBe(0);
+			expect(JSON.parse(vRes.stdout.trim())).toEqual({
+				generation: 1,
+				host: "cursor",
+				model: "claude-opus-5-5-high",
+			});
+
+			const dRes = await runCli([
+				"append-decision",
+				runsDir,
+				"cli-run",
+				"1",
+				"- 2026-12-09 XHP-5 — appended via CLI — auditable — none",
+				"--host",
+				"claude-code",
+				"--model",
+				"gemini-4-neon-xhigh",
+			]);
+			expect(dRes.exitCode, dRes.stderr).toBe(0);
+			expect(JSON.parse(dRes.stdout.trim())).toEqual({
+				generation: 2,
+				host: "claude-code",
+				model: "gemini-4-neon-xhigh",
+			});
+
+			const storedLedger = await readFile(join(runsDir, "cli-run.md"), "utf8");
+			expect(ledgerGeneration(storedLedger)).toBe(2);
+			expect(parseVerdictRows(storedLedger)).toEqual([
+				{
+					date: "2026-12-09",
+					mr: "!55",
+					kind: "readiness",
+					head: HEAD,
+					base: BASE,
+					patchId: PATCH,
+					verdict: "go",
+					by: "factory",
+					host: "cursor",
+					model: "claude-opus-5-5-high",
+				},
+			]);
+			expect(parseDecisionEntries(storedLedger)).toEqual([
+				{
+					raw: "- 2026-12-08 run — initial legacy decision — why — none",
+					body: "- 2026-12-08 run — initial legacy decision — why — none",
+				},
+				{
+					raw: "- 2026-12-09 XHP-5 — appended via CLI — auditable — none [host=claude-code model=gemini-4-neon-xhigh]",
+					body: "- 2026-12-09 XHP-5 — appended via CLI — auditable — none",
+					host: "claude-code",
+					model: "gemini-4-neon-xhigh",
+				},
+			]);
+
+			// Stale expected generation returns CONCURRENCY_CONFLICT_EXIT_CODE and leaves ledger intact.
+			const stale = await runCli([
+				"append-decision",
+				runsDir,
+				"cli-run",
+				"1",
+				"- 2026-12-09 XHP-5 — stale write — conflict — none",
+			]);
+			expect(stale.exitCode).toBe(CONCURRENCY_CONFLICT_EXIT_CODE);
+			expect(stale.stderr).toContain("stale");
+			expect(await readFile(join(runsDir, "cli-run.md"), "utf8")).toBe(
+				storedLedger,
+			);
+
+			// Unknown host fallback when no host/manifest/env is provided.
+			const fallbackRes = await appendDecisionToLedger(
+				runsDir,
+				"cli-run",
+				2,
+				"- 2026-12-09 XHP-5 — fallback host — none — none",
+				{ env: {} },
+			);
+			expect(fallbackRes).toEqual({ generation: 3, host: UNKNOWN_HOST });
+			const afterFallback = await readFile(join(runsDir, "cli-run.md"), "utf8");
+			expect(afterFallback).toContain("[host=unknown]");
+
+			// Worker journal redirection works for append-decision and never touches run ledger.
+			const journal = join(root, "workers", "cli-run", "XHP-5.md");
+			await writeLedger(dirname(journal), "XHP-5", -1, initial);
+			const workerRes = await runCli(
+				[
+					"append-verdict",
+					runsDir,
+					"cli-run",
+					"0",
+					verdictPath,
+					"--host",
+					"cursor",
+				],
+				{ DELIVERY_WORKER_JOURNAL: journal },
+			);
+			expect(workerRes.exitCode, workerRes.stderr).toBe(0);
+			expect(await readFile(join(runsDir, "cli-run.md"), "utf8")).toBe(
+				afterFallback,
+			);
+			expect(parseVerdictRows(await readFile(journal, "utf8"))).toHaveLength(1);
+
+			// Direct async helper checks stale generation as well.
+			await expect(
+				appendVerdictToLedger(
+					runsDir,
+					"cli-run",
+					0,
+					{
+						date: "2026-12-09",
+						mr: "!55",
+						kind: "review",
+						head: HEAD,
+						verdict: "ready",
+						by: "factory",
+					},
+					{ env: {} },
+				),
+			).rejects.toBeInstanceOf(ConcurrencyConflict);
+
+			// Malformed CLI flags exit 2 with usage.
+			const badFlag = await runCli([
+				"append-decision",
+				runsDir,
+				"cli-run",
+				"3",
+				"- 2026-12-09 run — bad flag",
+				"--unknown",
+				"x",
+			]);
+			expect(badFlag.exitCode).toBe(2);
+			expect(badFlag.stderr).toContain("usage:");
 		});
 	});
 });
