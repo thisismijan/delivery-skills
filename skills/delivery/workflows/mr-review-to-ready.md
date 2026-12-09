@@ -29,13 +29,19 @@ will run.
   succeeds
 - For the address-comments path: this delivery pack loaded, open MR on the spec branch,
   work-item key known
-- **Same conversation** must hold both review passes: `/mr-review` reads the
-  stamped correctness findings from this thread and will not substitute its
-  own correctness pass
+- `/mr-review` reads the stamped correctness findings either in this
+  conversation or from a verified on-disk
+  `.review/mr-<iid>/<full-head-sha>/max.md` whose trailing
+  `<!-- code-review-max:mr=<iid> head=<full-head-sha> -->` marker matches the
+  live iid and head SHA. It will not substitute its own correctness pass
 
 ## Steps
 
 ### 1. Correctness pass
+
+Skip this step when a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md`
+already matches the live iid and head SHA. Run it when that artifact is missing
+or stale.
 
 the runtime:
 
@@ -152,7 +158,7 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 | Failure | Fix |
 |---------|-----|
 | Empty / non-numeric iid | Ask for iid; stop |
-| No current max-pass findings in conversation | Tell operator to run `/code-review-max !<iid>` in this runtime or native `/code-review max !<iid>` in the runtime; stop |
+| No current max-pass findings in this conversation or in a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md` for the live head | Tell operator to run `/code-review-max !<iid>` in this runtime or native `/code-review max !<iid>` in the runtime; stop |
 | Only the runtime `/code-review` findings exist | Reject them: the lightweight command has no max fan-out or freshness stamp |
 | Correctness marker names another iid or head SHA | Treat it as stale and restart at step 1 |
 | `forge-provider.ts` `read`/`diff` failure or overflow | Report verbatim; stop |
@@ -175,7 +181,9 @@ The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local 
 
 ## Implementer notes
 
-1. Enforce same-conversation ordering: code-review-max → mr-review in this runtime,
-   or native code-review max → mr-review in the runtime.
+1. Enforce ordering: code-review-max → mr-review in this runtime, or native
+   code-review max → mr-review in the runtime. `/mr-review` takes the max
+   findings from this conversation or from the verified on-disk
+   `.review/mr-<iid>/<full-head-sha>/max.md` matching the live iid and head SHA.
 2. Do not batch `forge-provider.ts` `note` to skip permission prompts; mr-review requires per-note prompts. Never merge, close, or resolve threads.
 3. Wire address-comments only when work-item key is known; otherwise stop after review with a brief that asks for the key or manual fix.

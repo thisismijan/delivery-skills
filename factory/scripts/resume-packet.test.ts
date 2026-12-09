@@ -7,6 +7,8 @@ import {
 	readdirSync,
 	rmSync,
 	statSync,
+	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1696,3 +1698,208 @@ function section(doc: string, heading: string): string {
 	}
 	return body.join("\n");
 }
+
+describe("review artifacts", () => {
+	const SHA = "a".repeat(40);
+	const OTHER = "b".repeat(40);
+	const stamp = (iid: number, sha: string) =>
+		`<!-- code-review-max:mr=${iid} head=${sha} -->`;
+
+	function writeReview(run: Run, files: Record<string, string>): void {
+		for (const [rel, body] of Object.entries(files)) {
+			const path = join(run.repo, ".review", rel);
+			mkdirSync(join(path, ".."), { recursive: true });
+			writeFileSync(path, body);
+		}
+	}
+
+	function runWithReview(
+		files: Record<string, string>,
+		mr = "!42",
+		setup: (run: Run) => void = () => {},
+		rows = [row("DS-5", "Resume packet", "review", mr, "-", "[ready !42]")],
+	): { run: Run; packet: string } {
+		const run = newRun();
+		writeLedger(run, { rows });
+		writeReview(run, files);
+		setup(run);
+		return { run, packet: build(run).packet };
+	}
+
+	test("a stamped max.md and its review-scope.json are listed as pointers only", () => {
+		const { packet } = runWithReview({
+			[`mr-42/${SHA}/max.md`]: `SECRET-BODY-LINE\n\n${stamp(42, SHA)}\n`,
+			[`mr-42/${SHA}/review-scope.json`]: "{}",
+		});
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`- !42 (DS-5) Stamped head: ${SHA}`);
+		expect(section).toContain(`.review/mr-42/${SHA}/max.md`);
+		expect(section).toContain(`.review/mr-42/${SHA}/review-scope.json`);
+		expect(packet).not.toContain("SECRET-BODY-LINE");
+	});
+
+	test("a stamped max.md without a scope file lists only max.md", () => {
+		const { packet } = runWithReview(
+			{ [`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n` },
+			"42",
+		);
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`.review/mr-42/${SHA}/max.md`);
+		expect(section).not.toContain("review-scope.json");
+	});
+
+	test("unstamped, wrong-iid, wrong-head, and short-sha artifacts are not reported", () => {
+		const { packet } = runWithReview({
+			[`mr-42/${SHA}/max.md`]: "findings with no stamp\n",
+			[`mr-42/${OTHER}/max.md`]: `findings\n${stamp(42, SHA)}\n`,
+			[`mr-42/${"c".repeat(40)}/max.md`]: `findings\n${stamp(7, "c".repeat(40))}\n`,
+			"mr-42/abc123/max.md": `findings\n${stamp(42, "abc123")}\n`,
+			[`mr-42/${"d".repeat(40)}/max.md`]: `${stamp(42, "d".repeat(40))}\nlater text\n`,
+		});
+		expect(packet).not.toContain("## Review artifacts");
+		expect(packet).not.toContain(".review/mr-42");
+	});
+
+	test("a row whose MR has left review is skipped", () => {
+		for (const status of [
+			"[merged !42]",
+			"[verified !42]",
+			"[regressed !42]",
+			"[stopped: operator abandoned]",
+			"[triage: wont-fix]",
+			"[triage: duplicate DS-4]",
+			"[retro done]",
+		]) {
+			const { packet } = runWithReview(
+				{ [`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n` },
+				"!42",
+				() => {},
+				[row("DS-5", "Resume packet", "review", "!42", "-", status)],
+			);
+			expect(packet).not.toContain("## Review artifacts");
+		}
+	});
+
+	test("an MR iid with leading zeros reads the canonical folder", () => {
+		const { packet } = runWithReview(
+			{ [`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n` },
+			"!0042",
+		);
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`- !42 (DS-5) Stamped head: ${SHA}`);
+		expect(section).toContain(`.review/mr-42/${SHA}/max.md`);
+	});
+
+	test("a symlinked SHA folder or max.md is not reported", () => {
+		const { packet } = runWithReview({}, "!42", (run) => {
+			const outside = join(run.base, "outside");
+			mkdirSync(outside, { recursive: true });
+			writeFileSync(join(outside, "max.md"), `findings\n${stamp(42, SHA)}\n`);
+			mkdirSync(join(run.repo, ".review", "mr-42"), { recursive: true });
+			symlinkSync(outside, join(run.repo, ".review", "mr-42", SHA));
+			const linked = join(run.repo, ".review", "mr-42", OTHER);
+			mkdirSync(linked);
+			writeFileSync(
+				join(outside, "other.md"),
+				`findings\n${stamp(42, OTHER)}\n`,
+			);
+			symlinkSync(join(outside, "other.md"), join(linked, "max.md"));
+		});
+		expect(packet).not.toContain("## Review artifacts");
+	});
+
+	test("a max.md that is a folder or larger than 1 MiB is not reported", () => {
+		const { packet } = runWithReview(
+			{
+				[`mr-42/${OTHER}/max.md`]: `${"x".repeat(1024 * 1024)}\n${stamp(42, OTHER)}\n`,
+			},
+			"!42",
+			(run) => {
+				mkdirSync(join(run.repo, ".review", "mr-42", SHA, "max.md"), {
+					recursive: true,
+				});
+			},
+		);
+		expect(packet).not.toContain("## Review artifacts");
+	});
+
+	test("a symlinked review-scope.json is not listed", () => {
+		const { packet } = runWithReview(
+			{ [`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n` },
+			"!42",
+			(run) => {
+				const outside = join(run.base, "scope.json");
+				writeFileSync(outside, "{}");
+				symlinkSync(
+					outside,
+					join(run.repo, ".review", "mr-42", SHA, "review-scope.json"),
+				);
+			},
+		);
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`.review/mr-42/${SHA}/max.md`);
+		expect(section).not.toContain("review-scope.json");
+	});
+
+	test("CRLF line endings and trailing blank lines after the stamp still count", () => {
+		const { packet } = runWithReview({
+			[`mr-42/${SHA}/max.md`]: `findings\r\n${stamp(42, SHA)}\r\n\r\n  \r\n\n`,
+		});
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`- !42 (DS-5) Stamped head: ${SHA}`);
+	});
+
+	test("an uppercase-hex stamp matches its folder and reports the head in lowercase", () => {
+		const upper = "E".repeat(40);
+		const { packet } = runWithReview({
+			[`mr-42/${upper}/max.md`]: `findings\n${stamp(42, upper.toLowerCase())}\n`,
+		});
+		const section = sectionOf(packet, "## Review artifacts");
+		expect(section).toContain(`Stamped head: ${upper.toLowerCase()}`);
+		expect(section).toContain(`.review/mr-42/${upper}/max.md`);
+	});
+
+	test("several stamped heads are listed newest first", () => {
+		const THIRD = "c".repeat(40);
+		const { packet } = runWithReview(
+			{
+				[`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n`,
+				[`mr-42/${OTHER}/max.md`]: `findings\n${stamp(42, OTHER)}\n`,
+				[`mr-42/${THIRD}/max.md`]: `findings\n${stamp(42, THIRD)}\n`,
+			},
+			"!42",
+			(run) => {
+				const at = (sha: string, seconds: number) =>
+					utimesSync(
+						join(run.repo, ".review", "mr-42", sha, "max.md"),
+						seconds,
+						seconds,
+					);
+				at(SHA, 1_700_000_000);
+				at(OTHER, 1_700_000_200);
+				at(THIRD, 1_700_000_100);
+			},
+		);
+		const heads = sectionOf(packet, "## Review artifacts")
+			.split("\n")
+			.filter((line) => line.includes("Stamped head:"));
+		expect(heads).toEqual([
+			`- !42 (DS-5) Stamped head: ${OTHER}`,
+			`- !42 (DS-5) Stamped head: ${THIRD}`,
+			`- !42 (DS-5) Stamped head: ${SHA}`,
+		]);
+	});
+
+	test("a row with a secret-looking key is withheld from the review artifacts", () => {
+		const token = `ghp_${"A1b2C3d4".repeat(5)}`;
+		const { packet } = runWithReview(
+			{ [`mr-42/${SHA}/max.md`]: `findings\n${stamp(42, SHA)}\n` },
+			"!42",
+			() => {},
+			[row(token, "Resume packet", "review", "!42", "-", "[ready !42]")],
+		);
+		expect(packet).not.toContain("## Review artifacts");
+		expect(packet).not.toContain("Stamped head");
+		expect(packet).not.toContain(".review/mr-42");
+	});
+});

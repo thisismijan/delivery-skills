@@ -1,5 +1,7 @@
 import {
+	type Stats,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readFileSync,
 	readdirSync,
@@ -15,6 +17,7 @@ import {
 	type FrozenRunContract,
 	parseFrozenRunContract,
 } from "./sdlc-constitution";
+import { MAX_MARKER } from "./stage3-readiness";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 // prettier-ignore
@@ -179,6 +182,109 @@ function parseKeys(ledger: string): Keys {
 		});
 	}
 	return { rows };
+}
+
+function rowKey(row: KeyRow): string {
+	return RUN_ID.test(row.key) && !suspicious(row.key)
+		? row.key
+		: `row ${row.n}`;
+}
+
+const FULL_SHA = /^[0-9a-f]{40}$/i;
+const MAX_ARTIFACT_BYTES = 1024 * 1024;
+const INACTIVE_STATUS =
+	/^\[(?:(?:merged|verified|regressed)\b|stopped:|triage: (?:wont-fix|duplicate)\b|retro done\])/i;
+
+function mrIid(mr: string): string | null {
+	const match = mr.trim().match(/^!?(\d+)$/);
+	return match ? String(Number(match[1])) : null;
+}
+
+function lstatOrNull(path: string): Stats | null {
+	try {
+		return lstatSync(path);
+	} catch {
+		return null;
+	}
+}
+
+function realDirectory(path: string): boolean {
+	const stat = lstatOrNull(path);
+	return stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
+}
+
+function lastNonEmptyLine(text: string): string {
+	const lines = text.split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const line = (lines[i] as string).trim();
+		if (line !== "") return line;
+	}
+	return "";
+}
+
+// Pointers only: a max.md counts when it is a regular file no larger than
+// MAX_ARTIFACT_BYTES whose last non-empty line is the stamp for its own
+// folder's iid and head SHA. The body is never read out.
+function reviewArtifactLines(repoRoot: string, rows: KeyRow[]): string[] {
+	const out: string[] = [];
+	const seen = new Set<string>();
+	for (const row of rows) {
+		if (suspicious(row.raw) || INACTIVE_STATUS.test(row.status.trim())) {
+			continue;
+		}
+		const iid = mrIid(row.mr);
+		if (iid === null || seen.has(iid)) continue;
+		seen.add(iid);
+		const base = join(repoRoot, ".review", `mr-${iid}`);
+		if (!realDirectory(base)) continue;
+		let names: string[];
+		try {
+			names = readdirSync(base).filter((name) => FULL_SHA.test(name));
+		} catch {
+			continue;
+		}
+		const stamped: Array<{ name: string; mtime: number }> = [];
+		for (const name of names) {
+			if (!realDirectory(join(base, name))) continue;
+			const maxPath = join(base, name, "max.md");
+			const stat = lstatOrNull(maxPath);
+			if (
+				stat === null ||
+				stat.isSymbolicLink() ||
+				!stat.isFile() ||
+				stat.size > MAX_ARTIFACT_BYTES
+			) {
+				continue;
+			}
+			let text: string;
+			try {
+				text = readFileSync(maxPath, "utf8");
+			} catch {
+				continue;
+			}
+			const marker = MAX_MARKER.exec(lastNonEmptyLine(text));
+			if (
+				!marker ||
+				marker[1] !== iid ||
+				(marker[2] as string).toLowerCase() !== name.toLowerCase()
+			) {
+				continue;
+			}
+			stamped.push({ name, mtime: stat.mtimeMs });
+		}
+		stamped.sort((a, b) => b.mtime - a.mtime || (a.name < b.name ? -1 : 1));
+		for (const { name } of stamped) {
+			const rel = `.review/mr-${iid}/${name}`;
+			out.push(
+				`- !${iid} (${rowKey(row)}) Stamped head: ${name.toLowerCase()}`,
+				`  - ${rel}/max.md`,
+			);
+			if (lstatOrNull(join(base, name, "review-scope.json"))?.isFile()) {
+				out.push(`  - ${rel}/review-scope.json`);
+			}
+		}
+	}
+	return out;
 }
 
 function isDiscovery(key: string): boolean {
@@ -504,8 +610,6 @@ function buildPacket(repoRootArg: string, runId: string): PacketResult {
 		statusLines.push(gap("current status", keys.error));
 		nextLines.push(gap("next command", keys.error));
 	} else {
-		const rowKey = (row: KeyRow) =>
-			RUN_ID.test(row.key) && !suspicious(row.key) ? row.key : `row ${row.n}`;
 		for (const row of keys.rows) {
 			const key = rowKey(row);
 			if (suspicious(row.raw)) {
@@ -543,6 +647,9 @@ function buildPacket(repoRootArg: string, runId: string): PacketResult {
 			}
 		}
 	}
+
+	const reviewLines =
+		"rows" in keys ? reviewArtifactLines(repoRoot, keys.rows) : [];
 
 	const decisionSection =
 		ledger === null ? null : sectionLines(ledger, "## Decisions");
@@ -633,6 +740,15 @@ function buildPacket(repoRootArg: string, runId: string): PacketResult {
 		"",
 		...statusLines,
 		"",
+		...(reviewLines.length > 0
+			? [
+					"## Review artifacts",
+					"",
+					"Verified /code-review-max handoff pointers, newest first. Read the files for findings; the live head SHA must still match the stamped head.",
+					...reviewLines,
+					"",
+				]
+			: []),
 		"## Next command",
 		"",
 		...nextLines,
