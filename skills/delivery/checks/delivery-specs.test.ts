@@ -2595,3 +2595,60 @@ describe("release readiness ownership, cutover, baselines, and dark launch", () 
 		expect(readiness).not.toMatch(/shadow mode|shadow-route/i);
 	});
 });
+
+describe("discovery readiness and baseline", () => {
+	const flat = (text: string) =>
+		text.replace(/[*`\n]+/g, " ").replace(/\s+/g, " ");
+	const discovery = spec("discovery.md");
+
+	test("step 4 separates deterministic steps from judgment steps before recommending", () => {
+		const step = flat(section(discovery, "### 4. Widen, then narrow"));
+		expect(step).toMatch(/solution-shape check/i);
+		expect(step).toMatch(
+			/deterministic[\s\S]*plain code[\s\S]*existing (?:tool|capability)[\s\S]*single (?:pass|call)/i,
+		);
+		expect(step).toMatch(/judgment/i);
+		expect(step.search(/solution-shape check/i)).toBeLessThan(
+			step.search(/Recommend one/i),
+		);
+	});
+
+	test("the external build-readiness check names every prerequisite and runs before the one-pager", () => {
+		const step = flat(
+			section(discovery, "### 5a. Check external build readiness"),
+		);
+		expect(step).toMatch(/systems and credentials/i);
+		expect(step).toMatch(/production-mirror test environment/i);
+		expect(step).toMatch(/live or snapshot data/i);
+		expect(step).toMatch(/named business DRI/i);
+		expect(step).toMatch(/SME review/i);
+		expect(step).toMatch(/security and compliance review/i);
+		expect(step).toMatch(/## Readiness/);
+		expect(step).toMatch(/Not ready/);
+		expect(discovery.indexOf("### 5a.")).toBeGreaterThan(
+			discovery.indexOf("### 5. Check the size"),
+		);
+		expect(discovery.indexOf("### 5a.")).toBeLessThan(
+			discovery.indexOf("### 6. Write the one-pager"),
+		);
+	});
+
+	test("Not ready is a terminal stop that names the gaps and the resume command", () => {
+		const stops = section(discovery, "## Terminal stops");
+		const row = stops
+			.split("\n")
+			.find((line) => line.startsWith("| Not ready"));
+		expect(row).toBeDefined();
+		expect(row).toMatch(/missing/i);
+		expect(row).toContain("`/delivery discover <ledger id>`");
+	});
+
+	test("the one-pager template carries Baseline and Readiness sections", () => {
+		const step = section(discovery, "### 6. Write the one-pager");
+		expect(step).toMatch(/^## Baseline$/m);
+		expect(step).toMatch(/^## Readiness$/m);
+		expect(flat(step)).toMatch(
+			/volume[\s\S]*cycle time[\s\S]*error rate[\s\S]*quality measure[\s\S]*gap/i,
+		);
+	});
+});
