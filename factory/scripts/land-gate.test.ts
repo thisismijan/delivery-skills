@@ -371,6 +371,73 @@ describe("ledger readers", () => {
 			),
 		).toBe(false);
 	});
+
+	test("readiness parses optional host and model attribution while staying backward-compatible with legacy rows", () => {
+		const attributed = ledger({
+			verdicts: [
+				`| 2026-10-29 | !12 | readiness | ${HEAD} | b | p | go | factory | cursor | claude-opus-5-5-high |`,
+			],
+		}).replace(
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |",
+			"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+		);
+		expect(ledgerReadiness(attributed, "12")).toEqual({
+			head: HEAD,
+			verdict: "go",
+			host: "cursor",
+			model: "claude-opus-5-5-high",
+		});
+		expect(decideLand(input({ ledger: attributed }))).toEqual({
+			decision: "land",
+			reasons: [],
+		});
+
+		const attributedNoGo = ledger({
+			verdicts: [
+				`| 2026-10-29 | !12 | readiness | ${HEAD} | b | p | go | factory |`,
+				`| 2026-10-30 | !12 | readiness | ${HEAD} | b | p | no-go | factory | claude-code | gemini-4-neon-xhigh |`,
+			],
+		});
+		expect(ledgerReadiness(attributedNoGo, "12")).toEqual({
+			head: HEAD,
+			verdict: "no-go",
+			host: "claude-code",
+			model: "gemini-4-neon-xhigh",
+		});
+		const stopped = decideLand(input({ ledger: attributedNoGo }));
+		expect(stopped.decision).toBe("stop");
+		expect(stopped.reasons.join(" ")).toMatch(/not GO/);
+
+		const invalidAttribution = ledger({
+			verdicts: [
+				`| 2026-10-29 | !12 | readiness | ${HEAD} | b | p | go | factory | Bad Host! | sk-secret123 |`,
+			],
+		});
+		expect(ledgerReadiness(invalidAttribution, "12")).toEqual({
+			head: HEAD,
+			verdict: "go",
+		});
+		expect(decideLand(input({ ledger: invalidAttribution }))).toEqual({
+			decision: "land",
+			reasons: [],
+		});
+
+		const reorderedHeader = [
+			"# Ship the panel",
+			"",
+			"## Verdicts",
+			"",
+			"| Date | MR | Kind | Verdict | Head | Host | Model | Base | Patch-id | By |",
+			"|------|----|------|---------|------|------|-------|------|----------|----|",
+			`| 2026-10-31 | !12 | readiness | GO | ${HEAD} | cursor | gemini-4-neon-xhigh | b | p | factory |`,
+		].join("\n");
+		expect(ledgerReadiness(reorderedHeader, "12")).toEqual({
+			head: HEAD,
+			verdict: "go",
+			host: "cursor",
+			model: "gemini-4-neon-xhigh",
+		});
+	});
 });
 
 describe("reviewers must settle before a change lands", () => {

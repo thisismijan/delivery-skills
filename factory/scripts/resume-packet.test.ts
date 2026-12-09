@@ -19,6 +19,7 @@ import {
 	RESUME_PACKET_BUILD_INVOCATION,
 	RESUME_PACKET_WHERE_INVOCATION,
 } from "./resume-packet";
+import { defaultRuntimeManifest } from "./runtime-manifest";
 import {
 	type FrozenRunContract,
 	freezeRunContract,
@@ -275,6 +276,9 @@ function cleanEnv(
 	const {
 		DELIVERY_STATE_ROOT: _stateRoot,
 		DELIVERY_WORKER_JOURNAL: _journal,
+		DELIVERY_HOST: _host,
+		DELIVERY_MODEL: _model,
+		FACTORY_ROOT: _factoryRoot,
 		...rest
 	} = process.env;
 	return { ...rest, ...extra };
@@ -1901,5 +1905,196 @@ describe("review artifacts", () => {
 		expect(packet).not.toContain("## Review artifacts");
 		expect(packet).not.toContain("Stamped head");
 		expect(packet).not.toContain(".review/mr-42");
+	});
+});
+
+describe("handoff header host and model attribution", () => {
+	const HEAD = "a".repeat(40);
+	const BASE = "b".repeat(40);
+	const PATCH = "c".repeat(40);
+
+	function preambleOf(packet: string): string {
+		return packet.slice(0, packet.indexOf("\n## "));
+	}
+
+	test("shows last-recorded host and model from attributed Verdict rows in the handoff header", () => {
+		const { run } = completeRun();
+		const ledgerPath = join(run.state, "runs", `${run.id}.md`);
+		writeFileSync(
+			ledgerPath,
+			readFileSync(ledgerPath, "utf8").replace(
+				"## Verdicts\n\n| Date | MR | Kind |\n|---|---|---|",
+				[
+					"## Verdicts",
+					"",
+					"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+					"|------|----|------|------|------|----------|---------|----|------|-------|",
+					`| 2026-12-09 | !12 | review | ${HEAD} | ${BASE} | ${PATCH} | ready | factory | cursor | claude-opus-5-5-high |`,
+				].join("\n"),
+			),
+		);
+		const { packet, missing } = build(run);
+		expect(missing).toEqual([]);
+		expect(headingsOf(packet)).toEqual(HEADINGS);
+		const preamble = preambleOf(packet);
+		expect(preamble).toContain("- Host: cursor");
+		expect(preamble).toContain("- Model: claude-opus-5-5-high");
+	});
+
+	test("shows host and model from attributed Decisions rows and preserves dispatched path lookup", () => {
+		const { run } = completeRun();
+		const wt = join(run.base, "wt-attr");
+		writeChange(wt, CHANGE_NAME, { "proposal.md": "Worktree attributed text" });
+		rmSync(join(run.repo, "openspec"), { recursive: true, force: true });
+		writeLedger(run, {
+			decisions: [
+				`- 2026-12-09 DS-5 — dispatched DS-5 to ${wt} [host=claude-code model=gemini-4-neon-xhigh]`,
+			],
+		});
+		const { packet, missing } = build(run);
+		expect(missing).toEqual([]);
+		const preamble = preambleOf(packet);
+		expect(preamble).toContain("- Host: claude-code");
+		expect(preamble).toContain("- Model: gemini-4-neon-xhigh");
+		expect(packet).toContain("Worktree attributed text");
+	});
+
+	test("shows active host from runtime-manifest.json alongside differing last-recorded host and falls back to unknown on legacy manifest", () => {
+		const { run } = completeRun();
+		writeLedger(run, {
+			decisions: [
+				"- 2026-12-08 DS-5 — drafted spec — ready — none [host=claude-code model=claude-opus-5-5-high]",
+			],
+		});
+		const cursorManifest = join(run.base, "cursor-manifest.json");
+		writeFileSync(
+			cursorManifest,
+			JSON.stringify({
+				...defaultRuntimeManifest(true),
+				adapter: "cursor",
+			}),
+		);
+		const crossHost = cli([
+			"build",
+			run.repo,
+			run.id,
+			"--manifest",
+			cursorManifest,
+			"--model",
+			"gemini-4-neon-xhigh",
+		]);
+		expect(crossHost.code).toBe(0);
+		const crossPacket = readFileSync(packetPath(run), "utf8");
+		const crossPreamble = preambleOf(crossPacket);
+		expect(crossPreamble).toContain(
+			"- Host: cursor (last recorded: claude-code)",
+		);
+		expect(crossPreamble).toContain(
+			"- Model: gemini-4-neon-xhigh (last recorded: claude-opus-5-5-high)",
+		);
+
+		const legacyRun = completeRun("ds-legacy-manifest").run;
+		const legacyManifest = join(legacyRun.base, "legacy-manifest.json");
+		writeFileSync(legacyManifest, JSON.stringify(defaultRuntimeManifest(true)));
+		const legacyRes = cli([
+			"build",
+			legacyRun.repo,
+			legacyRun.id,
+			"--manifest",
+			legacyManifest,
+		]);
+		expect(legacyRes.code).toBe(0);
+		const legacyPacket = readFileSync(packetPath(legacyRun), "utf8");
+		expect(preambleOf(legacyPacket)).toContain("- Host: unknown");
+	});
+
+	test("legacy unattributed ledgers omit Host and Model lines and stay free of gaps", () => {
+		const { run } = completeRun();
+		const { packet, missing } = build(run);
+		expect(missing).toEqual([]);
+		const preamble = preambleOf(packet);
+		expect(preamble).not.toContain("- Host:");
+		expect(preamble).not.toContain("- Model:");
+	});
+
+	test("never copies secret-shaped or invalid host/model values into the handoff header", () => {
+		const { run } = completeRun();
+		const ledgerPath = join(run.state, "runs", `${run.id}.md`);
+		writeFileSync(
+			ledgerPath,
+			readFileSync(ledgerPath, "utf8").replace(
+				"## Verdicts\n\n| Date | MR | Kind |\n|---|---|---|",
+				[
+					"## Verdicts",
+					"",
+					"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |",
+					"|------|----|------|------|------|----------|---------|----|------|-------|",
+					`| 2026-12-09 | !12 | review | ${HEAD} | ${BASE} | ${PATCH} | ready | factory | Bad Host! | sk-plantedverdictsecret99 |`,
+				].join("\n"),
+			),
+		);
+		const res = cli(
+			[
+				"build",
+				run.repo,
+				run.id,
+				"--host",
+				"NOT_A_HOST",
+				"--model",
+				"ghp_PlantedCliSecret1234567890abcdef",
+			],
+			{
+				DELIVERY_HOST: "INVALID_ENV_HOST",
+				DELIVERY_MODEL: "glpat-PlantedEnvSecret12345",
+			},
+		);
+		expect(res.code).toBe(0);
+		const packet = readFileSync(packetPath(run), "utf8");
+		for (const secret of [
+			"Bad Host!",
+			"sk-plantedverdictsecret99",
+			"NOT_A_HOST",
+			"ghp_PlantedCliSecret1234567890abcdef",
+			"INVALID_ENV_HOST",
+			"glpat-PlantedEnvSecret12345",
+		]) {
+			expect(packet).not.toContain(secret);
+		}
+		expect(preambleOf(packet)).not.toContain("- Host:");
+		expect(preambleOf(packet)).not.toContain("- Model:");
+	});
+
+	test("resolves active host from FACTORY_ROOT runtime-manifest.json and skips secret-bearing Decision lines", () => {
+		const { run } = completeRun();
+		writeLedger(run, {
+			decisions: [
+				"- 2026-12-09 run — set DB_PASSWORD=planteddecisionsecret1 — config — none [host=claude-code model=opus]",
+			],
+		});
+		const factoryDir = join(run.base, "factory");
+		mkdirSync(factoryDir, { recursive: true });
+		writeFileSync(
+			join(factoryDir, "runtime-manifest.json"),
+			JSON.stringify({
+				...defaultRuntimeManifest(true),
+				adapter: "cursor",
+			}),
+		);
+		const { packet } = build(run, { FACTORY_ROOT: factoryDir });
+		expect(packet).not.toContain("planteddecisionsecret1");
+		const preamble = preambleOf(packet);
+		expect(preamble).toContain("- Host: cursor");
+		expect(preamble).not.toContain("claude-code");
+		expect(preamble).not.toContain("- Model:");
+	});
+
+	test.each([
+		[["build", "repo", "id", "--host"]],
+		[["build", "repo", "id", "--unknown", "value"]],
+		[["where", "repo", "id", "--host", "cursor"]],
+	])("malformed attribution flags %p exit 2 with usage", (args) => {
+		const result = cli(args);
+		expect(result.code).toBe(2);
+		expect(result.output).toMatch(/usage/i);
 	});
 });

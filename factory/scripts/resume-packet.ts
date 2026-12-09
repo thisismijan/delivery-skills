@@ -11,6 +11,14 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { findChange } from "./find-change";
 import { resolveStateRoot } from "./improvement-state";
+import {
+	UNKNOWN_HOST,
+	latestLedgerAttribution,
+	parseDecisionAttribution,
+	resolveActiveHost,
+	sanitizeAttributionHost,
+	sanitizeAttributionModel,
+} from "./ledger-store";
 import { selectNextAction } from "./next-action";
 import { fence, specSections } from "./review-packet";
 import {
@@ -317,7 +325,8 @@ function isDirectory(path: string): boolean {
 function latestDispatchedPath(decisions: string[], key: string): string | null {
 	let found: string | null = null;
 	for (const line of decisions) {
-		const match = line.match(/dispatched (\S+) to (.+?)(?: — |$)/);
+		const body = parseDecisionAttribution(line).body;
+		const match = body.match(/dispatched (\S+) to (.+?)(?: — |$)/);
 		if (match && (match[1] as string).toLowerCase() === key.toLowerCase()) {
 			found = match[2] as string;
 		}
@@ -448,6 +457,90 @@ interface PacketResult {
 	missing: string[];
 }
 
+export interface BuildPacketOptions {
+	host?: string;
+	model?: string;
+	manifestPath?: string;
+	env?: Record<string, string | undefined>;
+}
+
+function safeAttributionValue(value: string | undefined): string | undefined {
+	if (value === undefined) return undefined;
+	return suspicious(value) ? undefined : value;
+}
+
+function resolvePacketActiveHost(
+	options: BuildPacketOptions,
+	env: Record<string, string | undefined>,
+): string | undefined {
+	if (options.host !== undefined) {
+		return safeAttributionValue(sanitizeAttributionHost(options.host));
+	}
+	if (options.manifestPath !== undefined) {
+		return safeAttributionValue(
+			resolveActiveHost({ manifestPath: options.manifestPath, env: {} }),
+		);
+	}
+	if (env.DELIVERY_HOST !== undefined) {
+		return safeAttributionValue(sanitizeAttributionHost(env.DELIVERY_HOST));
+	}
+	if (env.FACTORY_ROOT) {
+		const manifestPath = join(env.FACTORY_ROOT, "runtime-manifest.json");
+		if (existsSync(manifestPath)) {
+			return safeAttributionValue(resolveActiveHost({ manifestPath, env: {} }));
+		}
+	}
+	return undefined;
+}
+
+function handoffAttributionLines(
+	ledger: string | null,
+	options: BuildPacketOptions,
+): string[] {
+	const env = options.env ?? process.env;
+	const recorded =
+		ledger === null
+			? {}
+			: latestLedgerAttribution(ledger, {
+					skipDecisionLine: suspicious,
+					skipValue: suspicious,
+				});
+	const recordedHost = safeAttributionValue(recorded.host);
+	const recordedModel = safeAttributionValue(recorded.model);
+	const activeHost = resolvePacketActiveHost(options, env);
+	const activeModel = safeAttributionValue(
+		sanitizeAttributionModel(options.model ?? env.DELIVERY_MODEL),
+	);
+
+	const lines: string[] = [];
+	if (
+		activeHost !== undefined &&
+		recordedHost !== undefined &&
+		activeHost !== UNKNOWN_HOST &&
+		activeHost !== recordedHost
+	) {
+		lines.push(`- Host: ${activeHost} (last recorded: ${recordedHost})`);
+	} else {
+		const host =
+			activeHost !== undefined && activeHost !== UNKNOWN_HOST
+				? activeHost
+				: (recordedHost ?? activeHost);
+		if (host !== undefined) lines.push(`- Host: ${host}`);
+	}
+
+	if (
+		activeModel !== undefined &&
+		recordedModel !== undefined &&
+		activeModel !== recordedModel
+	) {
+		lines.push(`- Model: ${activeModel} (last recorded: ${recordedModel})`);
+	} else {
+		const model = activeModel ?? recordedModel;
+		if (model !== undefined) lines.push(`- Model: ${model}`);
+	}
+	return lines;
+}
+
 class RefusedRun extends Error {}
 
 function stateRootFor(repoRoot: string): string {
@@ -463,7 +556,11 @@ function packetPathFor(repoRoot: string, runId: string): string {
 	return join(stateRootFor(resolve(repoRoot)), "packets", `${runId}.md`);
 }
 
-function buildPacket(repoRootArg: string, runId: string): PacketResult {
+export function buildPacket(
+	repoRootArg: string,
+	runId: string,
+	options: BuildPacketOptions = {},
+): PacketResult {
 	const repoRoot = resolve(repoRootArg);
 	const stateRoot = stateRootFor(repoRoot);
 	const ledgerPath = join(stateRoot, "runs", `${runId}.md`);
@@ -723,11 +820,14 @@ function buildPacket(repoRootArg: string, runId: string): PacketResult {
 		}
 	}
 
+	const attributionLines = handoffAttributionLines(ledger, options);
+
 	const packet = [
 		`# Resume packet: ${title}`,
 		"",
 		`- Run id: ${runId}`,
 		`- Known by: ${ids}`,
+		...attributionLines,
 		"",
 		LEFT_OUT_LINE,
 		WITHHELD_NOTE,
@@ -777,14 +877,29 @@ function buildPacket(repoRootArg: string, runId: string): PacketResult {
 	return { path, missing: gaps.map((entry) => entry.piece) };
 }
 
+function parseBuildOptions(args: string[]): BuildPacketOptions | null {
+	const options: BuildPacketOptions = {};
+	for (let i = 0; i < args.length; i += 2) {
+		const flag = args[i];
+		const value = args[i + 1];
+		if (value === undefined) return null;
+		if (flag === "--host") options.host = value;
+		else if (flag === "--model") options.model = value;
+		else if (flag === "--manifest") options.manifestPath = value;
+		else return null;
+	}
+	return options;
+}
+
 if (import.meta.main) {
 	const [mode, repoRoot, runId, ...rest] = process.argv.slice(2);
-	if (
-		(mode !== "build" && mode !== "where") ||
-		!repoRoot ||
-		!runId ||
-		rest.length > 0
-	) {
+	if ((mode !== "build" && mode !== "where") || !repoRoot || !runId) {
+		console.error(USAGE);
+		process.exit(2);
+	}
+	const buildOptions =
+		mode === "build" ? parseBuildOptions(rest) : rest.length === 0 ? {} : null;
+	if (buildOptions === null) {
 		console.error(USAGE);
 		process.exit(2);
 	}
@@ -797,7 +912,7 @@ if (import.meta.main) {
 			const path = packetPathFor(repoRoot, runId);
 			console.log(JSON.stringify({ path, exists: existsSync(path) }));
 		} else {
-			console.log(JSON.stringify(buildPacket(repoRoot, runId)));
+			console.log(JSON.stringify(buildPacket(repoRoot, runId, buildOptions)));
 		}
 	} catch (error) {
 		console.error(

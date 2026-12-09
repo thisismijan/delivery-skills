@@ -47,12 +47,12 @@ Run contract: <relative path> (sha256:<hex>)
 
 ## Verdicts
 
-| Date | MR | Kind | Head | Base | Patch-id | Verdict | By |
-|------|----|------|------|------|----------|---------|----|
+| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |
+|------|----|------|------|------|----------|---------|----|------|-------|
 
 ## Decisions
 
-- <yyyy-mm-dd> <key or "run"> — <decision> — <why> — <evidence link>
+- <yyyy-mm-dd> <key or "run"> — <decision> — <why> — <evidence link> [host=<host> model=<model>]
 
 ## Approvals
 
@@ -92,6 +92,12 @@ empty.
 - Never write a secret, token, or credential into the ledger.
 - Dates are UTC `yyyy-mm-dd`. SHAs and patch-ids are written in full, so a later
   comparison is exact.
+- Optional host and resolved model attribution is recorded on **Verdicts**
+  (trailing `Host` and `Model` columns) and **Decisions** (trailing
+  `[host=<host> model=<model>]`, omitting either field if unavailable). Resolve
+  `host` from `runtime-manifest.json`'s `adapter` field (or `unknown` when
+  absent). Legacy rows without `Host` or `Model` remain valid and are kept as
+  written.
 - A Stops or Approvals line begins `- ` and then a UTC date and time written
   `yyyy-mm-ddThh:mm:ssZ`, such as `2026-11-09T13:34:05Z`. Every other section
   keeps `yyyy-mm-dd`. Each Stops or Approvals entry is a single line. The
@@ -104,6 +110,10 @@ empty.
   write.
 - Writer: `scripts/ledger-store.ts <root> <id> <expected-generation|-1> <input.md>`
   Run as `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" <root> <id> <expected-generation|-1> <input.md>`.
+- Attributed appends (atomic compare-and-swap with automatic `host` resolution
+  and optional `--host`, `--model`, `--manifest`):
+  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-verdict <root> <id> <expected-generation> <verdict.json> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
+  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-decision <root> <id> <expected-generation> <entry> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
 - Recovery: `scripts/ledger-store.ts recover <root> <id>`
   Run as `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" recover <root> <id>`.
   Run recovery only for a lock left behind. It clears a lock whose owner is

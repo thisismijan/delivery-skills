@@ -1,15 +1,73 @@
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { HOST_ID_PATTERN, parseRuntimeManifest } from "./runtime-manifest";
 
 const ID = /^[a-z0-9][a-z0-9-]*$/i;
 const OWNER_FILE = "owner.json";
+
+export const UNKNOWN_HOST = "unknown";
+export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const MAX_HOST_LENGTH = 64;
+const MODEL_SECRET_PREFIX =
+	/^(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|glrt-|gldt-|glptt-|gloas-|xox|sk-|AKIA)/;
+const MODEL_SECRET_KEYWORD =
+	/(?:token|secret|passw|passphrase|pwd|credential|auth|api_key|apikey|api-key|(?<![A-Za-z0-9_-])key)[A-Za-z0-9_-]*:/i;
+
+export interface LedgerAttribution {
+	host?: string;
+	model?: string;
+}
+
+export interface ResolveHostOptions {
+	host?: string;
+	manifestPath?: string;
+	env?: Record<string, string | undefined>;
+}
+
+export interface VerdictRowInput {
+	date: string;
+	mr: string;
+	kind: string;
+	head: string;
+	base?: string;
+	patchId?: string;
+	verdict: string;
+	by: string;
+	host?: string;
+	model?: string;
+}
+
+export interface ParsedVerdictRow {
+	date: string;
+	mr: string;
+	kind: string;
+	head: string;
+	base: string;
+	patchId: string;
+	verdict: string;
+	by: string;
+	host?: string;
+	model?: string;
+}
+
+export interface ParsedDecisionEntry {
+	raw: string;
+	body: string;
+	host?: string;
+	model?: string;
+}
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const LEDGER_WRITE_INVOCATION = "scripts/ledger-store.ts <root> <id> <expected-generation|-1> <input.md>";
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const LEDGER_RECOVER_INVOCATION = "scripts/ledger-store.ts recover <root> <id>";
+// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
+export const LEDGER_APPEND_VERDICT_INVOCATION = "scripts/ledger-store.ts append-verdict <root> <id> <expected-generation> <verdict.json> [--host <host>] [--model <model>] [--manifest <runtime-manifest.json>]";
+// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
+export const LEDGER_APPEND_DECISION_INVOCATION = "scripts/ledger-store.ts append-decision <root> <id> <expected-generation> <entry> [--host <host>] [--model <model>] [--manifest <runtime-manifest.json>]";
 export const LEDGER_TIME_FORMAT = "yyyy-mm-ddThh:mm:ssZ";
 export const CONCURRENCY_CONFLICT_EXIT_CODE = 4;
 
@@ -53,6 +111,471 @@ export function ledgerEntryLines(
 export function ledgerLineTime(line: string): string | undefined {
 	const time = TIMED_BULLET.exec(line.trim())?.[1];
 	return time !== undefined && isLedgerTime(time) ? time : undefined;
+}
+
+export function sanitizeAttributionHost(
+	value: string | undefined,
+): string | undefined {
+	if (value === undefined) return undefined;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed === "-" || trimmed.length > MAX_HOST_LENGTH) {
+		return undefined;
+	}
+	return HOST_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+export function sanitizeAttributionModel(
+	value: string | undefined,
+): string | undefined {
+	if (value === undefined) return undefined;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed === "-") return undefined;
+	if (!MODEL_ID_PATTERN.test(trimmed)) return undefined;
+	if (MODEL_SECRET_PREFIX.test(trimmed) || MODEL_SECRET_KEYWORD.test(trimmed)) {
+		return undefined;
+	}
+	return trimmed;
+}
+
+export function sanitizeAttribution(
+	input?: LedgerAttribution,
+): LedgerAttribution {
+	const host = sanitizeAttributionHost(input?.host);
+	const model = sanitizeAttributionModel(input?.model);
+	return {
+		...(host !== undefined ? { host } : {}),
+		...(model !== undefined ? { model } : {}),
+	};
+}
+
+function readManifestAdapter(manifestPath: string): string | undefined {
+	if (!existsSync(manifestPath)) return undefined;
+	try {
+		const parsed = parseRuntimeManifest(
+			JSON.parse(readFileSync(manifestPath, "utf8")),
+		);
+		return sanitizeAttributionHost(parsed.adapter);
+	} catch {
+		return undefined;
+	}
+}
+
+export function resolveActiveHost(options: ResolveHostOptions = {}): string {
+	const explicitHost = sanitizeAttributionHost(options.host);
+	if (explicitHost !== undefined) return explicitHost;
+
+	if (options.manifestPath) {
+		const fromManifest = readManifestAdapter(options.manifestPath);
+		if (fromManifest !== undefined) return fromManifest;
+	}
+
+	const env = options.env ?? process.env;
+	const envHost = sanitizeAttributionHost(env.DELIVERY_HOST);
+	if (envHost !== undefined) return envHost;
+
+	if (env.FACTORY_ROOT) {
+		const fromFactory = readManifestAdapter(
+			join(env.FACTORY_ROOT, "runtime-manifest.json"),
+		);
+		if (fromFactory !== undefined) return fromFactory;
+	}
+
+	return UNKNOWN_HOST;
+}
+
+export function formatAttributionTag(attribution?: LedgerAttribution): string {
+	const clean = sanitizeAttribution(attribution);
+	const parts: string[] = [];
+	if (clean.host !== undefined) parts.push(`host=${clean.host}`);
+	if (clean.model !== undefined) parts.push(`model=${clean.model}`);
+	return parts.length > 0 ? `[${parts.join(" ")}]` : "";
+}
+
+function collapseInline(text: string): string {
+	return text.replace(/\s*\r?\n\s*/g, " ").trim();
+}
+
+function escapeTableCell(value: string): string {
+	return collapseInline(value).replace(/(?<!\\)\|/g, "\\|");
+}
+
+function splitTableCells(line: string): string[] {
+	const trimmed = line.trim();
+	const parts = trimmed
+		.split(/(?<!\\)\|/)
+		.map((cell) => cell.trim().replace(/\\\|/g, "|"));
+	if (trimmed.startsWith("|")) parts.shift();
+	if (/(?<!\\)\|$/.test(trimmed)) parts.pop();
+	return parts;
+}
+
+export function formatDecisionEntry(
+	entry: string,
+	attribution?: LedgerAttribution,
+): string {
+	const normalized = collapseInline(entry);
+	const bullet = normalized.startsWith("- ") ? normalized : `- ${normalized}`;
+	const tag = formatAttributionTag(attribution);
+	return tag ? `${bullet} ${tag}` : bullet;
+}
+
+export function formatVerdictRow(
+	row: VerdictRowInput,
+	options: { includeAttributionColumns?: boolean } = {},
+): string {
+	const clean = sanitizeAttribution({ host: row.host, model: row.model });
+	const withAttribution =
+		options.includeAttributionColumns === true ||
+		clean.host !== undefined ||
+		clean.model !== undefined;
+	const baseCells = [
+		escapeTableCell(row.date),
+		escapeTableCell(row.mr),
+		escapeTableCell(row.kind),
+		escapeTableCell(row.head),
+		escapeTableCell(row.base ?? ""),
+		escapeTableCell(row.patchId ?? ""),
+		escapeTableCell(row.verdict),
+		escapeTableCell(row.by),
+	];
+	if (withAttribution) {
+		baseCells.push(
+			escapeTableCell(clean.host ?? ""),
+			escapeTableCell(clean.model ?? ""),
+		);
+	}
+	return `| ${baseCells.join(" | ")} |`;
+}
+
+export function parseDecisionAttribution(line: string): ParsedDecisionEntry {
+	const raw = line.trim();
+	const trailing = /\s+\[([^\]]+)\]\s*$/.exec(raw);
+	if (!trailing || trailing[1] === undefined) {
+		return { raw, body: raw };
+	}
+	const tokens = trailing[1]
+		.trim()
+		.split(/[\s,]+/)
+		.filter((token) => token.length > 0);
+	if (tokens.length === 0) return { raw, body: raw };
+	let rawHost: string | undefined;
+	let rawModel: string | undefined;
+	for (const token of tokens) {
+		const eq = token.indexOf("=");
+		if (eq <= 0) return { raw, body: raw };
+		const key = token.slice(0, eq).toLowerCase();
+		const value = token.slice(eq + 1);
+		if (key === "host") rawHost = value;
+		else if (key === "model") rawModel = value;
+		else return { raw, body: raw };
+	}
+	const clean = sanitizeAttribution({ host: rawHost, model: rawModel });
+	const body = raw.slice(0, trailing.index).trimEnd();
+	return {
+		raw,
+		body,
+		...(clean.host !== undefined ? { host: clean.host } : {}),
+		...(clean.model !== undefined ? { model: clean.model } : {}),
+	};
+}
+
+export function parseDecisionEntries(markdown: string): ParsedDecisionEntry[] {
+	return ledgerEntryLines(markdown, "Decisions").map(parseDecisionAttribution);
+}
+
+const VERDICT_SEPARATOR = /^[|\s:-]+$/;
+
+interface VerdictColumnMap {
+	date?: number;
+	mr?: number;
+	kind?: number;
+	head?: number;
+	base?: number;
+	patchId?: number;
+	verdict?: number;
+	by?: number;
+	host?: number;
+	model?: number;
+	allowPositionalAttribution: boolean;
+}
+
+const DEFAULT_VERDICT_COLUMNS: VerdictColumnMap = {
+	date: 0,
+	mr: 1,
+	kind: 2,
+	head: 3,
+	base: 4,
+	patchId: 5,
+	verdict: 6,
+	by: 7,
+	host: 8,
+	model: 9,
+	allowPositionalAttribution: true,
+};
+
+function verdictHeaderColumns(headerCells: string[]): VerdictColumnMap | null {
+	const lower = headerCells.map((cell) => cell.toLowerCase());
+	const hasMr = lower.includes("mr");
+	const hasKind = lower.includes("kind");
+	if (!hasMr || !hasKind) return null;
+	const indexOf = (name: string) => {
+		const idx = lower.indexOf(name);
+		return idx >= 0 ? idx : undefined;
+	};
+	return {
+		date: indexOf("date"),
+		mr: indexOf("mr"),
+		kind: indexOf("kind"),
+		head: indexOf("head"),
+		base: indexOf("base"),
+		patchId: indexOf("patch-id"),
+		verdict: indexOf("verdict"),
+		by: indexOf("by"),
+		host: indexOf("host"),
+		model: indexOf("model"),
+		allowPositionalAttribution: lower.length >= 8,
+	};
+}
+
+export function parseVerdictRows(markdown: string): ParsedVerdictRow[] {
+	const rows: ParsedVerdictRow[] = [];
+	let columns: VerdictColumnMap = DEFAULT_VERDICT_COLUMNS;
+	for (const line of sectionEntries(markdown, "## verdicts")) {
+		if (!line.startsWith("|")) continue;
+		if (VERDICT_SEPARATOR.test(line)) continue;
+		const rowCells = splitTableCells(line);
+		const header = verdictHeaderColumns(rowCells);
+		if (header !== null) {
+			columns = header;
+			continue;
+		}
+		const cell = (idx: number | undefined) =>
+			idx !== undefined ? (rowCells[idx] ?? "") : "";
+		const mr = cell(columns.mr);
+		const kind = cell(columns.kind);
+		const head = cell(columns.head);
+		const verdict = cell(columns.verdict);
+		if (!mr || !kind || !head || !verdict) continue;
+		const rawHost =
+			columns.host !== undefined
+				? rowCells[columns.host]
+				: columns.allowPositionalAttribution
+					? rowCells[8]
+					: undefined;
+		const rawModel =
+			columns.model !== undefined
+				? rowCells[columns.model]
+				: columns.allowPositionalAttribution
+					? rowCells[9]
+					: undefined;
+		const clean = sanitizeAttribution({ host: rawHost, model: rawModel });
+		rows.push({
+			date: cell(columns.date),
+			mr,
+			kind,
+			head,
+			base: cell(columns.base),
+			patchId: cell(columns.patchId),
+			verdict,
+			by: cell(columns.by),
+			...(clean.host !== undefined ? { host: clean.host } : {}),
+			...(clean.model !== undefined ? { model: clean.model } : {}),
+		});
+	}
+	return rows;
+}
+
+const VERDICT_HEADER_10 =
+	"| Date | MR | Kind | Head | Base | Patch-id | Verdict | By | Host | Model |";
+const VERDICT_SEP_10 =
+	"|------|----|------|------|------|----------|---------|----|------|-------|";
+
+export function appendDecisionEntry(
+	markdown: string,
+	entry: string,
+	attribution?: LedgerAttribution,
+): string {
+	const formatted = formatDecisionEntry(entry, attribution);
+	const lines = markdown.split("\n");
+	const start = lines.findIndex(
+		(line) => line.trim().toLowerCase() === "## decisions",
+	);
+	if (start === -1) {
+		const trimmed = markdown.replace(/\s+$/, "");
+		return `${trimmed}\n\n## Decisions\n\n${formatted}\n`;
+	}
+	let end = lines.findIndex(
+		(line, index) => index > start && line.startsWith("## "),
+	);
+	if (end === -1) end = lines.length;
+	let at = end;
+	while (at > start + 1 && lines[at - 1]?.trim() === "") at -= 1;
+	const terminator = lines[at - 1]?.endsWith("\r") ? "\r" : "";
+	lines.splice(at, 0, `${formatted}${terminator}`);
+	return lines.join("\n");
+}
+
+export function appendVerdictEntry(
+	markdown: string,
+	row: VerdictRowInput,
+): string {
+	const clean = sanitizeAttribution({ host: row.host, model: row.model });
+	const hasAttribution = clean.host !== undefined || clean.model !== undefined;
+	const lines = markdown.split("\n");
+	const start = lines.findIndex(
+		(line) => line.trim().toLowerCase() === "## verdicts",
+	);
+	if (start === -1) {
+		const trimmed = markdown.replace(/\s+$/, "");
+		const formatted = formatVerdictRow(row, {
+			includeAttributionColumns: true,
+		});
+		return `${trimmed}\n\n## Verdicts\n\n${VERDICT_HEADER_10}\n${VERDICT_SEP_10}\n${formatted}\n`;
+	}
+	let end = lines.findIndex(
+		(line, index) => index > start && line.startsWith("## "),
+	);
+	if (end === -1) end = lines.length;
+
+	let headerIdx = -1;
+	let sepIdx = -1;
+	let lastTableIdx = -1;
+	for (let i = start + 1; i < end; i += 1) {
+		const trimmed = (lines[i] ?? "").trim();
+		if (!trimmed.startsWith("|")) continue;
+		if (headerIdx === -1 && !VERDICT_SEPARATOR.test(trimmed)) {
+			headerIdx = i;
+		} else if (
+			headerIdx !== -1 &&
+			sepIdx === -1 &&
+			VERDICT_SEPARATOR.test(trimmed)
+		) {
+			sepIdx = i;
+		}
+		lastTableIdx = i;
+	}
+
+	const eol = (idx: number) => (lines[idx]?.endsWith("\r") ? "\r" : "");
+	if (headerIdx === -1) {
+		const formatted = formatVerdictRow(row, {
+			includeAttributionColumns: true,
+		});
+		let at = end;
+		while (at > start + 1 && lines[at - 1]?.trim() === "") at -= 1;
+		const cr = eol(at - 1);
+		lines.splice(
+			at,
+			0,
+			`${VERDICT_HEADER_10}${cr}`,
+			`${VERDICT_SEP_10}${cr}`,
+			`${formatted}${cr}`,
+		);
+		return lines.join("\n");
+	}
+
+	const headerCells = splitTableCells(lines[headerIdx] ?? "");
+	const lowerHeader = headerCells.map((cell) => cell.toLowerCase());
+	let tableHasAttribution =
+		lowerHeader.includes("host") || lowerHeader.includes("model");
+	if (hasAttribution && !tableHasAttribution && headerCells.length === 8) {
+		const headerCr = eol(headerIdx);
+		lines[headerIdx] = `${VERDICT_HEADER_10}${headerCr}`;
+		if (sepIdx !== -1) {
+			lines[sepIdx] = `${VERDICT_SEP_10}${eol(sepIdx)}`;
+		} else {
+			lines.splice(headerIdx + 1, 0, `${VERDICT_SEP_10}${headerCr}`);
+			lastTableIdx += 1;
+		}
+		tableHasAttribution = true;
+	}
+
+	const formatted = formatVerdictRow(row, {
+		includeAttributionColumns: tableHasAttribution,
+	});
+	const insertAt = lastTableIdx + 1;
+	lines.splice(insertAt, 0, `${formatted}${eol(lastTableIdx)}`);
+	return lines.join("\n");
+}
+
+const LEADING_DATE = /^- (\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)(?=\s|$)/;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function attributionSortKey(rawDate: string): string {
+	const trimmed = rawDate.trim();
+	if (isLedgerTime(trimmed)) return trimmed;
+	if (DATE_ONLY.test(trimmed)) return `${trimmed}T00:00:00Z`;
+	return "";
+}
+
+export function latestLedgerAttribution(
+	markdown: string,
+	options: {
+		skipDecisionLine?: (line: string) => boolean;
+		skipValue?: (value: string) => boolean;
+	} = {},
+): LedgerAttribution {
+	const keepValue = (value: string | undefined): string | undefined =>
+		value !== undefined && !options.skipValue?.(value) ? value : undefined;
+	const events: Array<{
+		sortKey: string;
+		order: number;
+		host?: string;
+		model?: string;
+	}> = [];
+	let order = 0;
+
+	for (const line of ledgerEntryLines(markdown, "Decisions")) {
+		if (options.skipDecisionLine?.(line)) continue;
+		const parsed = parseDecisionAttribution(line);
+		const host = keepValue(parsed.host);
+		const model = keepValue(parsed.model);
+		if (host === undefined && model === undefined) continue;
+		const dateToken = LEADING_DATE.exec(line)?.[1] ?? "";
+		events.push({
+			sortKey: attributionSortKey(dateToken),
+			order: order++,
+			host,
+			model,
+		});
+	}
+
+	for (const row of parseVerdictRows(markdown)) {
+		const host = keepValue(row.host);
+		const model = keepValue(row.model);
+		if (host === undefined && model === undefined) continue;
+		events.push({
+			sortKey: attributionSortKey(row.date),
+			order: order++,
+			host,
+			model,
+		});
+	}
+
+	events.sort((a, b) => {
+		if (a.sortKey !== b.sortKey) return a.sortKey < b.sortKey ? -1 : 1;
+		return a.order - b.order;
+	});
+
+	let host: string | undefined;
+	let model: string | undefined;
+	for (const event of events) {
+		if (event.host !== undefined && event.model !== undefined) {
+			host = event.host;
+			model = event.model;
+		} else if (event.host !== undefined) {
+			if (host !== undefined && event.host !== host) {
+				model = undefined;
+			}
+			host = event.host;
+		} else if (event.model !== undefined) {
+			model = event.model;
+		}
+	}
+
+	return {
+		...(host !== undefined ? { host } : {}),
+		...(model !== undefined ? { model } : {}),
+	};
 }
 
 function hasSection(markdown: string, heading: string): boolean {
@@ -406,6 +929,178 @@ export async function writeLedger(
 	});
 }
 
+export interface AppendLedgerOptions
+	extends LedgerLockOptions,
+		ResolveHostOptions {
+	model?: string;
+}
+
+export interface AppendLedgerResult {
+	generation: number;
+	host: string;
+	model?: string;
+}
+
+async function appendEntryToLedger(
+	root: string,
+	id: string,
+	expected: number,
+	transform: (current: string) => string,
+	options?: LedgerLockOptions,
+): Promise<number> {
+	if (!ID.test(id)) throw new Error("invalid ledger id");
+	if (!Number.isInteger(expected) || expected < 0) {
+		throw new Error("expected generation must be a non-negative integer");
+	}
+	const path = join(root, `${id}.md`);
+	return withLedgerLock(path, options, async () => {
+		let current: string;
+		try {
+			current = await readFile(path, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+				throw new Error("ledger does not exist");
+			}
+			throw error;
+		}
+		const actual = ledgerGeneration(current);
+		if (actual !== expected) {
+			throw new ConcurrencyConflict(
+				`stale ledger generation: expected ${expected}, found ${actual}`,
+			);
+		}
+		const updated = nextLedger(transform(current), expected);
+		const problems = ledgerEntryProblems(current, updated);
+		if (problems.length > 0) throw new Error(problems.join("\n"));
+		await replaceFile(path, updated);
+		return expected + 1;
+	});
+}
+
+export async function appendVerdictToLedger(
+	root: string,
+	id: string,
+	expected: number,
+	row: VerdictRowInput,
+	options: AppendLedgerOptions = {},
+): Promise<AppendLedgerResult> {
+	const env = options.env ?? process.env;
+	const host = resolveActiveHost({
+		host: options.host ?? row.host,
+		manifestPath: options.manifestPath,
+		env,
+	});
+	const model = sanitizeAttributionModel(
+		options.model ?? row.model ?? env.DELIVERY_MODEL,
+	);
+	const generation = await appendEntryToLedger(
+		root,
+		id,
+		expected,
+		(current) =>
+			appendVerdictEntry(current, {
+				...row,
+				host,
+				...(model !== undefined ? { model } : {}),
+			}),
+		options,
+	);
+	return {
+		generation,
+		host,
+		...(model !== undefined ? { model } : {}),
+	};
+}
+
+export async function appendDecisionToLedger(
+	root: string,
+	id: string,
+	expected: number,
+	entry: string,
+	options: AppendLedgerOptions = {},
+): Promise<AppendLedgerResult> {
+	if (entry.trim() === "") {
+		throw new Error("decision entry must be non-empty");
+	}
+	const env = options.env ?? process.env;
+	const host = resolveActiveHost({
+		host: options.host,
+		manifestPath: options.manifestPath,
+		env,
+	});
+	const model = sanitizeAttributionModel(options.model ?? env.DELIVERY_MODEL);
+	const generation = await appendEntryToLedger(
+		root,
+		id,
+		expected,
+		(current) =>
+			appendDecisionEntry(current, entry, {
+				host,
+				...(model !== undefined ? { model } : {}),
+			}),
+		options,
+	);
+	return {
+		generation,
+		host,
+		...(model !== undefined ? { model } : {}),
+	};
+}
+
+function parseAppendFlags(
+	rest: string[],
+): { host?: string; model?: string; manifestPath?: string } | null {
+	const flags: { host?: string; model?: string; manifestPath?: string } = {};
+	for (let i = 0; i < rest.length; i += 2) {
+		const flag = rest[i];
+		const value = rest[i + 1];
+		if (value === undefined) return null;
+		if (flag === "--host") flags.host = value;
+		else if (flag === "--model") flags.model = value;
+		else if (flag === "--manifest") flags.manifestPath = value;
+		else return null;
+	}
+	return flags;
+}
+
+function parseVerdictInputJson(raw: unknown): VerdictRowInput {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+		throw new Error("verdict input must be a JSON object");
+	}
+	const record = raw as Record<string, unknown>;
+	const required = (field: string): string => {
+		const value = record[field];
+		if (typeof value !== "string" || value.trim() === "") {
+			throw new Error(`verdict field '${field}' must be a non-empty string`);
+		}
+		return value;
+	};
+	const optional = (field: string): string | undefined => {
+		const value = record[field];
+		if (value === undefined) return undefined;
+		if (typeof value !== "string") {
+			throw new Error(`verdict field '${field}' must be a string`);
+		}
+		return value;
+	};
+	return {
+		date: required("date"),
+		mr: required("mr"),
+		kind: required("kind"),
+		head: required("head"),
+		base: optional("base"),
+		patchId: optional("patchId"),
+		verdict: required("verdict"),
+		by: required("by"),
+		host: optional("host"),
+		model: optional("model"),
+	};
+}
+
+function parseNonNegativeInt(raw: string): number | null {
+	return /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : null;
+}
+
 if (import.meta.main) {
 	const args = process.argv.slice(2);
 	try {
@@ -418,6 +1113,47 @@ if (import.meta.main) {
 			}
 			const target = ledgerTarget(root, id);
 			console.log(JSON.stringify(await recoverLock(target.root, target.id)));
+			process.exit(0);
+		}
+		if (args[0] === "append-verdict") {
+			const [, root, id, expectedRaw, inputPath, ...rest] = args;
+			const expected =
+				expectedRaw !== undefined ? parseNonNegativeInt(expectedRaw) : null;
+			const flags = parseAppendFlags(rest);
+			if (!root || !id || expected === null || !inputPath || flags === null) {
+				console.error(`usage: ${LEDGER_APPEND_VERDICT_INVOCATION}`);
+				process.exit(2);
+			}
+			const target = ledgerTarget(root, id);
+			const row = parseVerdictInputJson(await Bun.file(inputPath).json());
+			const result = await appendVerdictToLedger(
+				target.root,
+				target.id,
+				expected,
+				row,
+				flags,
+			);
+			console.log(JSON.stringify(result));
+			process.exit(0);
+		}
+		if (args[0] === "append-decision") {
+			const [, root, id, expectedRaw, entry, ...rest] = args;
+			const expected =
+				expectedRaw !== undefined ? parseNonNegativeInt(expectedRaw) : null;
+			const flags = parseAppendFlags(rest);
+			if (!root || !id || expected === null || !entry || flags === null) {
+				console.error(`usage: ${LEDGER_APPEND_DECISION_INVOCATION}`);
+				process.exit(2);
+			}
+			const target = ledgerTarget(root, id);
+			const result = await appendDecisionToLedger(
+				target.root,
+				target.id,
+				expected,
+				entry,
+				flags,
+			);
+			console.log(JSON.stringify(result));
 			process.exit(0);
 		}
 		const [root, id, expectedRaw, input] = args;

@@ -1,3 +1,4 @@
+import { parseVerdictRows } from "./ledger-store";
 import type { SettleDecision } from "./reviewer-settle";
 import type { ContractCheckResult } from "./sdlc-constitution";
 
@@ -87,15 +88,6 @@ function section(markdown: string, title: string): string[] {
 	return end < 0 ? rest : rest.slice(0, end);
 }
 
-function cells(row: string): string[] {
-	return row
-		.trim()
-		.replace(/^\|/, "")
-		.replace(/\|$/, "")
-		.split("|")
-		.map((cell) => cell.trim());
-}
-
 function bareRef(value: string): string {
 	return value.trim().replace(/^[!#]/, "");
 }
@@ -106,20 +98,27 @@ function mentionsRef(cell: string, ref: string): boolean {
 	return found.some((token) => bareRef(token) === wanted);
 }
 
+export interface LedgerReadinessVerdict {
+	head: string;
+	verdict: string;
+	host?: string;
+	model?: string;
+}
+
 export function ledgerReadiness(
 	ledger: string,
 	ref: string,
-): { head: string; verdict: string } | undefined {
-	const rows = section(ledger, "Verdicts").filter((line) =>
-		line.trim().startsWith("|"),
-	);
-	let latest: { head: string; verdict: string } | undefined;
-	for (const row of rows) {
-		const [, mr, kind, head, , , verdict] = cells(row);
-		if (!mr || !kind || !head || !verdict) continue;
-		if (kind.toLowerCase() !== "readiness") continue;
-		if (!mentionsRef(mr, ref)) continue;
-		latest = { head, verdict: verdict.toLowerCase() };
+): LedgerReadinessVerdict | undefined {
+	let latest: LedgerReadinessVerdict | undefined;
+	for (const row of parseVerdictRows(ledger)) {
+		if (row.kind.toLowerCase() !== "readiness") continue;
+		if (!mentionsRef(row.mr, ref)) continue;
+		latest = {
+			head: row.head,
+			verdict: row.verdict.toLowerCase(),
+			...(row.host !== undefined ? { host: row.host } : {}),
+			...(row.model !== undefined ? { model: row.model } : {}),
+		};
 	}
 	return latest;
 }
