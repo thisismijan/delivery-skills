@@ -86,14 +86,21 @@ Do this step only if more than one direction is still credible.
    remove a constraint, 10 times the scale, the smallest useful version, reuse
    what exists, and do nothing.
 2. Group them into 2 or 3 real directions.
-3. Present those directions through `SKILL.md`'s **Human decision brief**,
-   including the relevant DSA and system-design lenses.
-4. Recommend one and say why the others lost, what the recommendation assumes,
+3. Run a **solution-shape check** on each direction. Split its work into
+   deterministic steps and judgment steps. A deterministic step is one that
+   plain code, an existing tool or library, or a single pass can do. A judgment
+   step needs interpretation, ambiguous input, or a tradeoff that rules cannot
+   settle. Give each deterministic step to plain code or an existing capability.
+   Keep only the judgment steps for an agent workflow.
+4. Present those directions through `SKILL.md`'s **Human decision brief**,
+   including the relevant DSA and system-design lenses and the result of the
+   solution-shape check.
+5. Recommend one and say why the others lost, what the recommendation assumes,
    and what evidence would change it.
 
 ### 5. Check the size
 
-Ask: could groom slice this in one session? If yes, go to step 6.
+Ask: could groom slice this in one session? If yes, go to step 5a.
 
 If not, write a **map** into the discovery one-pager:
 
@@ -108,6 +115,28 @@ If not, write a **map** into the discovery one-pager:
 Resolve one interview or probe item per session. Research items can run in
 parallel as background read-only subagents. Run discovery again to continue the
 map; the ledger says where it got to.
+
+### 5a. Check external build readiness
+
+Check that the chosen direction can start. Look up what you can in the repo,
+tracker, and docs. Ask the operator only for what they alone know. Do not probe
+an external system from discovery. Record each item as ready, a gap, or
+unknown.
+
+- **Systems and credentials**: source systems, APIs, network paths, and the
+  credentials to reach them.
+- **Production-mirror test environment**: a place to test that behaves like
+  production.
+- **Live or snapshot data**: access to real data, or a representative snapshot.
+- **Named business DRI and SME review**: one named business owner, and SME
+  review time for the work.
+- **Security and compliance review**: a review path that starts now, in
+  parallel, and does not wait for the build to finish.
+
+Write every gap under `## Readiness` in the one-pager. If any prerequisite is
+missing, stop at `Not ready` (see Terminal stops). Do not write a Direction the
+operator cannot start. A gap the operator accepts is recorded as an accepted
+risk, with the operator's words.
 
 ### 6. Write the one-pager
 
@@ -124,11 +153,17 @@ the live code or ticket is unchanged.
 <the sentence from step 1, revised> — confidence <n>%
 ## Who it is for
 ## Success signal
+## Baseline
+<current volume, cycle time, error rate, or quality measure — or "gap: <what is
+missing and who can supply it>">
 ## Direction
 <chosen direction and why the others lost>
 ## Not doing, and why
 ## Assumptions to test
 - <assumption> — how we will test it
+## Readiness
+<systems and credentials, test environment, data access, DRI and SME review,
+security and compliance path — each ready, a gap, or unknown>
 ## Risks
 ## Open questions
 ## Prior work
@@ -159,6 +194,7 @@ source artifacts are the argument to Stage 1, including in a fresh session.
 | Operator stops | Idea parked at <step> | `/delivery discover <ledger id>` to resume |
 | Already done | The idea is already delivered by <link> | None |
 | Rejected before | The idea was rejected in <link> for <reason> | Operator decides whether to reopen |
+| Not ready | Not ready: missing <each missing prerequisite> | `/delivery discover <ledger id>` once the prerequisites are met |
 
 ## Never
 
