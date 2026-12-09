@@ -2676,3 +2676,63 @@ describe("discovery readiness and baseline", () => {
 		);
 	});
 });
+
+describe("cross-run cost trends in retro", () => {
+	const retro = spec("retro.md");
+	const flat = (doc: string) => doc.replace(/\s+/g, " ");
+	const costStep = () => section(retro, "### 11. Review token cost");
+
+	function trendsCommand(): string {
+		const source = readFileSync(
+			join(FACTORY_SCRIPTS, "cost-review.ts"),
+			"utf8",
+		);
+		const match = source.match(
+			/export const COST_REVIEW_TRENDS_INVOCATION =\s*"([^"]+)"/,
+		);
+		expect(match?.[1]).toBeTruthy();
+		return match?.[1] ?? "";
+	}
+
+	test("Step 11 runs the trends command as the script exports it, beside the single-run command", () => {
+		const command = trendsCommand();
+		expect(command).toContain("cost-review.ts trends");
+		const step = costStep();
+		const [script, ...args] = command.split(" ");
+		expect(step).toContain(
+			`bun "\${FACTORY_ROOT}/${script}" ${args.join(" ")}`,
+		);
+		expect(step).toContain(
+			'bun "${FACTORY_ROOT}/scripts/cost-review.ts" <repoRoot> <ledger.md>',
+		);
+	});
+
+	test("Step 11 presents cross-run drift honestly and read-only", () => {
+		const step = flat(costStep());
+		expect(step).toContain("**Cross-run trends.**");
+		expect(step).toMatch(/oldest first/);
+		expect(step).toMatch(/review rounds, green gate repairs, papercuts/);
+		expect(step).toMatch(/not measured/);
+		expect(step).toMatch(/Never estimate a token figure/);
+		expect(step).toMatch(/needs at least two runs/);
+		expect(step).toMatch(/name each unreadable ledger file/);
+		expect(step).toMatch(/read-only/);
+		expect(step).toMatch(
+			/never a work item, a candidate, or a saving by itself/,
+		);
+	});
+
+	test("trends stay inside Step 11 and add no step", () => {
+		const step = costStep();
+		const rest = retro.replace(step, "");
+		expect(rest).not.toContain('cost-review.ts" trends');
+		expect(rest).not.toContain("Cross-run trends");
+		const numbered = retro
+			.split("\n")
+			.filter((line) => /^### \d+\. /.test(line))
+			.map((line) => line.match(/^### (\d+)\./)?.[1]);
+		expect(numbered).toEqual(
+			Array.from({ length: 12 }, (_, index) => String(index + 1)),
+		);
+	});
+});
