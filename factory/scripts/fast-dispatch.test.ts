@@ -287,6 +287,15 @@ const floorCases: Array<{
 		floor: "distributed-state",
 	},
 	{
+		name: "crypto",
+		profile: floorProfile({
+			taskId: "crypto-search",
+			domains: ["crypto"],
+			reason: ["lists TLS certificate paths"],
+		}),
+		floor: "crypto",
+	},
+	{
 		name: "weak-verification",
 		profile: floorProfile({
 			taskId: "weak-search",

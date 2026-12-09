@@ -70,7 +70,7 @@ Keep the lifecycle portable across conforming runtimes.
   those files. Fast catalogue models stay evaluation-only until
   representative-run scores for the exact candidate clear the 90 percent bar
   and `fast-dispatch.ts promote` is run with `--approve` of that same id.
-  Named safety floors block auth,
+  Named safety floors block auth, crypto,
   migration, concurrency, distributed-state, weak-verification, and holdout
   work. Live availability stays unchanged without an exact operator promotion approval.
   Public rankings never promote.

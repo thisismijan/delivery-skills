@@ -829,7 +829,7 @@ ambiguous match stops the run instead of guessing.
   no critical misses, then `fast-dispatch.ts promote` with `--approve` of
   that same id. Spark and Haiku are live after that path. Composer stays
   evaluation-only. A later version id is a new candidate. Live evidence is
-  not mixed into that sample. Safety floors keep auth,
+  not mixed into that sample. Safety floors keep auth, crypto,
   migration, concurrency, distributed-state, weak-verification, holdout
   review, and irreversible work on the frontier recommendation. Live
   availability stays unchanged without an exact operator promotion approval

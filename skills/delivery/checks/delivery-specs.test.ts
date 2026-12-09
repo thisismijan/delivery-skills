@@ -2677,6 +2677,36 @@ describe("discovery readiness and baseline", () => {
 	});
 });
 
+describe("crypto surface checks in review lenses and release readiness", () => {
+	const lenses = readFileSync(
+		join(import.meta.dir, "../../code-review-max/reference/lenses.md"),
+		"utf8",
+	);
+	const readiness = spec("release-readiness.md");
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	test("Lens 1 checks algorithm agility, PQC size caps, and long-lived confidentiality only on crypto diffs", () => {
+		const text = flat(lenses);
+		expect(text).toMatch(/algorithm agility/i);
+		expect(text).toMatch(/PQC keys, signatures, and ciphertexts/i);
+		expect(text).toMatch(/long-lived confidentiality/i);
+		expect(text).toMatch(
+			/Do not raise speculative findings on non-crypto diffs/i,
+		);
+	});
+
+	test("release readiness lists Crypto surface and checks PQC sizing and agility in Compatibility and Security", () => {
+		const surfaces = section(readiness, "### 2. Classify the change");
+		expect(surfaces).toContain("| Crypto |");
+		expect(surfaces).toMatch(/Data, Contract, Config, Auth, Crypto, or Infra/);
+		const lensesSec = flat(section(readiness, "### 3. Run the lenses"));
+		expect(lensesSec).toMatch(/Compatibility.*\(Data, Contract, or Crypto\)/);
+		expect(lensesSec).toMatch(/PQC-sized keys, signatures, and ciphertexts/);
+		expect(lensesSec).toMatch(/Security.*\(Auth, Crypto,/);
+		expect(lensesSec).toMatch(/algorithm agility/i);
+	});
+});
+
 describe("cross-run cost trends in retro", () => {
 	const retro = spec("retro.md");
 	const flat = (doc: string) => doc.replace(/\s+/g, " ");

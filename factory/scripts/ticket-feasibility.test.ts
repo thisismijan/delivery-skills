@@ -99,6 +99,28 @@ test("authorization or a token protocol in what to build skips the analyst", asy
 	}
 });
 
+test("cryptography in what to build skips the analyst as needs_human", async () => {
+	for (const phrase of [
+		"Add cryptographic signing for the export control.",
+		"Configure TLS for the export endpoint.",
+		"Integrate with the PKI infrastructure.",
+		"Rotate the KMS encryption keys.",
+		"Add cipher negotiation for the wire protocol.",
+		"Implement post-quantum key exchange.",
+	]) {
+		const body = ordinary.replace(
+			"Add an export control that downloads the visible rows as CSV.",
+			phrase,
+		);
+		const result = await inspectTicketFeasibility(item(body));
+		expect(result.skipAnalyst).toBe(true);
+		if (result.skipAnalyst) {
+			expect(result.verdict.feasible).toBe("needs_human");
+			expect(result.verdict.complexitySignal).toBe("high");
+		}
+	}
+});
+
 test("a schema migration in acceptance criteria skips the analyst", async () => {
 	const body = ordinary.replace(
 		"Then a CSV file downloads",
@@ -271,4 +293,24 @@ test("an approach confirmation outside the Approvals section does not count", as
 	);
 	expect(result).toEqual({ skipAnalyst: true, verdict: today });
 	await proceedsWith([]);
+});
+
+test("lowercase tls, pki, kms, and plural ciphers trigger needs_human at high complexity", async () => {
+	for (const phrase of [
+		"Rotate tls certificates across edge proxies.",
+		"Update pki trust anchors for internal clients.",
+		"Rotate kms envelope wrapping keys.",
+		"Deprecate weak ciphers on the ingress listener.",
+	]) {
+		const body = ordinary.replace(
+			"Add an export control that downloads the visible rows as CSV.",
+			phrase,
+		);
+		const result = await inspectTicketFeasibility(item(body));
+		expect(result.skipAnalyst).toBe(true);
+		if (result.skipAnalyst) {
+			expect(result.verdict.feasible).toBe("needs_human");
+			expect(result.verdict.complexitySignal).toBe("high");
+		}
+	}
 });

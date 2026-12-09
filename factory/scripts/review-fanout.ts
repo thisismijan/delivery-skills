@@ -16,6 +16,7 @@ const SENSITIVE_SURFACES = new Set([
 	"contract",
 	"config",
 	"auth",
+	"crypto",
 	"infra",
 ]);
 
@@ -31,6 +32,7 @@ export const ReviewFanoutInput = z.object({
 				"contract",
 				"config",
 				"auth",
+				"crypto",
 				"infra",
 				"dependencies",
 				"user-facing",
