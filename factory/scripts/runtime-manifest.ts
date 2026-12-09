@@ -26,15 +26,15 @@ export const MutationEnforcement = z.enum([
 ]);
 export type MutationEnforcement = z.infer<typeof MutationEnforcement>;
 
+export const HOST_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
+export const HostId = z.string().regex(HOST_ID_PATTERN);
+
 export const CapabilityDescriptor = z
 	.object({
 		available: z.boolean(),
 		mode: CapabilityMode,
 		invocation: z.string().min(1).optional(),
-		provider: z
-			.string()
-			.regex(/^[a-z0-9][a-z0-9-]*$/)
-			.optional(),
+		provider: HostId.optional(),
 		enforcement: MutationEnforcement.optional(),
 		models: z.array(z.string().min(1)).optional(),
 	})
@@ -56,6 +56,7 @@ export type CapabilityDescriptor = z.infer<typeof CapabilityDescriptor>;
 export const RuntimeManifest = z
 	.object({
 		version: z.literal(RUNTIME_MANIFEST_VERSION),
+		adapter: HostId.optional(),
 		capabilities: z.record(CapabilityId, CapabilityDescriptor),
 	})
 	.strict()
@@ -122,8 +123,19 @@ export function overlayRuntimeManifest(
 	base: RuntimeManifest,
 	overlay: RuntimeManifest,
 ): RuntimeManifest {
+	if (
+		base.adapter !== undefined &&
+		overlay.adapter !== undefined &&
+		base.adapter !== overlay.adapter
+	) {
+		throw new Error(
+			`conflicting runtime adapters: base '${base.adapter}' and overlay '${overlay.adapter}'`,
+		);
+	}
+	const adapter = overlay.adapter ?? base.adapter;
 	return RuntimeManifest.parse({
 		version: RUNTIME_MANIFEST_VERSION,
+		...(adapter !== undefined ? { adapter } : {}),
 		capabilities: {
 			...base.capabilities,
 			...overlay.capabilities,

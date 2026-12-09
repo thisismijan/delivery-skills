@@ -45,7 +45,9 @@ test("adapter declarations generate the runtime manifest used by stage gates", (
 		{ name: "sample", version: 1, capabilities: COMPLETE_CAPABILITIES },
 		"sample",
 	);
+	expect(generated.adapter).toBe("sample");
 	const runtime = parseRuntimeManifest(generated);
+	expect(runtime.adapter).toBe("sample");
 	expect(runtime.capabilities["mutation.guard"]).toMatchObject({
 		available: false,
 		mode: "unavailable",
@@ -112,6 +114,17 @@ test("validateAdapterManifest rejects a host-named incomplete document", () => {
 		"version must be 1",
 		"capabilities must be an array",
 	]);
+});
+
+test("validateAdapterManifest rejects names that are not adapter ids", () => {
+	for (const name of ["", "Sample", "my host", "../evil", "-lead", 3]) {
+		expect(
+			validateAdapterManifest(
+				{ name, version: 1, capabilities: COMPLETE_CAPABILITIES },
+				String(name),
+			),
+		).toContain("name is not a valid adapter id");
+	}
 });
 
 test("every shipped adapter declares a runtime-validated manifest", () => {

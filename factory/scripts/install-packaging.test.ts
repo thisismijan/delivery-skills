@@ -861,3 +861,83 @@ test.skipIf(process.getuid?.() === 0)(
 		});
 	},
 );
+
+test("installer records the selected adapter name and omits it otherwise", async () => {
+	await withInstallRoot(async (root) => {
+		const read = async (dest: string) =>
+			JSON.parse(
+				await readFile(join(dest, "_factory", "runtime-manifest.json"), "utf8"),
+			);
+		const env = {
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
+			CLAUDE_SETTINGS_FILE: join(root, "claude-settings.json"),
+			CLAUDE_AGENTS_DIR: join(root, "claude-agents"),
+		};
+		const plain = join(root, "plain");
+		expect((await runInstaller(["--skills-dir", plain], env)).exitCode).toBe(0);
+		expect("adapter" in (await read(plain))).toBe(false);
+		for (const name of ["cursor", "claude-code"]) {
+			const dest = join(root, name);
+			const result = await runInstaller(
+				["--skills-dir", dest, "--adapter", name],
+				env,
+			);
+			expect(result.exitCode).toBe(0);
+			expect((await read(dest)).adapter).toBe(name);
+		}
+	});
+});
+
+test("a provider overlay keeps the selected adapter name", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		const bin = join(root, "bin");
+		const { exitCode } = await runInstaller(
+			["--skills-dir", dest, "--adapter", "cursor", "--provider", "gitlab"],
+			{
+				DELIVERY_BIN_DIR: bin,
+				CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
+				GITLAB_TOKEN: "test-token",
+				PATH: `${bin}:${process.env.PATH ?? ""}`,
+			},
+		);
+		expect(exitCode).toBe(0);
+		expect(
+			JSON.parse(
+				await readFile(join(dest, "_factory", "runtime-manifest.json"), "utf8"),
+			),
+		).toMatchObject({
+			adapter: "cursor",
+			capabilities: { "forge.change": { available: true, provider: "gitlab" } },
+		});
+	});
+});
+
+test("installer rejects an invalid adapter name before any adapter setup runs", async () => {
+	await withInstallRoot(async (root) => {
+		const adapters = join(root, "adapters");
+		const marker = join(root, "setup-ran");
+		for (const name of ["Bad_Name", "evil"]) {
+			await mkdir(join(adapters, name), { recursive: true });
+			await writeFile(
+				join(adapters, name, "setup.sh"),
+				`touch ${JSON.stringify(marker)}\n`,
+			);
+		}
+		for (const name of ["Bad_Name", "../adapters/evil", "-lead"]) {
+			const dest = join(root, "skills");
+			const { stderr, exitCode } = await runInstaller(
+				["--skills-dir", dest, "--adapter", name],
+				{
+					DELIVERY_BIN_DIR: join(root, "bin"),
+					DELIVERY_ADAPTERS_DIR: adapters,
+				},
+			);
+			expect(exitCode).toBe(2);
+			expect(stderr).toContain(`invalid adapter name: ${name}`);
+			expect(await pathExists(dest)).toBe(false);
+			expect(await pathExists(marker)).toBe(false);
+		}
+	});
+});
