@@ -5,7 +5,12 @@
 ```text
 ./install.sh --skills-dir <path> [--adapter <name>] [--provider <name>]...
 ./install.sh --help
+bash adapters/sync-hosts.sh [--target <adapter>:<skills-dir>]... [--provider <name>]... [--dry-run]
 ```
+
+`bash adapters/sync-hosts.sh` upgrades every configured host from the same
+checkout so all targets share the same constitution hash, then verifies each
+target's adapter manifest, constitution digest, and mutation-guard hooks.
 
 `bash adapters/cursor/install-plugin.sh` runs the same install inside a local
 Cursor plugin and adds the agents, with the judging ones declared read-only;
@@ -944,8 +949,9 @@ that needs a model or forge API needs `open`.
 ## Doctor
 
 `bun "$FACTORY_ROOT/scripts/doctor.ts"` exits 0 when **read-only lifecycle**
-checks pass. An unpinned Bun version and an unverified mutation hook do not
-fail that exit. Full lifecycle is a separate verdict: pinned Bun plus a
-verified denial hook. Optional provider and OpenSpec gaps do not fail
-read-only readiness. Init reprints only unresolved checks after it writes
-configuration.
+checks pass. An unpinned Bun version, an unverified mutation hook, and active
+run-contract constitution skew do not fail that exit. Full lifecycle is a
+separate verdict: pinned Bun, a verified denial hook, and no constitution skew
+against active `.delivery/runs/*.run-contract.json` files. Optional provider
+and OpenSpec gaps do not fail read-only readiness. Init reprints only
+unresolved checks after it writes configuration.
