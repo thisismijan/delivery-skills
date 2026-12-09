@@ -46,16 +46,17 @@ const PRIVATE_KEY_END = /-----END/i;
 const TOKEN_PREFIX =
 	/(?<![A-Za-z0-9])(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|glrt-|gldt-|glptt-|gloas-|xox|sk-|AKIA)/;
 
-function suspicious(line: string): boolean {
-	if (
+export function structurallySuspicious(line: string): boolean {
+	return (
 		KEY_WORD.test(line) ||
 		BARE_KEY_WORD.test(line) ||
 		URL_USER_INFO.test(line) ||
 		PRIVATE_KEY_MARKER.test(line) ||
 		TOKEN_PREFIX.test(line)
-	) {
-		return true;
-	}
+	);
+}
+
+export function highEntropy(line: string): boolean {
 	for (const run of line.matchAll(/[A-Za-z0-9+]{32,}/g)) {
 		const hash =
 			run[0].length === 64 &&
@@ -69,6 +70,10 @@ function suspicious(line: string): boolean {
 		}
 	}
 	return false;
+}
+
+export function suspicious(line: string): boolean {
+	return structurallySuspicious(line) || highEntropy(line);
 }
 
 // A string entry is a line to copy; null is a line or private key block withheld.

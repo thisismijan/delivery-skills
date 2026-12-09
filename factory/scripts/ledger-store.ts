@@ -281,15 +281,11 @@ export async function recoverLock(
 	};
 }
 
-export async function writeLedger(
-	root: string,
-	id: string,
-	expected: number,
-	markdown: string,
-	options?: LedgerLockOptions,
-): Promise<void> {
-	if (!ID.test(id)) throw new Error("invalid ledger id");
-	const path = join(root, `${id}.md`);
+async function withLedgerLock<T>(
+	path: string,
+	options: LedgerLockOptions | undefined,
+	body: () => Promise<T>,
+): Promise<T> {
 	const lock = `${path}.lock`;
 	await mkdir(dirname(path), { recursive: true });
 	try {
@@ -314,6 +310,70 @@ export async function writeLedger(
 			await rm(ownerTemp, { force: true });
 			throw error;
 		}
+		return await body();
+	} finally {
+		await rm(lock, { recursive: true, force: true });
+	}
+}
+
+async function replaceFile(path: string, markdown: string): Promise<void> {
+	const temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(temp, markdown, { mode: 0o600, flag: "wx" });
+		await rename(temp, path);
+	} catch (error) {
+		await rm(temp, { force: true });
+		throw error;
+	}
+}
+
+/**
+ * Adopts a ledger carried from another machine in one locked write, keeping
+ * its generation. The local ledger must be absent or strictly older.
+ */
+export async function adoptLedger(
+	root: string,
+	id: string,
+	markdown: string,
+	expectedBundleGeneration: number,
+	options?: LedgerLockOptions,
+): Promise<void> {
+	if (!ID.test(id)) throw new Error("invalid ledger id");
+	if (ledgerGeneration(markdown) !== expectedBundleGeneration) {
+		throw new Error("adopted ledger does not carry the expected generation");
+	}
+	const path = join(root, `${id}.md`);
+	await withLedgerLock(path, options, async () => {
+		let existing: string | undefined;
+		try {
+			existing = await readFile(path, "utf8");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
+		if (
+			existing !== undefined &&
+			ledgerGeneration(existing) >= expectedBundleGeneration
+		) {
+			throw new ConcurrencyConflict(
+				"refusing to overwrite equal or newer ledger generation",
+			);
+		}
+		const problems = ledgerEntryProblems(existing ?? "", markdown);
+		if (problems.length > 0) throw new Error(problems.join("\n"));
+		await replaceFile(path, markdown);
+	});
+}
+
+export async function writeLedger(
+	root: string,
+	id: string,
+	expected: number,
+	markdown: string,
+	options?: LedgerLockOptions,
+): Promise<void> {
+	if (!ID.test(id)) throw new Error("invalid ledger id");
+	const path = join(root, `${id}.md`);
+	await withLedgerLock(path, options, async () => {
 		let current = "";
 		try {
 			current = await readFile(path, "utf8");
@@ -343,9 +403,7 @@ export async function writeLedger(
 		const temp = `${path}.${process.pid}.tmp`;
 		await writeFile(temp, markdown, { mode: 0o600 });
 		await rename(temp, path);
-	} finally {
-		await rm(lock, { recursive: true, force: true });
-	}
+	});
 }
 
 if (import.meta.main) {

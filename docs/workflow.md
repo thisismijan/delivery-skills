@@ -233,6 +233,56 @@ advisory; `pipeline-route.ts` decides. Running or successful pipelines never
 dispatch that worker. Diagnosis runs whether or not `ROUTING_PROFILING` is on
 and never replaces frontier holdout.
 
+## Hand off a paused run to another machine
+
+Export a paused run on the first machine, copy the bundle, and import it on the
+second:
+
+```bash
+bun "$FACTORY_ROOT/scripts/state-handoff.ts" export <repo-root> <run-id> <bundle.json>
+bun "$FACTORY_ROOT/scripts/state-handoff.ts" import <repo-root> <bundle.json>
+```
+
+Write the bundle outside the git working tree, for example under your home
+directory, so it is never staged or committed. Export writes it with mode
+`0600`.
+
+The bundle holds the ledger, the frozen run contract, the run's spend record
+(`<state-root>/runs/<run-id>.spend.json`) when one exists, the local work items
+the ledger names (always read from `<repo-root>/.delivery/work-items/`, even when
+`DELIVERY_STATE_ROOT` moves the runs), and the stamped review artifacts of its
+open merge requests. It never holds lock files, host MCP inventories, or
+environment variables.
+
+Only a paused run can be exported. Every Keys row that is not finished must hold
+a resting tag such as `[paused: …]`, `[stopped: …]`, `[waiting: …]`,
+`[groomed]`, `[drafted]`, `[ready !N]`, or `[go !N]`; `[executing]`,
+`[discovering]`, and any unknown tag refuse. Export also refuses while any of
+`runs/<run-id>.md.lock`, `runs/<run-id>.lock`, `runs/<run-id>.spend.json.lock`,
+or a `*.lock` under `workers/<run-id>/` exists.
+
+Every file is scanned for secrets as soon as it is read, before any schema
+check, so no error can echo one. The scan catches provider tokens, `key=` and
+`Authorization: Bearer` lines, JWTs, private keys, URL userinfo, and long
+high-entropy strings. Lowercase 40-character git SHAs, `sha256:` hashes, and
+password-less `ssh://git@` remotes are allowed. Export and import refuse any path
+that passes through a symlink. When the ledger has a `Run contract:` line, the
+bundle must carry that exact contract. The error names the artifact, never the
+secret.
+
+Import validates everything before it writes anything: the secret scan, the
+bundle schema, the paused-run check, the work items and review artifacts (each
+must be named by the bundle ledger, and JSON content must parse), the review
+stamps, the contract and constitution hashes, symlinks, the absence of local
+locks, and that the bundle ledger keeps every local Stops and Approvals line. It
+refuses a local ledger of equal or newer generation, a local contract that
+differs or that the bundle does not carry, and a local spend record that is
+equal or newer but different. It keeps a local work item or review file that
+already exists. It writes the contract, work items, review files, and spend
+record, then adopts the ledger in one locked write that keeps the bundle
+generation. If any write fails, the files it created are removed and a replaced
+spend record is restored.
+
 ## Skill efficiency
 
 Alongside levels and run spend, delivery keeps recovery and session cost
