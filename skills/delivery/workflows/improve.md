@@ -275,6 +275,38 @@ bun "${FACTORY_ROOT}/scripts/paired-spread.ts" record \
 The record is evidence for tuning the close-call margin; it changes nothing
 about this candidate.
 
+#### Held-out evaluation
+
+Before moving to `awaiting-approval`, evaluate the candidate against a locked
+held-out task set (`heldOut` arm in the paired plan) so skill edits do not
+overfit the cited failure. Add `heldOut` beside `candidate` in each plan pair,
+with the same run count and the same fixed inputs. The held-out arm evaluates
+the candidate's managed tree (which differs from baseline). Every held-out run
+must pass all required visible and hidden checks, have zero Critical misses, and
+clear the 90 percent relative utility bar against the baseline held-out runs.
+If any held-out run regresses — utility below the bar, a Critical miss, or a
+failed check — the overall candidate evaluation fails (`pass: false` and
+non-zero exit) with a clear held-out failure reason, even when the targeted
+task arm passed. The `paired-result.json` output includes a `heldOut` summary
+when present. The held-out arm is optional; existing two-arm and ablation plans
+that omit it remain valid.
+
+#### Per-case rationale and ground-truth versioning
+
+Record per-case `rationale` (not just pass/fail labels) whenever eval metadata
+lists cases. The optional `evalCases` array in the paired plan and evidence
+carries `{ id, rationale }` entries; every entry must have a non-empty trimmed
+`id` (unique) and a non-empty trimmed `rationale`. Empty or missing `rationale`
+fails closed with a `missing rationale` error.
+
+Record an explicit `groundTruthVersion` whenever a ground-truth label is
+corrected so cross-run comparisons separate agent changes from eval-set edits.
+If either arm sets `groundTruthVersion`, or if `evalCases` is provided, every
+arm must carry a matching `groundTruthVersion`; a mismatch or missing version
+fails closed with `groundTruthVersion mismatch` or `missing groundTruthVersion`.
+Plans and evidence that omit both `groundTruthVersion` and `evalCases` remain
+valid under the existing rules.
+
 ### 4. Adversarial evaluation
 
 Use a bounded, read-only evaluation phase. In the runtime, run three fresh subagents
