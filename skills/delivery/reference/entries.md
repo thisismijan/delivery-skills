@@ -45,7 +45,7 @@ Each runs one step, writes the ledger, and ends with one line:
 | `groom <idea>` | `epic-to-backlog.md`, groom only. Do not continue to draft | `/groom <idea>` |
 | `draft <KEY>` | `ticket-to-mr.md`, draft only | `/draft <KEY>` |
 | `execute <KEY>` | `ticket-to-mr.md`, execute only. Typing this verb is the approval to build | `/execute <KEY>` |
-| `review <iid> [KEY]` | `mr-review-to-ready.md`, then record the review verdict | `/code-review-max !<iid>`, then `/mr-review <iid>` in this same conversation, through the review provider |
+| `review <iid> [KEY]` | `mr-review-to-ready.md`, then record the review verdict | `/code-review-max !<iid>`, then `/mr-review <iid>` with its findings in this conversation, or from the verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md`, through the review provider |
 | `address <KEY>` | `mr-review-to-ready.md`, address-comments only | `/address-comments <KEY>` |
 | `archive <KEY or change-name>` | Archive, below | `/openspec-archive <change-name>` |
 | `improve [KEY or all]` | `improve.md`, prepare only; never edits the live skill | Build an isolated candidate, evaluate it, then show the approval checkpoint |
