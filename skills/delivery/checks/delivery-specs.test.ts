@@ -63,6 +63,10 @@ const LEDGER = readFileSync(join(WORKFLOWS, "delivery-ledger.md"), "utf8");
 const CONDUCTOR_WRITES = section(LEDGER, "## Writes the conductor owns");
 const AUTO = readFileSync(join(WORKFLOWS, "auto.md"), "utf8");
 const NEXT_STEP_TABLE_PATH = join(ROOT, "reference", "next-step-table.md");
+const AUTO_FAN_OUT_PATH = join(ROOT, "reference", "auto-fan-out.md");
+const AUTO_LAND_PATH = join(ROOT, "reference", "auto-land-and-conflicts.md");
+const LEDGER_EXTENSIONS_PATH = join(ROOT, "reference", "ledger-extensions.md");
+const BUDGET_GATE_PATH = join(ROOT, "reference", "budget-gate.md");
 const CODE_REVIEW_MAX = readFileSync(
 	join(SKILLS_ROOT, "code-review-max", "SKILL.md"),
 	"utf8",
@@ -134,6 +138,16 @@ function nextStepTable(): string {
 	expect(existsSync(NEXT_STEP_TABLE_PATH)).toBe(true);
 	return readFileSync(NEXT_STEP_TABLE_PATH, "utf8");
 }
+
+function deliveryReference(path: string): string {
+	expect(existsSync(path), `missing bundled reference ${path}`).toBe(true);
+	return readFileSync(path, "utf8");
+}
+
+const autoFanOut = () => deliveryReference(AUTO_FAN_OUT_PATH);
+const autoLandAndConflicts = () => deliveryReference(AUTO_LAND_PATH);
+const ledgerExtensions = () => deliveryReference(LEDGER_EXTENSIONS_PATH);
+const budgetGate = () => deliveryReference(BUDGET_GATE_PATH);
 
 function nextStepRows(): string[] {
 	return section(nextStepTable(), "### Next step by status")
@@ -593,17 +607,20 @@ describe("durable ledger writer", () => {
 		expect(rules).toMatch(/single[- ]line|one line|single line/i);
 	});
 
-	test("no other Markdown file under skills carries the time form", () => {
+	test("only delivery-ledger.md and reference/ledger-extensions.md carry the time form", () => {
 		const form = timeForm();
 		const ledgerPage = join(WORKFLOWS, "delivery-ledger.md");
+		const ledgerExtPage = LEDGER_EXTENSIONS_PATH;
 		const files = (readdirSync(SKILLS_ROOT, { recursive: true }) as string[])
 			.filter((file) => file.endsWith(".md"))
 			.map((file) => join(SKILLS_ROOT, file));
 		expect(files).toContain(ledgerPage);
+		expect(files).toContain(ledgerExtPage);
 		expect(files.length).toBeGreaterThan(10);
 		expect(LEDGER).toContain(form);
+		expect(ledgerExtensions()).toContain(form);
 		const copies = files
-			.filter((file) => file !== ledgerPage)
+			.filter((file) => file !== ledgerPage && file !== ledgerExtPage)
 			.filter((file) => readFileSync(file, "utf8").includes(form));
 		expect(copies).toEqual([]);
 	});
@@ -650,6 +667,20 @@ describe("ledger vocabulary", () => {
 		);
 		expect(used.filter((t) => !vocabulary.has(t))).toEqual([]);
 	});
+
+	for (const [name, readRef] of [
+		["reference/auto-fan-out.md", autoFanOut],
+		["reference/auto-land-and-conflicts.md", autoLandAndConflicts],
+		["reference/ledger-extensions.md", ledgerExtensions],
+		["reference/budget-gate.md", budgetGate],
+	] as const) {
+		test(`${name} uses only ledger status tags`, () => {
+			const used = [...readRef().matchAll(STATUS_TAG)].map((m) =>
+				normaliseTag(m[1] ?? ""),
+			);
+			expect(used.filter((t) => !vocabulary.has(t))).toEqual([]);
+		});
+	}
 
 	test("every verdict kind a spec writes is defined with its values", () => {
 		const kinds = section(LEDGER, "## Verdict kinds");
@@ -736,10 +767,13 @@ describe("auto", () => {
 
 	test("ready waves dispatch concurrently in isolated worktrees", () => {
 		const choosing = section(AUTO, "### Choosing a key");
-		expect(choosing).toContain("maxParallelWorktrees");
-		expect(choosing).toContain("MAX_PARALLEL_WORKTREES");
-		expect(choosing).toContain('scripts/config.ts" ready-wave');
-		expect(choosing).toContain(`default ${DEFAULT_MAX_PARALLEL_WORKTREES}`);
+		expect(choosing).toContain("`reference/auto-fan-out.md`");
+		expect(choosing).toMatch(/Do not silently run[\s\S]*sequentially/);
+		const fanOut = autoFanOut();
+		expect(fanOut).toContain("maxParallelWorktrees");
+		expect(fanOut).toContain("MAX_PARALLEL_WORKTREES");
+		expect(fanOut).toContain('scripts/config.ts" ready-wave');
+		expect(fanOut).toContain(`default ${DEFAULT_MAX_PARALLEL_WORKTREES}`);
 		expect(ENTRIES).toContain("maxParallelWorktrees");
 		expect(ENTRIES).toMatch(
 			new RegExp(
@@ -748,13 +782,12 @@ describe("auto", () => {
 		);
 		expect(SKILL).toContain("`workflows/auto.md`");
 		expect(SKILL).toContain("`reference/entries.md`");
-		expect(choosing).toContain("one detached git worktree per dispatched key");
-		expect(choosing).toContain(
+		expect(fanOut).toContain("one detached git worktree per dispatched key");
+		expect(fanOut).toContain(
 			"Start every worker in the current batch before awaiting any one",
 		);
-		expect(choosing).toContain("DELIVERY_WORKER_JOURNAL");
-		expect(choosing).toContain("coordinator remains the only writer");
-		expect(choosing).toMatch(/Do not silently run[\s\S]*sequentially/);
+		expect(fanOut).toContain("DELIVERY_WORKER_JOURNAL");
+		expect(fanOut).toContain("coordinator remains the only writer");
 	});
 
 	test("continuous groom materializes only approved verified stories", () => {
@@ -2212,11 +2245,7 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 	}
 
 	function approvalsRules(): string {
-		const start = LEDGER.lastIndexOf("\n## Approvals");
-		expect(start).toBeGreaterThanOrEqual(0);
-		const rest = LEDGER.slice(start + 1);
-		const next = rest.indexOf("\n## ", 5);
-		return next === -1 ? rest : rest.slice(0, next);
+		return section(ledgerExtensions(), "## Rare approval templates");
 	}
 
 	function namesCommand(doc: string, command: string): boolean {
@@ -2258,7 +2287,7 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 
 	for (const [name, doc] of [
 		["the conductor's ledger writes", () => CONDUCTOR_WRITES],
-		["the ledger page", () => LEDGER],
+		["the ledger extensions reference", () => ledgerExtensions()],
 		["the auto workflow", () => AUTO],
 	] as const) {
 		test(`${name} says a worker never writes the phrase or reads the run ledger for this gate`, () => {
@@ -2275,7 +2304,7 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 	}
 
 	test("the coordinator is told never to copy a line with the phrase out of a worker journal", () => {
-		const windows = [SKILL, LEDGER, AUTO]
+		const windows = [SKILL, LEDGER, ledgerExtensions(), AUTO]
 			.map((doc) => flat(around(doc, phrase(), 900)))
 			.join("\n");
 		expect(windows).toMatch(
@@ -2820,5 +2849,160 @@ describe("SOP and spec sync in retro", () => {
 		expect(flat(section(retro, "## Ledger writes"))).toMatch(
 			/SOP and spec sync candidate/i,
 		);
+	});
+});
+
+describe("conditional on-demand references for auto, ledger, and conductor", () => {
+	test("auto.md keeps Start, The loop, and Error recovery inline and points to fan-out and land references without duplicating moved commands", () => {
+		expect(section(AUTO, "## Start").length).toBeGreaterThan(100);
+		expect(section(AUTO, "## The loop").length).toBeGreaterThan(100);
+		expect(section(AUTO, "## Error recovery").length).toBeGreaterThan(100);
+		expect(section(AUTO, "### Choosing a key")).toContain(
+			"`reference/auto-fan-out.md`",
+		);
+		expect(section(AUTO, "### Next step by status")).toContain(
+			"`reference/auto-land-and-conflicts.md`",
+		);
+		expect(section(AUTO, "### Sampled failure retros")).toContain(
+			"`reference/auto-fan-out.md`",
+		);
+		for (const moved of [
+			'forge-provider.ts" land',
+			'config.ts" ready-wave',
+			"run-spend.ts",
+			'resume-packet.ts" where',
+			'brief-lint.ts" check',
+			"DELIVERY_WORKER_JOURNAL",
+			"branch-update.ts",
+			"sandbox-run.ts",
+			"worker-watch.ts",
+			"idle-reconcile.ts",
+			"worktree-close.ts",
+			"worktree-files.ts",
+			"sample-worker-journals.ts",
+		]) {
+			expect(AUTO, `auto.md must not inline ${moved}`).not.toContain(moved);
+		}
+		const fanOut = autoFanOut();
+		for (const expected of [
+			'scripts/config.ts" ready-wave',
+			'scripts/worktree-files.ts" copy',
+			'scripts/sandbox-run.ts" check',
+			'scripts/worker-watch.ts"',
+			'scripts/idle-reconcile.ts"',
+			'scripts/worktree-close.ts"',
+			'scripts/sample-worker-journals.ts" sample',
+		]) {
+			expect(fanOut, `auto-fan-out.md must contain ${expected}`).toContain(
+				expected,
+			);
+		}
+		const land = autoLandAndConflicts();
+		for (const expected of [
+			'scripts/forge-provider.ts" land',
+			'scripts/branch-update.ts" update',
+			'scripts/branch-update.ts" push',
+			"`conflict-resolver`",
+		]) {
+			expect(
+				land,
+				`auto-land-and-conflicts.md must contain ${expected}`,
+			).toContain(expected);
+		}
+	});
+
+	test("delivery-ledger.md keeps core sections inline and points to reference/ledger-extensions.md", () => {
+		expect(section(LEDGER, "## Format").length).toBeGreaterThan(100);
+		expect(section(LEDGER, "## Verdict kinds").length).toBeGreaterThan(50);
+		expect(section(LEDGER, "## Status tags").length).toBeGreaterThan(200);
+		expect(
+			section(LEDGER, "## Writes the conductor owns").length,
+		).toBeGreaterThan(200);
+		const parallelJournals = section(LEDGER, "### Parallel worker journals");
+		expect(parallelJournals).toContain("`reference/ledger-extensions.md`");
+		expect(parallelJournals).toMatch(/step boundary/i);
+		expect(parallelJournals).toMatch(/before\s+and\s+after/i);
+		expect(parallelJournals).toMatch(/heartbeat/i);
+		expect(section(LEDGER, "## Reconciling with real state")).toContain(
+			"`reference/ledger-extensions.md`",
+		);
+		expect(section(LEDGER, "## Verdict freshness")).toContain(
+			"`reference/ledger-extensions.md`",
+		);
+		const approvalsStart = LEDGER.lastIndexOf("\n## Approvals");
+		expect(approvalsStart).toBeGreaterThanOrEqual(0);
+		const approvalsRest = LEDGER.slice(approvalsStart + 1);
+		const approvalsEnd = approvalsRest.indexOf("\n## ", 5);
+		const approvals =
+			approvalsEnd === -1
+				? approvalsRest
+				: approvalsRest.slice(0, approvalsEnd);
+		expect(approvals).toContain("`reference/ledger-extensions.md`");
+		for (const moved of [
+			"git patch-id --stable",
+			"| Head | Patch-id |",
+			"nothing to judge",
+			"worker-watch.ts",
+			"idle-reconcile.ts",
+			"feasibility-approval.ts",
+		]) {
+			expect(
+				LEDGER,
+				`delivery-ledger.md must not inline ${moved}`,
+			).not.toContain(moved);
+		}
+		const ext = ledgerExtensions();
+		expect(section(ext, "## Parallel worker journals")).toContain(
+			"worker-watch.ts",
+		);
+		const templates = section(ext, "## Rare approval templates");
+		for (const expected of [
+			"acknowledged needs-validation <id>",
+			"approach confirmed",
+			"feasibility-approval.ts extract",
+			"/delivery improve apply",
+		]) {
+			expect(
+				templates,
+				`ledger-extensions.md Rare approval templates must contain ${expected}`,
+			).toContain(expected);
+		}
+		const freshness = section(ext, "## Verdict freshness");
+		for (const expected of [
+			"git patch-id --stable",
+			"| Head | Patch-id |",
+			"nothing to judge",
+		]) {
+			expect(
+				freshness,
+				`ledger-extensions.md Verdict freshness must contain ${expected}`,
+			).toContain(expected);
+		}
+	});
+
+	test("SKILL.md points Stage boundaries to reference/budget-gate.md without inlining run-spend blocks", () => {
+		const boundaries = section(SKILL, "## Stage boundaries");
+		expect(boundaries).toContain("`reference/budget-gate.md`");
+		expect(boundaries).toContain("`budgetMode`");
+		expect(SKILL).not.toContain("scripts/run-spend.ts");
+		const gate = budgetGate();
+		for (const expected of [
+			"scripts/run-spend.ts check",
+			"scripts/run-spend.ts preflight-batch",
+			"scripts/run-spend.ts record",
+			"scripts/run-spend.ts raise-ceiling",
+			"scripts/run-spend.ts confirm",
+			"[paused: budget]",
+		]) {
+			expect(gate, `budget-gate.md must contain ${expected}`).toContain(
+				expected,
+			);
+		}
+		if (IN_CHECKOUT) {
+			const ceilings = JSON.parse(
+				readFileSync(join(FACTORY_DIR, "skill-size-ceilings.json"), "utf8"),
+			) as Record<string, number>;
+			expect(ceilings["skills/delivery/SKILL.md"]).toBeLessThan(21969);
+		}
 	});
 });

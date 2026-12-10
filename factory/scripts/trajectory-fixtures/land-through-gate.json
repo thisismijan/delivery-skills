@@ -5,5 +5,8 @@
 		{ "script": "forge-provider.ts", "args": "read" },
 		{ "script": "forge-provider.ts", "args": "land" }
 	],
-	"workflows": ["skills/delivery/workflows/auto.md"]
+	"workflows": [
+		"skills/delivery/workflows/auto.md",
+		"skills/delivery/reference/auto-land-and-conflicts.md"
+	]
 }
