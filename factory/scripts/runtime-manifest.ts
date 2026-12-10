@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { z } from "zod";
 
 export const RUNTIME_MANIFEST_VERSION = 1 as const;
@@ -207,6 +208,17 @@ export async function loadRuntimeManifest(
 	path: string,
 ): Promise<RuntimeManifest> {
 	return parseRuntimeManifest(await Bun.file(path).json());
+}
+
+export function defaultRuntimeManifestPath(
+	env: Record<string, string | undefined> = process.env,
+	scriptDir = import.meta.dir,
+): string {
+	const factoryRoot =
+		env.FACTORY_ROOT?.trim() ||
+		env.DELIVERY_FACTORY_ROOT?.trim() ||
+		join(scriptDir, "..");
+	return join(factoryRoot, "runtime-manifest.json");
 }
 
 export function lookupCapability(

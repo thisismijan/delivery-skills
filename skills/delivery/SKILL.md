@@ -355,7 +355,7 @@ The factory owns simple decisions and escalates only what the operator must own.
 - A review or readiness verdict holds only for the head it was given on. A new
   head voids it unless the patch-id is unchanged.
 - Generic stages call only `bun "${FACTORY_ROOT}/scripts/forge-provider.ts"
-  <operation> <repoRoot> "${FACTORY_ROOT}/runtime-manifest.json" [input.json]`,
+  <operation> <input.json>`,
   after `forge-provider.ts plan` for that same operation. If the plan returns
   `transport: "mcp"`, call only the named host tool, then
   `forge-provider.ts normalize`. Work items use the same plan/normalize pair

@@ -142,8 +142,7 @@ change.
 land input and run, under the run's continuous authorization:
 
 ```
-bun "$FACTORY_ROOT/scripts/forge-provider.ts" land <repoRoot> \
-  "$FACTORY_ROOT/runtime-manifest.json" <land-input.json>
+bun "$FACTORY_ROOT/scripts/forge-provider.ts" land <land-input.json>
 ```
 
 The input names `ref`, the `headRevision` the GO was given at, `kind`

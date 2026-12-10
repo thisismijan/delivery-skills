@@ -27,20 +27,20 @@ nothing.
 Stop at the first failure:
 
 1. Parse the skill arguments as a change ref, accepting `840` or `!840` and nothing else. Strip a leading `!`. That value is `<ref>`, the user's alias for the change reference.
-2. Write `{ "ref": "<ref>" }` to `.review/mr-<ref>/read-input.json` and run
-   `read`. Before requesting any review evidence, replace that file with
-   `{ "ref": "<ref>", "headRevision": "<full-head-sha-from-read>" }`, then run
-   the rest in this order. Every one must succeed:
+2. Write `.review/mr-<ref>/read-input.json` for `<ref>` and run `read` (see
+   `forge-provider.ts --help` for input shapes). Before requesting any review
+   evidence, add the full `headRevision` from `read` to that file, then run the
+   rest in this order. Every one must succeed:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" files "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" diff "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read ".review/mr-<ref>/read-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" files ".review/mr-<ref>/read-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" diff ".review/mr-<ref>/read-input.json"
    ```
    If any command exits non-zero, or the diff is refused as incomplete or overflowed, stop. Never review a partial diff.
 3. Read the exact head and base SHAs from the `read` result's revisions. Fetch both without checking either out. The current branch is irrelevant.
 4. Read the change description from the `read` result and the commits with:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" commits "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" commits ".review/mr-<ref>/read-input.json"
    ```
    Identify the requirement from the change, linked ticket, and OpenSpec change. If none says what the change is meant to do, report that as a blocking review-input failure and stop.
 

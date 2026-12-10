@@ -147,9 +147,7 @@ Present a **brief** only (not the full draft bodies in the chat dump):
   and approved blockers. When the run started from a work-item group, also set
   `parent` to that group's reference. Then run:
   ```
-  bun "${FACTORY_ROOT}/scripts/work-item-provider.ts" create \
-    "$(git rev-parse --show-toplevel)" \
-    "${FACTORY_ROOT}/runtime-manifest.json" <approved-item.json>
+  bun "${FACTORY_ROOT}/scripts/work-item-provider.ts" create <approved-item.json>
   ```
   After all references exist, apply each approved dependency set with the same
   command's `link` operation and an input containing `approved: true`, `ref`,

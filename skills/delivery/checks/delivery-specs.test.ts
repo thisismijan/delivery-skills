@@ -982,7 +982,11 @@ describe("capabilities", () => {
 		expect(monitoring).toContain(
 			"the default-branch pipeline at the exact merged",
 		);
-		expect(monitoring).toContain('"revision": "<merged revision>"');
+		expect(monitoring).toContain("revisions.merged");
+		expect(monitoring).toContain("forge-provider.ts --help pipeline");
+		expect(monitoring).toMatch(
+			/forge-provider\.ts"?\s+pipeline\s+<pipeline-input\.json>/,
+		);
 		expect(monitoring).toContain("pipeline-route.ts");
 		expect(monitoring).toMatch(/event subscription/i);
 		expect(monitoring).toMatch(

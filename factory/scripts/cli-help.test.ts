@@ -60,6 +60,13 @@ async function help(script: string, ...args: string[]) {
 test("the provider commands print every operation's input with --help and exit zero", async () => {
 	const forge = await help("forge-provider.ts");
 	expect(forge.code).toBe(0);
+	expect(forge.stdout).toContain(
+		"forge-provider.ts <operation> [<repository-root> <runtime-manifest>] <input.json>",
+	);
+	expect(forge.stdout).toContain(
+		"forge-provider.ts plan <operation> [<repository-root> <runtime-manifest>] <input.json>",
+	);
+	expect(forge.stdout).toMatch(/Omit <repository-root> and <runtime-manifest>/);
 	for (const operation of FORGE_OPERATIONS) {
 		expect(forge.stdout).toContain(`  ${operation}: {`);
 	}
@@ -68,6 +75,15 @@ test("the provider commands print every operation's input with --help and exit z
 	);
 	const workItems = await help("work-item-provider.ts");
 	expect(workItems.code).toBe(0);
+	expect(workItems.stdout).toContain(
+		"work-item-provider.ts <operation> [<repository-root> <runtime-manifest>] [input.json]",
+	);
+	expect(workItems.stdout).toContain(
+		"work-item-provider.ts plan <operation> [<repository-root> <runtime-manifest>] [input.json]",
+	);
+	expect(workItems.stdout).toMatch(
+		/Omit <repository-root> and <runtime-manifest>/,
+	);
 	for (const operation of WORK_ITEM_OPERATIONS) {
 		expect(workItems.stdout).toContain(`  ${operation}: `);
 	}
