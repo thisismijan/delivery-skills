@@ -8,8 +8,9 @@ adapter directory.
 |---------|---------|-------------------|
 | [`cursor`](cursor/README.md) | `adapters/cursor/install.sh`, or `adapters/cursor/install-plugin.sh` for a local plugin that declares the judging agents read-only | Enforced after setup verifies `hooks.json`. |
 | [`claude-code`](claude-code/README.md) | `adapters/claude-code/install.sh` | Enforced after setup verifies the PreToolUse hook. |
+| [`codex`](codex/README.md) | `adapters/codex/install.sh` | Enforced after setup verifies `hooks.json` (`PreToolUse`) and you trust it in `/hooks`. |
 
-The Cursor and Claude wrappers currently also pass `--provider gitlab` as a
+The Cursor, Claude, and Codex wrappers currently also pass `--provider gitlab` as a
 convenience. That is not the only supported stack. Extra arguments are
 forwarded to `install.sh`, so you can add another provider or replace GitLab:
 
@@ -45,10 +46,13 @@ bash adapters/sync-hosts.sh --dry-run
 ```
 
 Without `--target`, `sync-hosts.sh` discovers hosts from `CURSOR_SKILLS_DIR` /
-`CLAUDE_SKILLS_DIR` or existing delivery installs with
-`~/.cursor/skills/_factory/runtime-manifest.json` and
-`~/.claude/skills/_factory/runtime-manifest.json` (it will not silently install
-into a bare `~/.cursor` or `~/.claude` directory without a prior install). When
+`CLAUDE_SKILLS_DIR` / `CODEX_SKILLS_DIR` or existing delivery installs with
+`~/.cursor/skills/_factory/runtime-manifest.json`,
+`~/.claude/skills/_factory/runtime-manifest.json`, and
+`~/.agents/skills/_factory/runtime-manifest.json` (when `adapter` is `codex`,
+falling back to `${CODEX_HOME:-~/.codex}/skills`). It will not silently install
+into a bare `~/.cursor`, `~/.claude`, `~/.agents`, or `~/.codex` directory
+without a prior install. When
 `--provider` is omitted, each existing target preserves the providers recorded
 in its current `runtime-manifest.json`. After running `install.sh` for each
 target, `sync-hosts.sh` verifies each target's `adapter` entry in

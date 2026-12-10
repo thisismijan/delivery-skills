@@ -254,6 +254,8 @@ const cursorAdapter = read("../adapters/cursor/README.md");
 const cursorHooks = read("../adapters/cursor/hooks.json");
 const claudeAdapter = read("../adapters/claude-code/README.md");
 const claudeSettings = read("../adapters/claude-code/settings.json");
+const codexAdapter = read("../adapters/codex/README.md");
+const codexHooks = read("../adapters/codex/hooks.json");
 const rootReadme = read("../README.md");
 const workflowDocs = read("../docs/workflow.md");
 const referenceDocs = read("../docs/reference.md");
@@ -1336,8 +1338,30 @@ describe("portable mutation boundaries", () => {
 			'bun "$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts" --protocol cursor',
 		);
 		expect(hooks.hooks.beforeShellExecution[0]?.failClosed).toBe(true);
+		expect(cursorHooks).toBeDefined();
 		expect(cursorAdapter).toMatch(/hooks\.json/i);
 		expect(cursorAdapter).toMatch(/enforced only after setup verifies/i);
+	});
+
+	test("Codex hook targets the real commit-guard script", () => {
+		const hooks = JSON.parse(codexHooks) as {
+			hooks: {
+				PreToolUse: Array<{
+					matcher: string;
+					hooks: Array<{ type: string; command: string }>;
+				}>;
+			};
+		};
+		expect(hooks.hooks.PreToolUse.map((entry) => entry.matcher)).toEqual([
+			"Bash",
+			"mcp__.*",
+		]);
+		expect(hooks.hooks.PreToolUse[0]?.hooks[0]?.command).toBe(
+			'bun "$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts" --protocol codex',
+		);
+		expect(codexAdapter).toMatch(/hooks\.json/i);
+		expect(codexAdapter).toMatch(/enforced only after setup verifies/i);
+		expect(codexAdapter).toMatch(/\/hooks/);
 	});
 });
 

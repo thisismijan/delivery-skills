@@ -41,6 +41,15 @@ then reinstall. Read-only stages still run while the hook is missing.
 Do not merge, close, force-push, or hard-reset from the agent, and do not
 move tickets other than through `board-status.ts sync`.
 
+## Codex mutating stages blocked
+
+Reload Codex after install so `${CODEX_HOME:-~/.codex}/hooks.json` loads, and
+open `/hooks` in Codex to review and trust the installed `PreToolUse` hooks
+(Codex skips untrusted non-managed hooks by hash). Doctor should show Mutation
+guard as ready. If it still asks you to rerun the Codex adapter, set
+`CODEX_HOOKS_FILE` (or `CODEX_HOME`) if you keep hooks outside the default
+path, then reinstall. Read-only stages still run while the hook is missing.
+
 ## GitHub install still looked like GitLab
 
 Older doctor always probed GitLab tools. Current doctor follows the runtime

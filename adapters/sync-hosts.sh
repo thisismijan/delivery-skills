@@ -41,9 +41,10 @@ same _factory runtime, commit, and SDLC constitution hash, then verifies each
 target's adapter manifest, constitution hash, and mutation-guard hooks.
 
 When no --target is given, configured hosts are discovered from
-CURSOR_SKILLS_DIR / CLAUDE_SKILLS_DIR or existing installs with
-\$HOME/.cursor/skills/_factory/runtime-manifest.json and
-\$HOME/.claude/skills/_factory/runtime-manifest.json.
+CURSOR_SKILLS_DIR / CLAUDE_SKILLS_DIR / CODEX_SKILLS_DIR or existing installs with
+\$HOME/.cursor/skills/_factory/runtime-manifest.json,
+\$HOME/.claude/skills/_factory/runtime-manifest.json, and
+\$HOME/.agents/skills/_factory/runtime-manifest.json (when adapter is codex).
 
 When no --provider is given, each existing target preserves the providers
 recorded in its current runtime-manifest.json.
@@ -85,6 +86,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+manifest_has_adapter() {
+  local manifest="$1"
+  local expected="$2"
+  [[ -f "$manifest" ]] && grep -Eq "\"adapter\"[[:space:]]*:[[:space:]]*\"${expected}\"" "$manifest"
+}
+
 if [[ ${#raw_targets[@]} -eq 0 ]]; then
   if [[ -n "${CURSOR_SKILLS_DIR:-}" ]]; then
     raw_targets+=("cursor:${CURSOR_SKILLS_DIR}")
@@ -95,6 +102,14 @@ if [[ ${#raw_targets[@]} -eq 0 ]]; then
     raw_targets+=("claude-code:${CLAUDE_SKILLS_DIR}")
   elif [[ -f "${HOME:-}/.claude/skills/_factory/runtime-manifest.json" ]]; then
     raw_targets+=("claude-code:${HOME}/.claude/skills")
+  fi
+  codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+  if [[ -n "${CODEX_SKILLS_DIR:-}" ]]; then
+    raw_targets+=("codex:${CODEX_SKILLS_DIR}")
+  elif manifest_has_adapter "${HOME:-}/.agents/skills/_factory/runtime-manifest.json" "codex"; then
+    raw_targets+=("codex:${HOME}/.agents/skills")
+  elif manifest_has_adapter "${codex_home}/skills/_factory/runtime-manifest.json" "codex"; then
+    raw_targets+=("codex:${codex_home}/skills")
   fi
 fi
 

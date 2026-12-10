@@ -32,6 +32,10 @@ Environment:
 | `CLAUDE_SETTINGS_FILE` | Claude settings for the mutation hook and agent-summary preload |
 | `CLAUDE_AGENTS_DIR` | Where the Claude Code adapter installs the factory agents as native subagents (`~/.claude/agents`) |
 | `CURSOR_HOOKS_FILE` | Cursor `hooks.json` for the mutation hook |
+| `CODEX_SKILLS_DIR` | Codex wrapper destination (`~/.agents/skills`) |
+| `CODEX_HOME` | Codex home directory (`~/.codex`), used as the base for default Codex hooks and agents paths |
+| `CODEX_HOOKS_FILE` | Codex `hooks.json` for the `PreToolUse` mutation hook (`${CODEX_HOME:-~/.codex}/hooks.json`) |
+| `CODEX_AGENTS_DIR` | Where the Codex adapter installs the factory agents as custom subagent TOML files (`${CODEX_HOME:-~/.codex}/agents`) |
 | `DELIVERY_LEVEL` | The run's level, `min`, `standard`, or `max` (`scripts/config.ts`, default `standard`). Unknown values fail closed |
 | `MAX_FIX_ATTEMPTS` | Bounded repair attempts (`scripts/config.ts`, default 2) |
 | `MAX_PARALLEL_WORKTREES` | Concurrent isolated auto worktrees (`scripts/config.ts`, default 4) |
@@ -50,7 +54,7 @@ Environment:
 | `BUDGET_UNIT` | Ceiling unit: `usd`, `tokens`, or `dispatches` (default when a record is created) |
 | `BUDGET_SOFT_FRACTION` | Soft pause fraction of the ceiling (`scripts/config.ts`, default `0.5`). Must be greater than 0 and at most 1 |
 | `PREFERRED_MODEL_FAMILY` | Optional same-tier model family preference (e.g. `gemini`, `claude`, `gpt`). Reorders only `live` candidates inside the requested tier and never lowers safety floors (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
-| `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
+| `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`, `codex`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
 
 ## Cost-control scripts
 
@@ -781,7 +785,7 @@ packet; an empty diff file fails, because a review needs the complete diff.
 The optional `adapter` field names the adapter chosen with
 `install.sh --adapter <name>` and is left out when none was chosen.
 
-`usage.read` is optional. Cursor and Claude Code list it with
+`usage.read` is optional. Cursor, Claude Code, and Codex list it with
 `available: false` until a host can fill it in. When it is unavailable, spend
 recording falls back to a labelled dispatch estimate, and an `enforce` budget
 in `usd` or `tokens` pauses at the next check.
