@@ -5,8 +5,6 @@ do not reimplement grooming. In continuous mode the conductor materializes the
 approved items through the repository's confirmed work-item provider. A
 single-step groom leaves the verified drafts for the operator.
 
-Terms: see [`NOTES.md`](../NOTES.md).
-
 ## Loop
 
 Recurring: a work-item group, HLD, PRD, or raw idea needs breaking into individually
@@ -31,7 +29,7 @@ not guess.
 
 ## Preconditions
 
-- the runtime or the runtime opened with cwd = **target repo**
+- A runtime session opened with cwd = **target repo**
 - `/groom` available from this pack (`factory/RUNTIME.md` resolves)
 - Target repo has been explored enough for groom (read-only); OpenSpec init is
   **not** required for groom (groom writes only under the grooming output directory)
@@ -110,8 +108,8 @@ into one ticket.
 
 ### 2. Wait for groom completion
 
-Groom ends with a closing summary: output directory
-the directory printed by `groom-paths.ts`, list of draft files, optional `prd.md`.
+Groom ends with a closing summary: the output directory
+printed by `groom-paths.ts`, list of draft files, optional `prd.md`.
 
 If the operator abandons mid-grill or rejects the breakdown without approval,
 stop. No drafts, no brief, no work items.
@@ -193,11 +191,11 @@ stop; do not poll the provider.
 
 | Artifact | Consumer |
 |----------|----------|
-| `the directory printed by groom-paths.ts*.md` drafts | Conductor or human → work item bodies |
+| `*.md` drafts in the directory printed by `groom-paths.ts` | Conductor or human → work item bodies |
 | Optional `prd.md` | Human / later context |
 | `slice → WORK-ITEM-KEY` map (if provided) | [`ticket-to-mr`](ticket-to-mr.md) triggers |
 
-Next workflow: [`ticket-to-mr`](ticket-to-mr.md) / [`delivery-orchestrator`](delivery-orchestrator.md)
+Next workflow: [`ticket-to-mr`](ticket-to-mr.md)
 per the dependency graph:
 
 - If wave 0 has no blockers: dispatch it immediately in
@@ -225,10 +223,10 @@ per the dependency graph:
 
 An implementer building automation for this workflow should:
 
-1. Shell into target-repo the runtime with this delivery pack loaded, or document the
+1. Start a runtime session in the target repository with this delivery pack loaded, or document the
    exact operator slash-command sequence above.
 2. Treat groom as a black box; wrap only trigger resolution + the post-groom
    brief + collection of the key map.
 3. Persist the key map wherever the operator wants (chat reply is enough for
-   v1; optional file under `the directory printed by groom-paths.tstracker-keys.md` only if a
+   v1; optional `tracker-keys.md` file in the directory printed by `groom-paths.ts` only if a
    later build phase adds it — not required by this spec).

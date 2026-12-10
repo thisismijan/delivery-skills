@@ -1,0 +1,12 @@
+{
+  "workItemKey": "LOCAL-6",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/delivery",
+    "skills/execute",
+    "skills/address-comments",
+    "skills/groom",
+    "docs/history",
+    "factory/scripts/workflow-contracts.test.ts"
+  ]
+}
