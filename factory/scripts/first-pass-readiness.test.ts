@@ -103,8 +103,7 @@ function stepFrom(heading: RegExp): string {
 const readinessStep = () => stepFrom(/^7c\.\s+\*\*/m);
 const readinessProcedure = () =>
 	plain(read("../skills/draft/reference/first-pass-readiness.md"));
-const readinessSkipRecovery = () =>
-	plain(read("../skills/draft/reference/readiness-skip.md"));
+const readinessSkipRecovery = () => readinessStep();
 const CHECKED_PATHS_START = "List the checked paths";
 const CHECKED_PATHS_END = "Persist its single JSON verdict";
 function checkedPathParagraph(): string {
@@ -483,9 +482,6 @@ describe("readiness low complexity skip", () => {
 			"skip id already recorded: first-pass-reviewer-DS-2",
 		);
 
-		expect(readinessStep()).toContain(
-			"If persisting fails, read reference/readiness-skip.md",
-		);
 		const step = readinessSkipRecovery();
 		expect(step).toContain(`skip id already recorded: ${SKIP_ID}`);
 		expect(step).toMatch(/exit(s)? 1/i);

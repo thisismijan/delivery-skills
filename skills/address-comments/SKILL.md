@@ -1,6 +1,6 @@
 ---
 name: address-comments
-description: Resolve an existing MR's review comments with tests-first rigor. Classify every comment, action, dispute, answer, or skip it, reply on every assessed thread, then run the cumulative tests, lint, and typecheck. Stage 3 review then checks the fixes. The factory never merges, closes, or resolves threads. Use when the operator asks to address an MR's review comments or types /address-comments, or the delivery conductor dispatches this stage. Not for a question about what a comment means, or any other request that needs only an answer.
+description: Address MR review comments test-first and reply per thread. Use when the operator asks to address MR comments or types /address-comments, or the delivery conductor dispatches this stage. Not for a question about a comment.
 ---
 
 Resolve this SKILL.md to its real path, then load the first existing runtime:
@@ -16,7 +16,7 @@ ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
 a terminal stop; a missing work-item configuration stops with `/delivery init`.
 Do not add scope the frozen plan does not name.
 
-You are running **/address-comments** for the work item named in the skill arguments (`<work-item-key>`), on the MR `/execute` **already opened** for this ticket's spec branch after a satisfied holdout review. This stage **never** opens one. Take the steps in sequence. Gate exit codes and script verdicts decide; your own reading never overrides them. `reference/` paths are relative to this skill's folder.
+**/address-comments** runs for `<work-item-key>` from the skill arguments on the MR `/execute` **already opened** after holdout approval; this stage **never** opens one. Take steps in sequence; gate exit codes and script verdicts decide, never your own reading. `reference/` paths are relative to this skill's folder.
 
 ## Hard rules for this stage
 
@@ -50,10 +50,11 @@ You are running **/address-comments** for the work item named in the skill argum
    ```
    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" set-draft "<reviewDir>/set-draft-input.json"
    ```
-   Non-zero exit → **stop + escalate**. Read `reference/gate-evidence-reuse.md`
-   before reusing a persisted per-comment or cumulative gate artifact; stale
-   evidence is re-run, never reused. Take `maxFixAttempts` (2 unless
-   configured) from what `bun "${FACTORY_ROOT}/scripts/config.ts"` prints.
+   Non-zero exit → **stop + escalate**. Read **Reusing persisted gate evidence**
+   in `reference/scoping-and-reentry.md` before reusing a persisted per-comment
+   or cumulative gate artifact; stale evidence is re-run, never reused. Take
+   `maxFixAttempts` (2 unless configured) from what
+   `bun "${FACTORY_ROOT}/scripts/config.ts"` prints.
 
 4. **Gather and scope comments.** Read the full head revision from the
    normalized change returned by `find`. Write `<reviewDir>/discussions-input.json`
@@ -75,15 +76,16 @@ You are running **/address-comments** for the work item named in the skill argum
      > "<reviewDir>/scoped-comments.json"
    ```
    Non-zero exit → **stop + escalate**. The script decides what is outdated;
-   read `reference/scope-rules.md` when a scoping result needs explaining. Replace
+   read **How scoping marks a comment outdated** in `reference/scoping-and-reentry.md`
+   when a scoping result needs explaining. Replace
    `comments.json` with the `inScope` array. Copy the `outdated` array into
    `<reviewDir>/classification.json` (or `[]` when there were none). Write
    `<reviewDir>/expected-comment-ids.json` from every `inScope` id plus every
    `outdated` `commentId`. The resulting `inScope` comments are **in scope**.
 
 5. **Classify (single batch, read-only).** If in-scope comments are empty,
-   do not dispatch the `comment-assessor`. Read `reference/empty-scope.md`
-   to record that skip, then continue at step 6.
+   do not dispatch the `comment-assessor`. Read **No comments in scope** in
+   `reference/scoping-and-reentry.md` to record that skip, then continue at step 6.
 
    Otherwise resolve `standard` against the runtime model inventory and read
    `routingProfiling` from `bun "${FACTORY_ROOT}/scripts/config.ts"` (default
@@ -123,23 +125,25 @@ You are running **/address-comments** for the work item named in the skill argum
    `bun "${FACTORY_ROOT}/scripts/classify-route.ts" <classification>`
    (`bug`/`test-gap`/`non-functional` → `action`, `nitpick`/`false-positive` → `dispute`, `question` → `answer`, `outdated` → `skip`). An unknown value makes this throw → stop + escalate. Then process each comment, **one commit per actioned comment**:
 
-   Read `reference/suggestion-apply.md` when an action comment's body is only
-   a suggestion fence on a new-side line, before dispatching the `implementer`
-   for it; its non-zero exit is a stop + escalate. A bug still needs its red
-   test first, and the green gate, lint, and typecheck still run.
+   Read **Applying a suggestion fence** in `reference/scripted-fixes.md` when an
+   action comment's body is only a suggestion fence on a new-side line, before
+   dispatching the `implementer` for it; its non-zero exit is a stop + escalate.
+   A bug still needs its red test first, and the green gate, lint, and typecheck
+   still run.
 
-   Read `reference/also-at.md` when an action comment, or the review finding
-   it repeats, lists **Also at:** locations; the fix then covers every listed
-   instance in the same commit and round.
+   When an action comment or finding lists **Also at:** locations, the fix covers
+   every listed instance in the same commit and round. The failing test covers at
+   least one; the reply names every location fixed, or why a listed one is not the
+   same defect (never silently skipped).
 
    - **`bug`** (action, tests-first): add a failing test limited to what the comment raises, and prove it red:
      ```
      bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/red-command-<commentId>.json" red --out "<reviewDir>/red-gate-<commentId>-<test-commit>.json"
      ```
      non-zero exit (`evaluation.kind` says why) → stop + escalate. Read
-     `reference/mechanical-edit-unit.md` when the comment names a bounded
-     rename, import-only, or format-only change; a scripted unit skips the
-     `implementer`. Otherwise pick the implementer model with
+     **Mechanical-edit units for an action comment** in `reference/scripted-fixes.md`
+     when the comment names a bounded rename, import-only, or format-only change;
+     a scripted unit skips the `implementer`. Otherwise pick the implementer model with
      `bun "${FACTORY_ROOT}/scripts/select-model.ts" implement <complexitySignal|-> "<frontierJustification|->" --rounds <n> --fix-attempt <k>`
      where `<n>` is the round number just recorded in
      `.review/<changeName>/review-rounds.json` and `<k>` starts at 1 for this
@@ -171,7 +175,8 @@ You are running **/address-comments** for the work item named in the skill argum
      instead. Never use this class to skip the red gate on a defect.
 
    - **`non-functional`** (action, green-only): read
-     `reference/mechanical-edit-unit.md` under the same condition as a bug;
+     **Mechanical-edit units for an action comment** in `reference/scripted-fixes.md`
+     under the same condition as a bug;
      the bug route's rules on asking, fast models, and payload flags apply.
      Otherwise make the change with the same `select-model.ts implement`
      invocation as a bug (same `--rounds` and `--fix-attempt`; no new test
@@ -192,7 +197,7 @@ You are running **/address-comments** for the work item named in the skill argum
 
    - **`question`** (answer): draft the answer. Change code **only when** the answer needs it, committed and gated as a `non-functional` action.
 
-   - **`outdated`** (skip): neither a reply nor a code change. It appears only in the closing counts.
+   - **`outdated`** (skip): no reply or code change; counted at close.
 
 7. **Persist pending-gate state when code changed, then reply.** Compare
    `git rev-parse HEAD` with the full head revision recorded in step 2. If they

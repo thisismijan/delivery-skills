@@ -1,6 +1,6 @@
 ---
 name: delivery
-description: One command for the whole delivery lifecycle — discovery, bug intake, groom, draft, execute, review, address comments, release readiness, archive, post-merge verification, retro, and approval-gated self-improvement — plus `auto`, which runs it end to end and stops only for the operator's decisions. A thin conductor over the factory skills, the review commands, and OpenSpec, with a run ledger so work resumes from artifacts. Use when the user types /delivery.
+description: Thin conductor for the delivery lifecycle and end-to-end auto runs, tracked in a run ledger. Use when the user types /delivery.
 ---
 
 # Delivery conductor

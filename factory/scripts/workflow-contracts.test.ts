@@ -4,6 +4,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -136,12 +137,10 @@ const draftReference = (name: string) =>
 	read(`../skills/draft/reference/${name}.md`);
 const draftRoutingProfiling = draftReference("routing-profiling");
 const draftFlow = [draft, draftRoutingProfiling].join("\n");
-const draftSeamOptions = draftReference("seam-options");
+const draftSpecAuthoringCases = draftReference("spec-authoring-cases");
 const draftScriptedVerdicts = draftReference("scripted-verdicts");
 const draftApproachChallenge = draftReference("approach-challenge");
-const draftDesignRecord = draftReference("design-record");
-const draftHeldOutSamples = draftReference("held-out-samples");
-const draftUnnamedLoad = draftReference("unnamed-load");
+const draftBouncedTickets = draftReference("bounced-tickets");
 const execute = read("../skills/execute/SKILL.md");
 const routingProfiling = read("reference/routing-profiling.md");
 const mechanicalEditUnits = read("reference/mechanical-edit.md");
@@ -150,10 +149,7 @@ const executeReference = (name: string) =>
 	read(`../skills/execute/reference/${name}.md`);
 const executeReEntry = executeReference("re-entry");
 const executeScriptedEdit = executeReference("scripted-edit");
-const executeVerdictRoutes = executeReference("verdict-routes");
-const executeHeldOutSamples = executeReference("held-out-samples");
-const executeTestContradictsSpec = executeReference("test-contradicts-spec");
-const executeModelSelection = executeReference("model-selection");
+const executeEdgeCases = executeReference("execution-edge-cases");
 const executeFlow = [
 	execute,
 	executeScriptedEdit,
@@ -163,13 +159,9 @@ const executeFlow = [
 ].join("\n");
 const addressComments = read("../skills/address-comments/SKILL.md");
 const ADDRESS_COMMENTS_REFERENCES = [
-	"also-at",
-	"empty-scope",
-	"gate-evidence-reuse",
-	"mechanical-edit-unit",
 	"premise-check",
-	"scope-rules",
-	"suggestion-apply",
+	"scoping-and-reentry",
+	"scripted-fixes",
 	"test-gap",
 ] as const;
 const addressCommentsReference = Object.fromEntries(
@@ -210,8 +202,8 @@ const codeReviewMax = read("../skills/code-review-max/SKILL.md");
 const codeReviewMaxLenses = read(
 	"../skills/code-review-max/reference/lenses.md",
 );
-const codeReviewMaxNoLenses = read(
-	"../skills/code-review-max/reference/no-lenses.md",
+const codeReviewMaxEdgeCases = read(
+	"../skills/code-review-max/reference/edge-cases.md",
 );
 const codeReviewMaxLaterRounds = read(
 	"../skills/code-review-max/reference/later-rounds.md",
@@ -414,10 +406,10 @@ describe("continuous delivery authorization", () => {
 	});
 
 	test("high complexity records a sketch and rejected alternative", () => {
-		expect(draft).toContain(
-			"`reference/design-record.md` when `complexitySignal`\nis `medium` or `high`",
+		expect(draft.replace(/\s+/g, " ")).toContain(
+			"Read `reference/spec-authoring-cases.md` for **Held-out samples** when a criterion is met by a rule from sample data, and **Design record** when `complexitySignal` is `medium` or `high`.",
 		);
-		const contract = plain(draftDesignRecord);
+		const contract = plain(draftSpecAuthoringCases);
 		expect(contract).toMatch(/complexitySignal.*high/i);
 		expect(contract).toMatch(/usage sketch/i);
 		expect(contract).toMatch(/type or signature sketch/i);
@@ -668,12 +660,12 @@ describe("context-rich human decisions", () => {
 
 	test("stage skills invoke the brief only when multiple paths are viable", () => {
 		expect(plain(draft)).toContain(
-			"Read reference/seam-options.md first when two or more seam sets are viable.",
+			"Read Seam options in reference/spec-authoring-cases.md first when two or more seam sets are viable.",
 		);
-		expect(draftSeamOptions).toMatch(
+		expect(draftSpecAuthoringCases).toMatch(
 			/two or more seam sets are viable.*Human decision brief/is,
 		);
-		expect(draftSeamOptions).toMatch(/Do not invent differences/i);
+		expect(draftSpecAuthoringCases).toMatch(/Do not invent differences/i);
 		expect(mrReview).toMatch(/three choices:.*Human\s+decision brief/is);
 		expect(mrReview).toMatch(/no material DSA or\s+system-design difference/i);
 	});
@@ -857,7 +849,7 @@ describe("bounded recovery and replay safety", () => {
 		expect(route).toMatch(
 			/lists a failing test under test contradicts spec , do not dispatch the implementer for that test/i,
 		);
-		const sentToWriter = plain(executeTestContradictsSpec);
+		const sentToWriter = plain(executeEdgeCases);
 		expect(sentToWriter).toMatch(/dispatch the test-writer once/i);
 		expect(sentToWriter).toMatch(
 			/never removes or loosens any other assertion/i,
@@ -1253,8 +1245,10 @@ describe("bounded recovery and replay safety", () => {
 			expect(skill).toContain("record-skip.ts");
 			expect(plain(skill)).toMatch(/never estimates tokens saved/i);
 		}
-		expect(codeReviewMaxNoLenses).toContain("record-skip.ts");
-		expect(codeReviewMax).toContain("reference/no-lenses.md");
+		expect(codeReviewMaxEdgeCases).toContain("record-skip.ts");
+		expect(codeReviewMax).toContain(
+			"**No lenses** in `reference/edge-cases.md`",
+		);
 		expect(releaseReadiness).toContain("record-skip.ts");
 		expect(runtimeModelEvaluation).toContain("record-skip.ts");
 		expect(plain(runtimeModelEvaluation)).toMatch(
@@ -1269,14 +1263,12 @@ describe("bounded recovery and replay safety", () => {
 			"skills/draft/SKILL.md": draft,
 			"skills/execute/reference/scripted-edit.md": executeScriptedEdit,
 			"skills/address-comments/SKILL.md": addressComments,
-			"skills/address-comments/reference/empty-scope.md":
-				addressCommentsReference["empty-scope"],
-			"skills/address-comments/reference/mechanical-edit-unit.md":
-				addressCommentsReference["mechanical-edit-unit"],
-			"skills/address-comments/reference/suggestion-apply.md":
-				addressCommentsReference["suggestion-apply"],
+			"skills/address-comments/reference/scoping-and-reentry.md":
+				addressCommentsReference["scoping-and-reentry"],
+			"skills/address-comments/reference/scripted-fixes.md":
+				addressCommentsReference["scripted-fixes"],
 			"skills/groom/SKILL.md": groom,
-			"skills/code-review-max/reference/no-lenses.md": codeReviewMaxNoLenses,
+			"skills/code-review-max/reference/edge-cases.md": codeReviewMaxEdgeCases,
 			"skills/delivery/workflows/release-readiness.md": releaseReadiness,
 			"factory/reference/model-evaluation.md": runtimeModelEvaluation,
 		};
@@ -1290,9 +1282,9 @@ describe("bounded recovery and replay safety", () => {
 		for (const file of [
 			"skills/draft/SKILL.md",
 			"skills/execute/reference/scripted-edit.md",
-			"skills/address-comments/reference/empty-scope.md",
+			"skills/address-comments/reference/scoping-and-reentry.md",
 			"skills/groom/SKILL.md",
-			"skills/code-review-max/reference/no-lenses.md",
+			"skills/code-review-max/reference/edge-cases.md",
 			"skills/delivery/workflows/release-readiness.md",
 		]) {
 			expect(skipSources[file], file).toContain(
@@ -1507,7 +1499,7 @@ describe("normalized forge workflow commands", () => {
 	const genericDocs = [
 		["execute", execute],
 		["execute re-entry", executeReEntry],
-		["execute verdict routes", executeVerdictRoutes],
+		["execute edge cases", executeEdgeCases],
 		["address-comments", addressComments],
 		["code-review-max", codeReviewMax],
 		["mr-review", mrReview],
@@ -2520,11 +2512,11 @@ test("changes say what was decided for the reader and what the checks leave open
 
 test("a rule written from samples is measured on samples it was not written from", () => {
 	const heldOut = ".review/<changeName>/held-out-samples/";
-	expect(draft).toContain(
-		"Read `reference/held-out-samples.md` when an acceptance criterion is met by a\nrule written from sample data",
+	expect(draft.replace(/\s+/g, " ")).toContain(
+		"Read `reference/spec-authoring-cases.md` for **Held-out samples** when a criterion is met by a rule from sample data",
 	);
 	for (const doc of [
-		draftHeldOutSamples,
+		draftSpecAuthoringCases,
 		execute,
 		implementer,
 		implementerOpus,
@@ -2532,16 +2524,16 @@ test("a rule written from samples is measured on samples it was not written from
 	]) {
 		expect(doc).toContain(heldOut);
 	}
-	expect(plain(draftHeldOutSamples)).toMatch(
+	expect(plain(draftSpecAuthoringCases)).toMatch(
 		/the samples the rule is written from cannot be its only test/,
 	);
-	expect(plain(draftHeldOutSamples)).toMatch(
+	expect(plain(draftSpecAuthoringCases)).toMatch(
 		/Label each one from its source, never by running code/,
 	);
-	expect(plain(executeHeldOutSamples)).toMatch(
+	expect(plain(executeEdgeCases)).toMatch(
 		/Never send a miss to the implementer/,
 	);
-	expect(executeHeldOutSamples).toContain("held-out-gate-<source-commit>.json");
+	expect(executeEdgeCases).toContain("held-out-gate-<source-commit>.json");
 	for (const prompt of [implementer, implementerOpus]) {
 		expect(prompt).toContain(`Never read \`${heldOut}\``);
 	}
@@ -2564,7 +2556,7 @@ const STAGE_TRIGGER_SKILLS = [
 		text: draft,
 		step0Anchor: "0. **Confirm this is a run.**",
 		firstWriteAnchor: "1. **Fetch the work item.**",
-		step0Reference: draftUnnamedLoad,
+		step0Reference: draftBouncedTickets,
 	},
 ] as const;
 
@@ -2690,7 +2682,7 @@ describe("loading groom or draft never authorises the run", () => {
 		const start = draft.indexOf(STAGE_TRIGGER_SKILLS[1].step0Anchor);
 		const end = draft.indexOf(STAGE_TRIGGER_SKILLS[1].firstWriteAnchor);
 		expect(plain(draft.slice(start, end))).toContain(
-			"Any other request is ambiguous, for example a host matching this skill on a plain question: read reference/unnamed-load.md",
+			"Any other request is ambiguous, for example a host matching this skill on a plain question: read Ambiguous load in reference/bounced-tickets.md",
 		);
 	});
 
@@ -3012,12 +3004,11 @@ test("execute names when to read each reference file it moved out", () => {
 		"read `reference/re-entry.md` and reconcile before any write",
 		"follow **Before the test writer** in `reference/scripted-edit.md` first",
 		"follow **Before an implementer dispatch** in `reference/scripted-edit.md`",
-		"read `reference/characterization.md` and pin them before step 4",
-		"read `reference/red-zones.md` for what approval counts",
-		"When the meta read exits non-zero or the selection prints `opus`, read `reference/model-selection.md`",
-		"do not dispatch the implementer for that test; read `reference/test-contradicts-spec.md`",
-		"read `reference/held-out-samples.md` once the green gate passes",
-		"**`fix`** or **`escalate`** → read `reference/verdict-routes.md`",
+		"read **Characterization pass** in `reference/execution-edge-cases.md` and pin them before step 4",
+		"When the meta read exits non-zero or the selection prints `opus`, read **Implementation model edge cases** in `reference/execution-edge-cases.md`",
+		"do not dispatch the implementer for that test; read **A test that contradicts the spec** in `reference/execution-edge-cases.md`",
+		"read **Held-out samples** in `reference/execution-edge-cases.md` once the green gate passes",
+		"**`fix`** or **`escalate`** → read **Verdict routes other than approve** in `reference/execution-edge-cases.md`",
 		"Non-zero → follow `reference/red-gate.md`",
 	]) {
 		expect(flat).toContain(pointer);
@@ -3045,7 +3036,7 @@ test("execute names when to read each reference file it moved out", () => {
 });
 
 test("execute's model edge cases keep the defended-case default and the justification", () => {
-	const edges = plain(executeModelSelection);
+	const edges = plain(executeEdgeCases);
 	expect(edges).toMatch(/do not guess/i);
 	expect(edges).toContain(
 		"PRD §9: absent a recorded, defended complexity case, Sonnet",
@@ -3064,19 +3055,18 @@ test("address-comments names when to read each reference file it moved out", () 
 		"The setting never changes classification dispatch or weakens a quality gate.",
 	);
 	expect(
-		addressCommentsReference["mechanical-edit-unit"].replace(/\s+/g, " "),
+		addressCommentsReference["scripted-fixes"].replace(/\s+/g, " "),
 	).toContain(
 		"The units it proves are listed in `$FACTORY_ROOT/reference/mechanical-edit.md`",
 	);
 	for (const pointer of [
-		"If in-scope comments are empty, do not dispatch the `comment-assessor`. Read `reference/empty-scope.md`",
-		"Read `reference/gate-evidence-reuse.md` before reusing a persisted per-comment or cumulative gate artifact",
-		"read `reference/scope-rules.md` when a scoping result needs explaining",
+		"If in-scope comments are empty, do not dispatch the `comment-assessor`. Read **No comments in scope** in `reference/scoping-and-reentry.md`",
+		"Read **Reusing persisted gate evidence** in `reference/scoping-and-reentry.md` before reusing a persisted per-comment or cumulative gate artifact",
+		"read **How scoping marks a comment outdated** in `reference/scoping-and-reentry.md` when a scoping result needs explaining",
 		"Read **Repeated assumption** in `reference/premise-check.md` before writing any fix for those comments",
 		"Read **Repeated fix failures** in `reference/premise-check.md` after two failures that share the same assumption",
-		"Read `reference/suggestion-apply.md` when an action comment's body is only a suggestion fence on a new-side line",
-		"Read `reference/also-at.md` when an action comment, or the review finding it repeats, lists **Also at:** locations",
-		"`reference/mechanical-edit-unit.md` when the comment names a bounded rename, import-only, or format-only change",
+		"Read **Applying a suggestion fence** in `reference/scripted-fixes.md` when an action comment's body is only a suggestion fence on a new-side line",
+		"**Mechanical-edit units for an action comment** in `reference/scripted-fixes.md` when the comment names a bounded rename, import-only, or format-only change",
 		"**`test-gap`** (action, green with a mutation proof): read `reference/test-gap.md`",
 	]) {
 		expect(flat).toContain(pointer);
@@ -3636,5 +3626,64 @@ describe("stage trajectory eval", () => {
 			/Non-zero exit is a terminal stop|non-zero exit is a terminal stop/,
 		);
 		expect(plain(troubleshooting)).toMatch(/skill-quality\.ts check/);
+	});
+});
+
+describe("skill reference pointers and stage reference floor", () => {
+	const SKILLS_DIR = join(ROOT, "../skills");
+	const STAGE_SKILLS_WITH_REFERENCES = [
+		"address-comments",
+		"code-review-max",
+		"draft",
+		"execute",
+		"groom",
+	] as const;
+	const MIN_STAGE_REFERENCE_BYTES = 1024;
+
+	test("every skill-local reference pointer in skills/*/SKILL.md resolves to an existing file", () => {
+		const broken: string[] = [];
+		for (const skill of readdirSync(SKILLS_DIR).sort()) {
+			const skillPath = join(SKILLS_DIR, skill, "SKILL.md");
+			if (!existsSync(skillPath)) continue;
+			const text = readFileSync(skillPath, "utf8");
+			const matches = text.matchAll(
+				/(?<![/$A-Za-z0-9_.-])reference\/([a-z0-9-]+\.md)\b/g,
+			);
+			for (const match of matches) {
+				const refName = match[1];
+				if (!refName) continue;
+				const target = join(SKILLS_DIR, skill, "reference", refName);
+				if (!existsSync(target)) {
+					broken.push(`skills/${skill}/SKILL.md -> reference/${refName}`);
+				}
+			}
+		}
+		expect(broken).toEqual([]);
+	});
+
+	test("every stage-skill reference file is at least 1024 bytes and referenced by its parent SKILL.md", () => {
+		const tooSmall: string[] = [];
+		const orphaned: string[] = [];
+		for (const skill of STAGE_SKILLS_WITH_REFERENCES) {
+			const skillText = readFileSync(
+				join(SKILLS_DIR, skill, "SKILL.md"),
+				"utf8",
+			);
+			const refDir = join(SKILLS_DIR, skill, "reference");
+			const files = readdirSync(refDir).sort();
+			expect(files.length, skill).toBeGreaterThan(0);
+			for (const name of files) {
+				const full = join(refDir, name);
+				const size = statSync(full).size;
+				if (size < MIN_STAGE_REFERENCE_BYTES) {
+					tooSmall.push(`skills/${skill}/reference/${name}: ${size} bytes`);
+				}
+				if (!skillText.includes(`reference/${name}`)) {
+					orphaned.push(`skills/${skill}/reference/${name}`);
+				}
+			}
+		}
+		expect(tooSmall).toEqual([]);
+		expect(orphaned).toEqual([]);
 	});
 });
