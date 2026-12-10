@@ -471,3 +471,97 @@ test("with --out the full report goes to the file and only the summary is printe
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("runTestGate and --out scrub Maven debug env dumps, tokens, and secret env vars", async () => {
+	const root = await mkdtemp(join(tmpdir(), "test-gate-scrub-"));
+	const jfrogTok = `cmVmdG${"tu"}OjAxOjE3OTg3NjE2MDA6A1b2C3d4E5f6G7h8I9j0`;
+	const gitlabTok = `glpat${"-"}AbCdEfGhIjKlMnOpQrStUvWxYz01234567890123456.01.171vwbyyi`;
+	const jiraTok = `ATATT${"3x"}FfGF0AbCdEf0123456789_-=xyz987654321`;
+	const customSecret = "opaque-bench-credential-44556677";
+	try {
+		const body = "test('sample', () => { throw new Error('red'); });\n";
+		await writeFile(join(root, SAMPLE), body);
+		for (const argv of [
+			["git", "init", "-q"],
+			["git", "add", SAMPLE],
+			[
+				"git",
+				"-c",
+				"user.name=Gate Test",
+				"-c",
+				"user.email=gate@example.test",
+				"commit",
+				"-q",
+				"-m",
+				"red test",
+			],
+		]) {
+			expect(
+				Bun.spawnSync(argv, { cwd: root, env: { ...process.env } }).exitCode,
+			).toBe(0);
+		}
+		const emitScript = join(root, "emit-leaks.ts");
+		await writeFile(
+			emitScript,
+			[
+				`console.log(${JSON.stringify(`[DEBUG] env.IG_MAVEN_READ_TOKEN: ${jfrogTok}`)});`,
+				`console.log(${JSON.stringify(`[DEBUG] env.GITLAB_TOKEN: ${gitlabTok}`)});`,
+				`console.log(${JSON.stringify(`[DEBUG] env.JIRA_API_TOKEN: ${jiraTok}`)});`,
+				'console.log("[DEBUG] env.JIRA_EMAIL: dev@example.internal");',
+				"console.error(`stderr error: custom=${process.env.CUSTOM_VENDOR_TOKEN}`);",
+				`console.log(${JSON.stringify(`${join(root, SAMPLE)} (fail) assertion failed`)});`,
+				"process.exit(1);",
+			].join("\n"),
+		);
+		const command = join(root, "red-command.json");
+		await writeFile(
+			command,
+			JSON.stringify({
+				argv: ["bun", emitScript, `-Dtoken=${jfrogTok}`],
+				cwd: root,
+				expectedTestPaths: [join(root, SAMPLE)],
+			}),
+		);
+		const out = join(root, "red-gate-scrub.json");
+		const child = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "test-gate.ts"),
+				command,
+				"red",
+				"--out",
+				out,
+			],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				env: { ...process.env, CUSTOM_VENDOR_TOKEN: customSecret },
+			},
+		);
+		const [stdout, code] = await Promise.all([
+			new Response(child.stdout).text(),
+			child.exited,
+		]);
+		expect(code).toBe(0);
+		const savedText = await Bun.file(out).text();
+		for (const leaked of [
+			jfrogTok,
+			gitlabTok,
+			"171vwbyyi",
+			jiraTok,
+			"dev@example.internal",
+			customSecret,
+		]) {
+			expect(savedText).not.toContain(leaked);
+			expect(stdout).not.toContain(leaked);
+		}
+		const saved = JSON.parse(savedText);
+		expect(saved.evaluation.ok).toBe(true);
+		expect(saved.output).toContain(
+			"[DEBUG] env.IG_MAVEN_READ_TOKEN: [REDACTED]",
+		);
+		expect(saved.output).toContain("assertion failed");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

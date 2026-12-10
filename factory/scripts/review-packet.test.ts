@@ -140,3 +140,23 @@ test("the reference states the evidence tail the packet keeps", () => {
 		),
 	);
 });
+
+test("evidence sections scrub leaked debug env lines and tokens", () => {
+	const jfrogTok = `cmVmdG${"tu"}OjAxOjE3OTg3NjE2MDA6A1b2C3d4E5f6G7h8I9j0`;
+	const packet = buildReviewPacket({
+		ticket: "TB-1",
+		spec: [{ title: "proposal.md", body: "p" }],
+		diff,
+		evidence: [
+			{
+				title: "red-gate.json",
+				body: JSON.stringify({
+					output: `[DEBUG] env.IG_MAVEN_READ_TOKEN: ${jfrogTok}\n[ERROR] failed`,
+				}),
+			},
+		],
+	});
+	expect(packet).not.toContain(jfrogTok);
+	expect(packet).toContain("[REDACTED]");
+	expect(packet).toContain("[ERROR] failed");
+});

@@ -27,10 +27,12 @@ const SECRET_NAMES: RegExp[] = [
 ];
 
 export const SECRET_CONTENT: RegExp[] = [
-	/\bglpat-[A-Za-z0-9_-]+/,
-	/(?<![A-Za-z0-9])glrt-(?:t\d_)?[A-Za-z0-9_-]{20,}\b/,
+	/\bglpat-[A-Za-z0-9._-]+/,
+	/(?<![A-Za-z0-9])glrt-(?:t\d_)?[A-Za-z0-9._-]{20,}\b/,
 	/(?<![A-Za-z0-9])gloas-[A-Za-z0-9]{40,}\b/,
 	/(?<![A-Za-z0-9])glcbt-[0-9a-f]{1,5}_[A-Za-z0-9_-]{20,}\b/,
+	/(?<![A-Za-z0-9+/_-])cmVmdGtu[A-Za-z0-9+/=_-]{10,}/,
+	/(?<![A-Za-z0-9])AKCp[A-Za-z0-9]{20,}/,
 	/\bgh[po]_[A-Za-z0-9_]+/,
 	/(?<![A-Za-z0-9])gh[usr]_[A-Za-z0-9]{36,}\b/,
 	/(?<![A-Za-z0-9])ATATT3x[A-Za-z0-9_=-]{10,}/,

@@ -60,3 +60,34 @@ test("the command line passes the command's exit code through and refuses a miss
 		expect(run([join(dir, "x.log"), "bun", "--version"]).exitCode).toBe(2);
 	});
 });
+
+test("quietRun scrubs env dumps, token patterns, and secret env values from log file and excerpt", async () => {
+	await withDir(async (dir) => {
+		const jfrogTok = `cmVmdG${"tu"}OjAxOjE3OTg3NjE2MDA6A1b2C3d4E5f6G7h8I9j0`;
+		const customSecret = "quiet-run-opaque-token-11223344";
+		const log = join(dir, "logs", "lint.log");
+		const script = [
+			"bun",
+			"-e",
+			`console.log("[DEBUG] env.IG_MAVEN_READ_TOKEN: ${jfrogTok}");
+console.error("error: failed with ${customSecret}");
+process.exit(1);`,
+		];
+		const child = Bun.spawnSync(
+			["bun", join(import.meta.dir, "quiet-run.ts"), log, "--", ...script],
+			{
+				cwd: dir,
+				env: { ...process.env, CUSTOM_API_TOKEN: customSecret },
+			},
+		);
+		expect(child.exitCode).toBe(1);
+		const stdout = child.stdout.toString();
+		const saved = await Bun.file(log).text();
+		expect(saved).not.toContain(jfrogTok);
+		expect(saved).not.toContain(customSecret);
+		expect(stdout).not.toContain(jfrogTok);
+		expect(stdout).not.toContain(customSecret);
+		expect(saved).toContain("[DEBUG] env.IG_MAVEN_READ_TOKEN: [REDACTED]");
+		expect(saved).toContain("error: failed with [REDACTED]");
+	});
+});

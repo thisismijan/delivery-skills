@@ -55,7 +55,7 @@ const URL_USER_INFO = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s/@]+@/;
 const PRIVATE_KEY_MARKER = /-----BEGIN[^\n]*PRIVATE KEY[^\n]*-----/i;
 const PRIVATE_KEY_END = /-----END/i;
 const TOKEN_PREFIX =
-	/(?<![A-Za-z0-9])(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|glrt-|gldt-|glptt-|gloas-|xox|sk-|AKIA)/;
+	/(?<![A-Za-z0-9])(?:ghp_|gho_|ghs_|ghu_|ghr_|github_pat_|glpat-|glrt-|gldt-|glptt-|gloas-|cmVmdGtu|AKCp|xox|sk-|AKIA)/;
 
 export function structurallySuspicious(line: string): boolean {
 	return (

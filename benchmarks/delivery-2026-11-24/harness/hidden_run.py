@@ -13,6 +13,8 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
+import scrub
+
 KEY = "/tmp/.dbench-key"
 
 
@@ -37,7 +39,7 @@ def run(lang, level, repo, reference=False, timeout=900):
     if reference:
         r = subprocess.run(["git", "apply", f"{KEY}/{lang}/reference/{level}.patch"], cwd=dest, capture_output=True, text=True)
         if r.returncode != 0:
-            raise SystemExit(f"reference patch failed: {r.stderr}")
+            raise SystemExit(f"reference patch failed: {scrub.scrub_output(r.stderr)}")
     files = f"{KEY}/{lang}/hidden/{level}/files"
     for src in glob.glob(f"{files}/**/*", recursive=True):
         if os.path.isfile(src):
@@ -49,7 +51,7 @@ def run(lang, level, repo, reference=False, timeout=900):
         os.remove(old) if os.path.isfile(old) else None
     try:
         proc = subprocess.run(cmd["argv"], cwd=os.path.join(dest, cmd.get("cwd", ".")), capture_output=True, text=True, timeout=timeout)
-        out = proc.stdout + proc.stderr
+        out = scrub.scrub_output(proc.stdout + proc.stderr)
         code = proc.returncode
     except subprocess.TimeoutExpired:
         out, code = "timeout", -1
