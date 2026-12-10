@@ -43,12 +43,16 @@ test("--all skips an unwritable Cloud Agent store and still installs desktop hos
 	try {
 		const cursor = join(root, "cursor-skills");
 		const claude = join(root, "claude-skills");
+		const codex = join(root, "codex-skills");
 		const store = join(root, "missing-store", "skills");
 		const { stdout, stderr, exitCode } = await runInstaller(["--all"], {
 			CURSOR_SKILLS_DIR: cursor,
 			CLAUDE_SKILLS_DIR: claude,
 			CLAUDE_SETTINGS_FILE: join(root, "claude-settings.json"),
 			CLAUDE_AGENTS_DIR: join(root, "claude-agents"),
+			CODEX_SKILLS_DIR: codex,
+			CODEX_HOOKS_FILE: join(root, "codex-hooks.json"),
+			CODEX_AGENTS_DIR: join(root, "codex-agents"),
 			CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
 			CURSOR_AGENT_STORE: store,
 			CURSOR_AGENT_STORE_PROBE: join(root, "missing-store"),
@@ -57,8 +61,10 @@ test("--all skips an unwritable Cloud Agent store and still installs desktop hos
 		expect(exitCode).toBe(0);
 		expect(stdout).toContain(`Cursor skills -> ${cursor}`);
 		expect(stdout).toContain(`Claude Code skills -> ${claude}`);
+		expect(stdout).toContain(`Codex skills -> ${codex}`);
 		expect(stdout).toContain("Cursor mutation hook");
 		expect(stdout).toContain("Claude mutation hook");
+		expect(stdout).toContain("Codex mutation hook");
 		expect(stdout).toContain(
 			`Agent store skipped (not writable here): ${store}`,
 		);
@@ -81,6 +87,17 @@ test("--all skips an unwritable Cloud Agent store and still installs desktop hos
 		expect(await readFile(join(root, "cursor-hooks.json"), "utf8")).toContain(
 			"--protocol cursor",
 		);
+		expect(await readFile(join(root, "codex-hooks.json"), "utf8")).toContain(
+			"--protocol codex",
+		);
+		const codexReviewer = Bun.TOML.parse(
+			await readFile(
+				join(root, "codex-agents", "holdout-reviewer.toml"),
+				"utf8",
+			),
+		) as Record<string, unknown>;
+		expect(codexReviewer.name).toBe("holdout-reviewer");
+		expect("model" in codexReviewer).toBe(false);
 		expect(
 			JSON.parse(
 				await readFile(
@@ -104,6 +121,22 @@ test("--all skips an unwritable Cloud Agent store and still installs desktop hos
 				),
 			),
 		).toMatchObject({
+			capabilities: {
+				"mutation.guard": {
+					available: true,
+					enforcement: "enforced",
+				},
+			},
+		});
+		expect(
+			JSON.parse(
+				await readFile(
+					join(codex, "_factory", "runtime-manifest.json"),
+					"utf8",
+				),
+			),
+		).toMatchObject({
+			adapter: "codex",
 			capabilities: {
 				"mutation.guard": {
 					available: true,
@@ -251,6 +284,35 @@ test("--cursor replaces a stale real skill directory with the managed pack copy"
 		expect(await readFile(join(cursor, "groom", "SKILL.md"), "utf8")).toContain(
 			"name: groom",
 		);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("--codex installs skills, PreToolUse hooks, and custom agents", async () => {
+	const root = await mkdtemp(join(tmpdir(), "delivery-codex-"));
+	try {
+		const codex = join(root, "codex-skills");
+		const codexHome = join(root, ".codex");
+		const { stdout, exitCode } = await runInstaller(["--codex"], {
+			CODEX_SKILLS_DIR: codex,
+			CODEX_HOME: codexHome,
+			DELIVERY_BIN_DIR: join(root, "bin"),
+		});
+
+		expect(exitCode).toBe(0);
+		expect(stdout).toContain(`Codex skills -> ${codex}`);
+		expect(stdout).toContain("Codex mutation hook");
+		expect(await readFile(join(codex, "groom", "SKILL.md"), "utf8")).toContain(
+			"name: groom",
+		);
+		expect(await readFile(join(codexHome, "hooks.json"), "utf8")).toContain(
+			"--protocol codex",
+		);
+		const implementer = Bun.TOML.parse(
+			await readFile(join(codexHome, "agents", "implementer.toml"), "utf8"),
+		) as Record<string, unknown>;
+		expect(implementer.name).toBe("implementer");
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

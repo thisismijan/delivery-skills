@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claudeSettingsContainGuard } from "./claude-settings";
+import { codexHooksContainGuard } from "./codex-settings";
 import { cursorHooksContainGuard } from "./cursor-settings";
 import { loadConstitution } from "./sdlc-constitution";
 
@@ -76,13 +77,16 @@ async function runSync(
 	return { stdout, stderr, exitCode };
 }
 
-test("syncs cursor and claude-code from the same commit with matching constitution hashes and verified hooks", async () => {
+test("syncs cursor, claude-code, and codex from the same commit with matching constitution hashes and verified hooks", async () => {
 	await withTempRoot(async (root) => {
 		const cursorDir = join(root, "cursor-skills");
 		const claudeDir = join(root, "claude-skills");
+		const codexDir = join(root, "codex-skills");
 		const cursorHooks = join(root, "cursor-hooks.json");
 		const claudeSettings = join(root, "claude-settings.json");
 		const claudeAgents = join(root, "claude-agents");
+		const codexHooks = join(root, "codex-hooks.json");
+		const codexAgents = join(root, "codex-agents");
 
 		const result = await runSync(
 			[
@@ -90,6 +94,8 @@ test("syncs cursor and claude-code from the same commit with matching constituti
 				`cursor:${cursorDir}`,
 				"--target",
 				`claude-code:${claudeDir}`,
+				"--target",
+				`codex:${codexDir}`,
 			],
 			{
 				HOME: root,
@@ -97,17 +103,21 @@ test("syncs cursor and claude-code from the same commit with matching constituti
 				CURSOR_HOOKS_FILE: cursorHooks,
 				CLAUDE_SETTINGS_FILE: claudeSettings,
 				CLAUDE_AGENTS_DIR: claudeAgents,
+				CODEX_HOOKS_FILE: codexHooks,
+				CODEX_AGENTS_DIR: codexAgents,
 			},
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toContain("Post-sync verification:");
-		expect(result.stdout).toContain("Synced 2/2 targets");
+		expect(result.stdout).toContain("Synced 3/3 targets");
 
 		const checkoutConstitution = loadConstitution(join(rootDir, "factory"));
 		const cursorConstitution = loadConstitution(join(cursorDir, "_factory"));
 		const claudeConstitution = loadConstitution(join(claudeDir, "_factory"));
+		const codexConstitution = loadConstitution(join(codexDir, "_factory"));
 		expect(cursorConstitution.hash).toBe(checkoutConstitution.hash);
 		expect(claudeConstitution.hash).toBe(checkoutConstitution.hash);
+		expect(codexConstitution.hash).toBe(checkoutConstitution.hash);
 
 		const checkoutMdHash = sha256File(
 			await readFile(
@@ -120,8 +130,12 @@ test("syncs cursor and claude-code from the same commit with matching constituti
 		const claudeMdHash = sha256File(
 			await readFile(join(claudeDir, "delivery", "SDLC-CONSTITUTION.md")),
 		);
+		const codexMdHash = sha256File(
+			await readFile(join(codexDir, "delivery", "SDLC-CONSTITUTION.md")),
+		);
 		expect(cursorMdHash).toBe(checkoutMdHash);
 		expect(claudeMdHash).toBe(checkoutMdHash);
+		expect(codexMdHash).toBe(checkoutMdHash);
 
 		const cursorManifest = JSON.parse(
 			await readFile(
@@ -135,13 +149,24 @@ test("syncs cursor and claude-code from the same commit with matching constituti
 				"utf8",
 			),
 		);
+		const codexManifest = JSON.parse(
+			await readFile(
+				join(codexDir, "_factory", "runtime-manifest.json"),
+				"utf8",
+			),
+		);
 		expect(cursorManifest.adapter).toBe("cursor");
 		expect(claudeManifest.adapter).toBe("claude-code");
+		expect(codexManifest.adapter).toBe("codex");
 		expect(cursorManifest.capabilities["mutation.guard"]).toMatchObject({
 			available: true,
 			enforcement: "enforced",
 		});
 		expect(claudeManifest.capabilities["mutation.guard"]).toMatchObject({
+			available: true,
+			enforcement: "enforced",
+		});
+		expect(codexManifest.capabilities["mutation.guard"]).toMatchObject({
 			available: true,
 			enforcement: "enforced",
 		});
@@ -158,15 +183,23 @@ test("syncs cursor and claude-code from the same commit with matching constituti
 				join(claudeDir, "_factory"),
 			),
 		).toBe(true);
+		expect(
+			codexHooksContainGuard(
+				JSON.parse(await readFile(codexHooks, "utf8")),
+				join(codexDir, "_factory"),
+			),
+		).toBe(true);
 	});
 });
 
-test("auto-discovers only pre-installed cursor and claude-code targets when no --target is given", async () => {
+test("auto-discovers only pre-installed cursor, claude-code, and codex targets when no --target is given", async () => {
 	await withTempRoot(async (root) => {
 		const cursorDir = join(root, ".cursor", "skills");
 		const claudeDir = join(root, ".claude", "skills");
+		const codexDir = join(root, ".agents", "skills");
 		await mkdir(join(cursorDir, "_factory"), { recursive: true });
 		await mkdir(join(claudeDir, "_factory"), { recursive: true });
+		await mkdir(join(codexDir, "_factory"), { recursive: true });
 		await writeFile(
 			join(cursorDir, "_factory", "runtime-manifest.json"),
 			JSON.stringify({ version: 1, adapter: "cursor", capabilities: {} }),
@@ -175,19 +208,30 @@ test("auto-discovers only pre-installed cursor and claude-code targets when no -
 			join(claudeDir, "_factory", "runtime-manifest.json"),
 			JSON.stringify({ version: 1, adapter: "claude-code", capabilities: {} }),
 		);
+		await writeFile(
+			join(codexDir, "_factory", "runtime-manifest.json"),
+			JSON.stringify({ version: 1, adapter: "codex", capabilities: {} }),
+		);
 
 		const result = await runSync([], {
 			HOME: root,
 			CURSOR_SKILLS_DIR: undefined,
 			CLAUDE_SKILLS_DIR: undefined,
+			CODEX_SKILLS_DIR: undefined,
+			CODEX_HOME: join(root, ".codex"),
 			DELIVERY_BIN_DIR: join(root, "bin"),
 			CURSOR_HOOKS_FILE: join(root, ".cursor", "hooks.json"),
 			CLAUDE_SETTINGS_FILE: join(root, ".claude", "settings.json"),
 			CLAUDE_AGENTS_DIR: join(root, ".claude", "agents"),
+			CODEX_HOOKS_FILE: join(root, ".codex", "hooks.json"),
+			CODEX_AGENTS_DIR: join(root, ".codex", "agents"),
 		});
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(loadConstitution(join(cursorDir, "_factory")).hash).toBe(
 			loadConstitution(join(claudeDir, "_factory")).hash,
+		);
+		expect(loadConstitution(join(codexDir, "_factory")).hash).toBe(
+			loadConstitution(join(cursorDir, "_factory")).hash,
 		);
 		expect(
 			JSON.parse(
@@ -205,27 +249,49 @@ test("auto-discovers only pre-installed cursor and claude-code targets when no -
 				),
 			).adapter,
 		).toBe("claude-code");
+		expect(
+			JSON.parse(
+				await readFile(
+					join(codexDir, "_factory", "runtime-manifest.json"),
+					"utf8",
+				),
+			).adapter,
+		).toBe("codex");
 	});
 });
 
-test("does not silently install into bare ~/.cursor or ~/.claude without a prior delivery install", async () => {
+test("does not silently install into bare ~/.cursor, ~/.claude, ~/.agents, or ~/.codex without a prior delivery install", async () => {
 	await withTempRoot(async (root) => {
 		await mkdir(join(root, ".cursor"), { recursive: true });
 		await mkdir(join(root, ".claude"), { recursive: true });
+		await mkdir(join(root, ".agents", "skills", "_factory"), {
+			recursive: true,
+		});
+		await mkdir(join(root, ".codex"), { recursive: true });
+		// A generic ~/.agents/skills install without adapter: "codex" is not claimed by codex.
+		await writeFile(
+			join(root, ".agents", "skills", "_factory", "runtime-manifest.json"),
+			JSON.stringify({ version: 1, capabilities: {} }),
+		);
 
 		const result = await runSync([], {
 			HOME: root,
 			CURSOR_SKILLS_DIR: undefined,
 			CLAUDE_SKILLS_DIR: undefined,
+			CODEX_SKILLS_DIR: undefined,
+			CODEX_HOME: join(root, ".codex"),
 			DELIVERY_BIN_DIR: join(root, "bin"),
 			CURSOR_HOOKS_FILE: join(root, ".cursor", "hooks.json"),
 			CLAUDE_SETTINGS_FILE: join(root, ".claude", "settings.json"),
 			CLAUDE_AGENTS_DIR: join(root, ".claude", "agents"),
+			CODEX_HOOKS_FILE: join(root, ".codex", "hooks.json"),
+			CODEX_AGENTS_DIR: join(root, ".codex", "agents"),
 		});
 		expect(result.exitCode).toBe(2);
 		expect(result.stderr).toContain("no configured host targets found");
 		expect(await pathExists(join(root, ".cursor", "skills"))).toBe(false);
 		expect(await pathExists(join(root, ".claude", "skills"))).toBe(false);
+		expect(await pathExists(join(root, ".codex", "skills"))).toBe(false);
 	});
 });
 
@@ -491,6 +557,8 @@ test("exits 2 when no --target is given and no default hosts are configured", as
 			HOME: root,
 			CURSOR_SKILLS_DIR: undefined,
 			CLAUDE_SKILLS_DIR: undefined,
+			CODEX_SKILLS_DIR: undefined,
+			CODEX_HOME: join(root, ".codex"),
 		});
 		expect(result.exitCode).toBe(2);
 		expect(result.stderr).toContain("no configured host targets found");

@@ -8,6 +8,7 @@ import {
 	claudeSettingsCarryPreload,
 	claudeSettingsContainGuard,
 } from "./claude-settings";
+import { codexHooksContainGuard } from "./codex-settings";
 import { pluginDrift } from "./cursor-plugin";
 import { cursorHooksContainGuard } from "./cursor-settings";
 import { resolveStateRoot } from "./improvement-state";
@@ -942,12 +943,32 @@ export async function mutationGuardDoctorCheck(options: {
 					"rerun the Cursor adapter to install and verify its hooks.json denial hook",
 				);
 	}
+	if (invocation.includes("codex")) {
+		const codexHome = options.env.CODEX_HOME ?? join(homedir(), ".codex");
+		const hooksPath =
+			options.env.CODEX_HOOKS_FILE ?? join(codexHome, "hooks.json");
+		let live = false;
+		try {
+			live = codexHooksContainGuard(
+				JSON.parse(await readFile(hooksPath, "utf8")) as unknown,
+				options.factoryRoot,
+			);
+		} catch {
+			live = false;
+		}
+		return guard?.enforcement === "enforced" && evidence && live
+			? ready("Mutation guard", invocation)
+			: setup(
+					"Mutation guard",
+					"rerun the Codex adapter to install and verify its hooks.json PreToolUse hook",
+				);
+	}
 	if (guard?.enforcement === "enforced" && evidence) {
 		return ready("Mutation guard", invocation || "verified hook");
 	}
 	return limitation(
 		"Mutation guard",
-		"mutating stages stay blocked; reinstall with --adapter cursor or --adapter claude-code to install and verify a denial hook",
+		"mutating stages stay blocked; reinstall with --adapter cursor, --adapter claude-code, or --adapter codex to install and verify a denial hook",
 	);
 }
 

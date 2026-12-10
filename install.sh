@@ -65,7 +65,7 @@ while [[ $# -gt 0 ]]; do
     --help|-h)
       usage stdout
       ;;
-    --cursor|--claude|--store|--all)
+    --cursor|--claude|--codex|--store|--all)
       echo "named host flags live in adapters/compat.sh; pass --skills-dir" >&2
       usage
       ;;

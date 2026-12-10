@@ -41,9 +41,10 @@ GitHub pull requests with Jira tickets:
 bash adapters/cursor/install.sh --provider github --provider jira
 ```
 
-Claude Code is the same pattern with `adapters/claude-code/install.sh`. Both
-host wrappers install and verify a denial hook. Reload the host before
-mutating stages.
+Claude Code and Codex follow the same pattern with
+`adapters/claude-code/install.sh` and `adapters/codex/install.sh`. Each host
+wrapper installs and verifies a denial hook. Reload the host (and review/trust
+the hooks via `/hooks` in Codex) before mutating stages.
 
 On Cursor you can install the same pack as a local plugin instead, which also
 declares the judging agents read-only:

@@ -1490,7 +1490,7 @@ checkoutOnly("portable factory pack", () => {
 			join(packRoot, "adapters", "cursor", "install-store.sh"),
 			"utf8",
 		);
-		expect(compat).toContain("targets+=(cursor claude store)");
+		expect(compat).toContain("targets+=(cursor claude codex store)");
 		expect(store).toContain("Agent store skipped (not writable here)");
 		expect(store).toContain('elif [[ "$store" == /cursor/* ]]');
 		expect(store).toContain("store_probe=/cursor");
