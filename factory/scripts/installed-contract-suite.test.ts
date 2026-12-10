@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -13,7 +13,7 @@ afterEach(() => {
 		rmSync(dir, { recursive: true, force: true });
 });
 
-test("the delivery contract suite passes from a fresh install, skipping only checkout-only groups with a reason", async () => {
+test("the delivery contract suite and skill-size check pass from a fresh install, skipping only checkout-only groups with a reason", async () => {
 	const parent = mkdtempSync(join(tmpdir(), "installed-suite-"));
 	dirs.push(parent);
 	const skills = join(parent, "skills");
@@ -27,6 +27,16 @@ test("the delivery contract suite passes from a fresh install, skipping only che
 		},
 	);
 	expect(install.exitCode, install.stderr.toString()).toBe(0);
+
+	const sizeCheck = Bun.spawnSync(
+		["bun", join(skills, "_factory", "scripts", "skill-size.ts"), "check"],
+		{
+			cwd: skills,
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+	expect(sizeCheck.exitCode, sizeCheck.stderr.toString()).toBe(0);
 
 	const proc = Bun.spawn(["bun", "test", "delivery/checks"], {
 		cwd: skills,
@@ -50,4 +60,41 @@ test("the delivery contract suite passes from a fresh install, skipping only che
 	for (const line of skipped) {
 		expect(line).toContain("needs a delivery-skills checkout");
 	}
+});
+
+test("installed skill-size check ignores unmanaged sibling skills and preserved improvement state", () => {
+	const parent = mkdtempSync(join(tmpdir(), "installed-shared-"));
+	dirs.push(parent);
+	const skills = join(parent, "skills");
+	mkdirSync(join(skills, "othertool"), { recursive: true });
+	writeFileSync(
+		join(skills, "othertool", "SKILL.md"),
+		"---\nname: othertool\ndescription: Unmanaged third-party skill description.\n---\n# Other tool\n",
+	);
+	mkdirSync(join(skills, "draft", "candidates", "c1"), { recursive: true });
+	writeFileSync(
+		join(skills, "draft", "candidates", "c1", "SKILL.md"),
+		"---\nname: draft\ndescription: Preserved candidate snapshot.\n---\n# Candidate\n",
+	);
+
+	const install = Bun.spawnSync(
+		["bash", join(PACK, "install.sh"), "--skills-dir", skills],
+		{
+			cwd: PACK,
+			stdout: "pipe",
+			stderr: "pipe",
+			env: { ...process.env, DELIVERY_INSTALL_SKIP_BUN: "1" },
+		},
+	);
+	expect(install.exitCode, install.stderr.toString()).toBe(0);
+
+	const sizeCheck = Bun.spawnSync(
+		["bun", join(skills, "_factory", "scripts", "skill-size.ts"), "check"],
+		{
+			cwd: skills,
+			stdout: "pipe",
+			stderr: "pipe",
+		},
+	);
+	expect(sizeCheck.exitCode, sizeCheck.stderr.toString()).toBe(0);
 });

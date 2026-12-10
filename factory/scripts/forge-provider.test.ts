@@ -11,6 +11,8 @@ import {
 	ForgeFiles,
 	ForgePipeline,
 	ForgeReceipt,
+	PROVIDER_NATIVE_FORGE_PATTERN,
+	PROVIDER_NATIVE_FORGE_REGEX_SOURCE,
 	PublishForgeNoteInput,
 	parseForgeCliArgs,
 	parseForgeOperationInput,
@@ -936,4 +938,24 @@ process.stdout.write(${JSON.stringify(`${JSON.stringify(change())}\n`)});`,
 		});
 		expect(partialPlan.code).toBe(2);
 	});
+});
+
+test("PROVIDER_NATIVE_FORGE_PATTERN matches provider-native helpers and ignores forge-provider", () => {
+	const pattern = new RegExp(PROVIDER_NATIVE_FORGE_REGEX_SOURCE);
+	for (const helper of [
+		"gl-mr",
+		"scripts/gl-note.ts",
+		"glab mr update 12 --ready",
+	]) {
+		expect(PROVIDER_NATIVE_FORGE_PATTERN.test(helper), helper).toBe(true);
+		expect(pattern.test(helper), helper).toBe(true);
+	}
+	for (const safe of [
+		"forge-provider",
+		"scripts/forge-provider.ts read",
+		"gitlab-runner",
+	]) {
+		expect(PROVIDER_NATIVE_FORGE_PATTERN.test(safe), safe).toBe(false);
+		expect(pattern.test(safe), safe).toBe(false);
+	}
 });

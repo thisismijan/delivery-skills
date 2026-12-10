@@ -1,0 +1,18 @@
+{
+  "workItemKey": "LOCAL-8",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/skill-size.ts",
+    "factory/scripts/skill-size.test.ts",
+    "factory/skill-size-ceilings.json",
+    "factory/scripts/forge-provider.ts",
+    "factory/scripts/workflow-contracts.test.ts",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "factory/scripts/installed-contract-suite.test.ts",
+    "factory/scripts/docs-commands.test.ts",
+    "docs/reference.md",
+    "factory/CONVENTIONS.md",
+    "CONTRIBUTING.md",
+    "docs/troubleshooting.md"
+  ]
+}

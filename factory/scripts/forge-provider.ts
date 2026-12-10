@@ -51,6 +51,14 @@ const ChangeRef = z
 const Revision = z.string().trim().min(1);
 const BranchName = z.string().trim().min(1);
 
+// biome-ignore format: contract tests read each invocation constant as one literal
+export const FORGE_PROVIDER_INVOCATION = 'bun "${FACTORY_ROOT}/scripts/forge-provider.ts"';
+// biome-ignore format: contract tests read the regex source as one double-quoted literal
+export const PROVIDER_NATIVE_FORGE_REGEX_SOURCE = "\\b(?:gl-mr|gl-note|glab)\\b";
+export const PROVIDER_NATIVE_FORGE_PATTERN = new RegExp(
+	PROVIDER_NATIVE_FORGE_REGEX_SOURCE,
+);
+
 export const FORGE_OPERATIONS = [
 	"find",
 	"read",
