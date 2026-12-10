@@ -284,45 +284,9 @@ ledger read. Lint every fan-out brief before emit with
 `bun "${FACTORY_ROOT}/scripts/brief-lint.ts" check <brief.md>`; a non-zero exit
 means the brief is not emitted.
 
-Then run the **budget checkpoint** before the next stage or the next worktree
-batch when `budgetMode` from `bun "${FACTORY_ROOT}/scripts/config.ts"` is
-`report` or `enforce`:
-
-`scripts/run-spend.ts check <repo-root> <run-id>`
-
-```
-bun "${FACTORY_ROOT}/scripts/run-spend.ts" check <repo-root> <run-id>
-```
-
-In `report` mode, print the labelled spend brief and continue. In `enforce`
-mode, a soft or hard pause writes `[paused: budget]`, records an Approvals-style
-ledger entry, emits the human decision brief choose phase (carry on for soft
-only, raise the limit, or stop) with the spend source label, and ends the turn
-per `reference/async-answers.md`. Never stop, kill, or discard run artifacts for
-budget alone. Before a fan-out batch in `enforce` mode, also run
-`scripts/run-spend.ts preflight-batch <repo-root> <run-id> <tiers-json>`:
-
-```
-bun "${FACTORY_ROOT}/scripts/run-spend.ts" preflight-batch <repo-root> <run-id> <tiers-json>
-```
-
-and pause before dispatching any agent in that batch when the estimate would
-cross the ceiling. Auto honours the hard ceiling the same way. Spend usage
-capture for this gate is always on when mode is `report` or `enforce` and does
-not require `routingProfiling` to be `always`. After each stage worker or
-worktree dispatch finishes, record its usage with
-`scripts/run-spend.ts record <repo-root> <run-id> <tier> [usage-json]`:
-
-```
-bun "${FACTORY_ROOT}/scripts/run-spend.ts" record <repo-root> <run-id> <tier> [usage-json]
-```
-
-Pass the `capture-usage.ts` finish JSON when host figures exist; omit the file
-to append a labelled dispatch estimate. A positive `BUDGET_LIMIT` is required
-to create or update the spend file. After a budget Approval, apply it before
-resume: `scripts/run-spend.ts raise-ceiling <repo-root> <run-id> <new-ceiling>`
-or `scripts/run-spend.ts confirm <repo-root> <run-id>` (soft or unmeasured;
-hard needs a raised limit), then set `budgetApproval` for `next-action.ts`.
+When `budgetMode` from `bun "${FACTORY_ROOT}/scripts/config.ts"` is `report` or
+`enforce`, read and follow `reference/budget-gate.md` before the next stage or
+worktree batch (and to record worker spend or resume from `[paused: budget]`).
 
 Then pick the first option that applies:
 

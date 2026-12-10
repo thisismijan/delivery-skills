@@ -174,15 +174,23 @@ test("the CLI exit codes and auto's instructions match the script", () => {
 		conflicts: 3,
 		moved: 4,
 	});
-	const auto = readFileSync(
-		join(import.meta.dir, "../../skills/delivery/workflows/auto.md"),
+	const landRef = readFileSync(
+		join(
+			import.meta.dir,
+			"../../skills/delivery/reference/auto-land-and-conflicts.md",
+		),
 		"utf8",
 	)
 		.replaceAll('"${FACTORY_ROOT}/scripts/', "scripts/")
 		.replaceAll('.ts"', ".ts");
-	const flat = auto.replace(/\s+/g, " ");
-	expect(auto).toContain(BRANCH_UPDATE_INVOCATION);
-	expect(auto).toContain(BRANCH_PUSH_INVOCATION);
+	const auto = readFileSync(
+		join(import.meta.dir, "../../skills/delivery/workflows/auto.md"),
+		"utf8",
+	);
+	expect(auto).toContain("reference/auto-land-and-conflicts.md");
+	const flat = landRef.replace(/\s+/g, " ");
+	expect(landRef).toContain(BRANCH_UPDATE_INVOCATION);
+	expect(landRef).toContain(BRANCH_PUSH_INVOCATION);
 	expect(flat).toContain(`When the only stop reason is "${CHANGE_CONFLICTS}"`);
 	expect(flat).toContain(
 		"Exit 3 leaves the rebase stopped on real conflicts: dispatch one agent",

@@ -109,11 +109,16 @@ test("auto reconciles an idle worker's change with the helper before keeping the
 	const auto = readFileSync(
 		join(import.meta.dir, "../../skills/delivery/workflows/auto.md"),
 		"utf8",
+	);
+	expect(auto).toContain("reference/auto-fan-out.md");
+	const fanOut = readFileSync(
+		join(import.meta.dir, "../../skills/delivery/reference/auto-fan-out.md"),
+		"utf8",
 	)
 		.replaceAll('"${FACTORY_ROOT}/scripts/', "scripts/")
 		.replaceAll('.ts"', ".ts");
-	expect(auto).toContain(IDLE_RECONCILE_INVOCATION);
-	const flat = auto.replace(/\s+/g, " ");
+	expect(fanOut).toContain(IDLE_RECONCILE_INVOCATION);
+	const flat = fanOut.replace(/\s+/g, " ");
 	expect(flat).toContain(
 		"Exit 0 means its open change is the worker's own: set the key to `[executing]` with that change",
 	);

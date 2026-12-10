@@ -192,6 +192,23 @@ const deliveryOrchestration = read(
 const deliveryWorkItemChoice = read(
 	"../skills/delivery/reference/work-item-choice.md",
 );
+const deliveryRef = (name: string) => {
+	const path = join(
+		import.meta.dir,
+		"..",
+		"..",
+		"skills",
+		"delivery",
+		"reference",
+		name,
+	);
+	expect(existsSync(path), `missing bundled reference ${path}`).toBe(true);
+	return readFileSync(path, "utf8");
+};
+const autoFanOut = () => deliveryRef("auto-fan-out.md");
+const autoLandAndConflicts = () => deliveryRef("auto-land-and-conflicts.md");
+const ledgerExtensions = () => deliveryRef("ledger-extensions.md");
+const budgetGate = () => deliveryRef("budget-gate.md");
 const setup = read("../skills/delivery/workflows/setup.md");
 const decisionBrief = read("../skills/delivery/reference/decision-brief.md");
 const auto = read("../skills/delivery/workflows/auto.md");
@@ -367,7 +384,9 @@ describe("continuous delivery authorization", () => {
 	});
 
 	test("parallel workers use isolated worktrees and coordinator-owned state", () => {
-		const contract = plain(auto);
+		expect(auto).toContain("`reference/auto-fan-out.md`");
+		const fanOut = autoFanOut();
+		const contract = plain(fanOut);
 		expect(contract).toMatch(/maxParallelWorktrees/i);
 		expect(contract).toMatch(/MAX_PARALLEL_WORKTREES/);
 		expect(contract).toContain(`default ${DEFAULT_MAX_PARALLEL_WORKTREES}`);
@@ -376,7 +395,7 @@ describe("continuous delivery authorization", () => {
 			/Start every worker in the current batch before awaiting any one/i,
 		);
 		expect(contract).toMatch(/coordinator remains the only writer/i);
-		expect(auto).toContain("DELIVERY_WORKER_JOURNAL");
+		expect(fanOut).toContain("DELIVERY_WORKER_JOURNAL");
 		expect(ledger).toContain("### Parallel worker journals");
 		expect(ledger).toMatch(
 			/worker must not search for or\s+mutate the run ledger/i,
@@ -384,12 +403,18 @@ describe("continuous delivery authorization", () => {
 	});
 
 	test("every live workflow and operator doc states the configured worktree cap", () => {
-		for (const document of [auto, deliveryEntries, epicToBacklog, rootReadme]) {
+		const fanOut = autoFanOut();
+		for (const document of [
+			fanOut,
+			deliveryEntries,
+			epicToBacklog,
+			rootReadme,
+		]) {
 			expect(plain(document)).toMatch(/maxParallelWorktrees/i);
 		}
 		expect(delivery).toContain("`reference/entries.md`");
 		for (const document of [
-			auto,
+			fanOut,
 			epicToBacklog,
 			rootReadme,
 			workflowDocs,
@@ -1847,10 +1872,13 @@ describe("board status sync", () => {
 });
 
 describe("auto lands approved, green changes through the land gate", () => {
-	const contract = plain(auto);
+	const autoContract = plain(auto);
 
 	test("auto names the land command, every gate check, and its outcomes", () => {
-		expect(auto).toContain('scripts/forge-provider.ts" land');
+		expect(auto).toContain("`reference/auto-land-and-conflicts.md`");
+		const landDoc = autoLandAndConflicts();
+		const contract = plain(landDoc);
+		expect(landDoc).toContain('scripts/forge-provider.ts" land');
 		for (const check of [
 			/open and not a draft/,
 			/approved by at least one person with every approval rule met/,
@@ -1868,14 +1896,15 @@ describe("auto lands approved, green changes through the land gate", () => {
 			/\| `\[go !N\]` \| Before landing, read the comments on the change again, then land it/,
 		);
 		expect(auto).toContain("reference/next-step-table.md");
-		expect(contract).toMatch(/kind: "archive"/);
-		expect(contract).toMatch(/outside openspec\//);
+		expect(autoContract).toMatch(/kind: "archive"/);
+		expect(autoContract).toMatch(/outside openspec\//);
 		expect(contract).toMatch(/never merge any other way/i);
 	});
 
 	test("every other merge stays a person's", () => {
-		expect(contract).toMatch(/not authorization to merge any other way/);
-		expect(contract).toMatch(
+		const landContract = plain(autoLandAndConflicts());
+		expect(autoContract).toMatch(/not authorization to merge any other way/);
+		expect(landContract).toMatch(
 			/with session tools only, the merge stays the operator's/i,
 		);
 		expect(delivery).toContain("forge-provider.ts land");
@@ -1894,21 +1923,24 @@ describe("auto lands approved, green changes through the land gate", () => {
 });
 
 test("auto closes worker worktrees only through worktree-close", () => {
-	const contract = plain(auto);
-	expect(auto).toContain('scripts/worktree-close.ts" <worktree-path>');
+	const fanOut = autoFanOut();
+	const ext = ledgerExtensions();
+	const contract = plain(fanOut);
+	expect(fanOut).toContain('scripts/worktree-close.ts" <worktree-path>');
 	expect(WORKTREE_CLOSE_INVOCATION).toStartWith(
 		"scripts/worktree-close.ts <worktree-path>",
 	);
 	expect(contract).toMatch(/never remove a worktree any other way/i);
-	for (const doc of [auto, ledger]) {
+	for (const doc of [fanOut, ext]) {
 		expect(doc).toContain("kept worktree <path> for <KEY>: <reasons>");
 	}
-	expect(plain(ledger)).toMatch(/\/delivery status lists every kept worktree/);
+	expect(plain(ext)).toMatch(/\/delivery status lists every kept worktree/);
 });
 
 test("worker worktrees get only the local files the operator confirmed", () => {
-	expect(auto).toContain('scripts/worktree-files.ts" copy <repoRoot> <path>');
-	expect(plain(auto)).toMatch(/Never copy other files into a worktree/);
+	const fanOut = autoFanOut();
+	expect(fanOut).toContain('scripts/worktree-files.ts" copy <repoRoot> <path>');
+	expect(plain(fanOut)).toMatch(/Never copy other files into a worktree/);
 	expect(setup).toContain('scripts/worktree-files.ts" propose "<repoRoot>"');
 	expect(setup).toContain(
 		'scripts/worktree-files.ts" confirm "<repoRoot>" <worktree-files.json>',
@@ -1927,8 +1959,10 @@ test("worker worktrees get only the local files the operator confirmed", () => {
 });
 
 test("auto stops idle workers from their journal heartbeat", () => {
-	const contract = plain(auto);
-	expect(auto).toContain(
+	const fanOut = autoFanOut();
+	const ext = ledgerExtensions();
+	const contract = plain(fanOut);
+	expect(fanOut).toContain(
 		'scripts/worker-watch.ts" <workers-dir> <dispatch.json>',
 	);
 	expect(WORKER_WATCH_INVOCATION).toBe(
@@ -1939,21 +1973,20 @@ test("auto stops idle workers from their journal heartbeat", () => {
 	expect(contract).toMatch(/\[stopped: <reason>\] with the reason worker idle/);
 	expect(contract).toMatch(/ignore anything it writes afterwards/);
 	expect(contract).toMatch(/Its siblings keep running/);
-	expect(plain(ledger)).toMatch(
-		/applies nothing that worker writes afterwards/,
-	);
+	expect(plain(ext)).toMatch(/applies nothing that worker writes afterwards/);
 	expect(referenceDocs).toContain(
 		`\`WORKER_IDLE_MINUTES\` | Minutes without a journal write before auto stops a parallel worker as idle (\`scripts/config.ts\`, default ${DEFAULT_WORKER_IDLE_MINUTES})`,
 	);
 });
 
 test("auto runs workers in the confirmed sandbox and never silently without it", () => {
-	const contract = plain(auto);
-	expect(auto).toContain('scripts/sandbox-run.ts" check <repoRoot>');
-	expect(auto).toContain(
+	const fanOut = autoFanOut();
+	const contract = plain(fanOut);
+	expect(fanOut).toContain('scripts/sandbox-run.ts" check <repoRoot>');
+	expect(fanOut).toContain(
 		'scripts/sandbox-run.ts" run <repoRoot> <path> <state-root> <run-id> <KEY>',
 	);
-	expect(auto).toContain(
+	expect(fanOut).toContain(
 		'scripts/sandbox-run.ts" stop <repoRoot> <run-id> <KEY>',
 	);
 	expect(contract).toMatch(
@@ -2019,17 +2052,19 @@ test("the docs state each level's values from the level table and its fixed floo
 	);
 	expect(plain(delivery)).toMatch(/two level words is a stop/);
 	const contract = plain(auto).replace(/\s+([,;.)])/g, "$1");
+	const fanOut = autoFanOut();
+	const fanOutContract = plain(fanOut).replace(/\s+([,;.)])/g, "$1");
 	expect(contract).toContain(
 		`MAX_REVIEW_ROUNDS, default ${DEFAULT_MAX_REVIEW_ROUNDS}; the run level sets ${LEVEL_SETTINGS.min.maxReviewRounds} at min and ${LEVEL_SETTINGS.max.maxReviewRounds} at max`,
 	);
-	expect(contract).toContain(
+	expect(fanOutContract).toContain(
 		`default ${DEFAULT_MAX_PARALLEL_WORKTREES}; the run level sets ${LEVEL_SETTINGS.min.maxParallelWorktrees} at min and ${LEVEL_SETTINGS.max.maxParallelWorktrees} at max`,
 	);
 	expect(contract).toMatch(
 		/<maxReviewRounds> review rounds without a ready verdict/,
 	);
 	expect(contract).not.toMatch(/Three review rounds/);
-	expect(auto).toContain("DELIVERY_LEVEL=<the run's level>");
+	expect(fanOut).toContain("DELIVERY_LEVEL=<the run's level>");
 	for (const name of [
 		"DELIVERY_LEVEL",
 		"MAX_REVIEW_ROUNDS",
@@ -2392,10 +2427,11 @@ test("the docs describe the reviewer settle check with its real knobs and comman
 		expect(referenceDocs).toContain(`| \`${name}\` |`);
 	}
 	expect(referenceDocs).toContain(`default ${DEFAULT_REVIEW_SETTLE_MINUTES})`);
-	expect(plain(auto).replace(/\s+([,;.)])/g, "$1")).toContain(
+	const landDoc = autoLandAndConflicts();
+	expect(plain(landDoc).replace(/\s+([,;.)])/g, "$1")).toContain(
 		`REVIEW_SETTLE_MINUTES, default ${DEFAULT_REVIEW_SETTLE_MINUTES}`,
 	);
-	expect(plain(auto)).toMatch(/reviewers have settled/);
+	expect(plain(landDoc)).toMatch(/reviewers have settled/);
 	expect(plain(rootReadme)).toMatch(
 		/readiness gave GO, and reviewers have settled/,
 	);
@@ -2412,17 +2448,18 @@ test("the worker and review-round caps are enforced by scripts the docs name", (
 	expect(referenceDocs.replace(/"\$FACTORY_ROOT\/([^"]+)"/g, "$1")).toContain(
 		REVIEW_ROUNDS_ALLOW_INVOCATION,
 	);
-	expect(auto).toContain(
+	const fanOut = autoFanOut();
+	expect(fanOut).toContain(
 		`scripts/config.ts" ready-wave '<keys-json>' <state-root>/workers/<run-id>/dispatch.json <ledger.md>`,
 	);
-	expect(auto.replace(/\s+/g, " ")).toContain(
+	expect(fanOut.replace(/\s+/g, " ")).toContain(
 		`When those reach \`maxAwaitingReview\` (\`MAX_AWAITING_REVIEW\`, default ${DEFAULT_MAX_AWAITING_REVIEW}) it starts no more work`,
 	);
-	expect(plain(auto)).toMatch(/Never raise the limit yourself/);
+	expect(plain(fanOut)).toMatch(/Never raise the limit yourself/);
 	expect(referenceDocs).toContain(
 		`(\`scripts/config.ts\`, default ${DEFAULT_MAX_AWAITING_REVIEW}) |`,
 	);
-	expect(plain(auto)).toMatch(
+	expect(plain(fanOut)).toMatch(
 		/Set a worker's finishedAt when the coordinator reconciles its result or stops it/,
 	);
 	expect(plain(addressComments)).toMatch(
@@ -2944,9 +2981,10 @@ describe("release readiness states the needs-validation gate", () => {
 });
 
 test("auto and the reference say how git on a worker worktree stays safe", () => {
+	const fanOut = autoFanOut();
 	const command = `git ${SAFE_GIT_CONFIG.join(" ")} <command>`;
-	expect(auto.replace(/\s+/g, " ")).toContain(command);
-	expect(plain(auto)).toMatch(
+	expect(fanOut.replace(/\s+/g, " ")).toContain(command);
+	expect(plain(fanOut)).toMatch(
 		/a worker can commit but cannot plant a program for the host to run/,
 	);
 	expect(referenceDocs.replace(/\s+/g, " ")).toContain(
@@ -3083,22 +3121,26 @@ test("address-comments names when to read each reference file it moved out", () 
 
 describe("run spend budget gate", () => {
 	test("the conductor names the budget checkpoint and pause path", () => {
-		expect(delivery).toContain(RUN_SPEND_CHECK_INVOCATION);
-		expect(delivery).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
-		expect(delivery).toContain(RUN_SPEND_RECORD_INVOCATION);
-		expect(delivery).toContain(RUN_SPEND_RAISE_INVOCATION);
-		expect(delivery).toContain(RUN_SPEND_CONFIRM_INVOCATION);
-		expect(delivery).toContain("[paused: budget]");
-		expect(delivery).toMatch(/pause|pauses/);
-		expect(delivery).not.toMatch(/kill the run for budget/i);
-		expect(delivery).toContain("decision brief");
-		expect(delivery).toContain("async-answers.md");
-		expect(delivery).toMatch(/routingProfiling/);
-		expect(auto).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
-		expect(auto).toContain(RUN_SPEND_RECORD_INVOCATION);
-		expect(auto).toContain("[paused: budget]");
+		expect(delivery).toContain("`reference/budget-gate.md`");
+		expect(auto).toContain("`reference/auto-fan-out.md`");
+		const gate = budgetGate();
+		const fanOut = autoFanOut();
+		expect(gate).toContain(RUN_SPEND_CHECK_INVOCATION);
+		expect(gate).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(gate).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(gate).toContain(RUN_SPEND_RAISE_INVOCATION);
+		expect(gate).toContain(RUN_SPEND_CONFIRM_INVOCATION);
+		expect(gate).toContain("[paused: budget]");
+		expect(gate).toMatch(/pause|pauses/);
+		expect(gate).not.toMatch(/kill the run for budget/i);
+		expect(gate).toContain("decision brief");
+		expect(gate).toContain("async-answers.md");
+		expect(gate).toMatch(/routingProfiling/);
+		expect(fanOut).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(fanOut).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(fanOut).toContain("[paused: budget]");
 		expect(deliveryNextStepTable).toContain("raise-ceiling");
-		expect(auto.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
+		expect(fanOut.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
 		expect(ledger).toContain("[paused: budget]");
 		expect(ledger).toMatch(/Not a terminal stop/);
 		expect(deliveryLevels).toContain("budgetMode");
@@ -3566,12 +3608,14 @@ describe("stage trajectory eval", () => {
 	});
 
 	test("sampled retros and after-friction ask never auto-install", () => {
-		expect(auto).toContain('sample-worker-journals.ts" sample');
+		const fanOut = autoFanOut();
+		expect(auto).toContain("`reference/auto-fan-out.md`");
+		expect(fanOut).toContain('sample-worker-journals.ts" sample');
 		expect(plain(auto)).toMatch(/## After friction/);
 		expect(plain(auto)).toMatch(/ask once: what would have made that easier\?/);
 		expect(plain(auto)).toMatch(/Do not use the heavy decision brief/);
 		expect(plain(auto)).toMatch(/do not auto-apply an improve candidate/i);
-		expect(plain(auto)).toMatch(
+		expect(plain(fanOut)).toMatch(
 			/Sampling never installs or edits the live skill/,
 		);
 		expect(plain(auto)).toMatch(/one skippable sentence/);
@@ -3580,13 +3624,14 @@ describe("stage trajectory eval", () => {
 
 	test("pointer briefs and query-before-brief are wired in workflows", () => {
 		const fanOut = read("../skills/delivery/reference/fan-out-brief.md");
+		const autoFanOutDoc = autoFanOut();
 		const orchestration = read("../skills/delivery/reference/orchestration.md");
 		expect(fanOut).toContain("RULED-OUT");
 		expect(fanOut).toContain('scripts/brief-lint.ts" check');
 		expect(plain(fanOut)).toMatch(/pointer-only|paths or URLs/i);
-		expect(auto).toContain('resume-packet.ts" where');
-		expect(auto).toContain('scripts/brief-lint.ts" check');
-		expect(plain(auto)).toMatch(
+		expect(autoFanOutDoc).toContain('resume-packet.ts" where');
+		expect(autoFanOutDoc).toContain('scripts/brief-lint.ts" check');
+		expect(plain(autoFanOutDoc)).toMatch(
 			/DELIVERY_WORKER_JOURNAL[\s\S]{0,120}never read the shared ledger/,
 		);
 		expect(delivery).toContain('resume-packet.ts" where');
