@@ -243,5 +243,3 @@ You are running **/address-comments** for the work item named in the skill argum
    and the **actioned / disputed / skipped** counts written in plain language.
    **STOP.** Never merge, close, or resolve
    threads; a person or the land gate merges.
-
-9. **Invariants.** A passing round leaves the change **draft** under `[addressed !N]`; only Stage 3 dual review may undraft. The factory **never** merges, closes, archives, or resolves threads, and **never** moves the ticket. Every assessed thread received exactly one reply across all re-entries. Every forge read or mutation uses `scripts/forge-provider.ts` with an exact operation; never invent a helper name.

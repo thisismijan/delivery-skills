@@ -1,14 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import {
-	cpSync,
-	existsSync,
-	mkdtempSync,
-	readFileSync,
-	readdirSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 
 setDefaultTimeout(60_000);
@@ -53,8 +44,6 @@ function defaultMaxParallelWorktrees(): number {
 	throw new Error("DEFAULT_MAX_PARALLEL_WORKTREES not found");
 }
 const DEFAULT_MAX_PARALLEL_WORKTREES = defaultMaxParallelWorktrees();
-const HISTORICAL_INDEPENDENCE =
-	process.env.DELIVERY_HISTORICAL_INDEPENDENCE === "1";
 const SKILL_PATH = existsSync(join(ROOT, "SKILL.md"))
 	? join(ROOT, "SKILL.md")
 	: join(ROOT, "delivery-SKILL.proposed.md");
@@ -107,9 +96,8 @@ const SPECS = Object.fromEntries(
 		.filter((f) => f.endsWith(".md"))
 		.map((f) => [f, readFileSync(join(WORKFLOWS, f), "utf8")]),
 );
-const HISTORICAL_FILES = new Set(["NOTES.md", "delivery-orchestrator.md"]);
+const RETIRED_HISTORY_FILES = ["NOTES.md", "delivery-orchestrator.md"];
 const LEGACY_SECTION_EXEMPT = new Set([
-	"delivery-orchestrator.md",
 	"epic-to-backlog.md",
 	"ticket-to-mr.md",
 	"mr-review-to-ready.md",
@@ -297,7 +285,6 @@ describe("source of truth", () => {
 		);
 		expect(SKILL).not.toContain("/Users/");
 		for (const [name, doc] of Object.entries(SPECS)) {
-			if (HISTORICAL_FILES.has(name)) continue;
 			expect([
 				name,
 				doc.includes("/Users/") || doc.includes("delivery-runs"),
@@ -321,17 +308,16 @@ describe("source of truth", () => {
 });
 
 describe("workflow authority", () => {
-	test("Source of truth names live files and marks historical files non-actionable", () => {
+	test("Source of truth names only live files and carries no warning about retired history files", () => {
 		const src = section(SKILL, "## Source of truth");
 		expect(src).toContain("no machine-specific fallbacks");
 		expect(src).toContain("`.delivery/`");
 		expect(src).toContain("routing/");
 		expect(src).toContain("`workflows/auto.md`");
 		expect(src).toContain("`workflows/delivery-ledger.md`");
-		expect(src).toContain("`workflows/NOTES.md`");
-		expect(src).toContain("`workflows/delivery-orchestrator.md`");
-		expect(src).toMatch(/non-actionable/i);
-		expect(src).toMatch(/cannot override/i);
+		for (const name of RETIRED_HISTORY_FILES) expect(src).not.toContain(name);
+		expect(src).not.toMatch(/non-actionable/i);
+		expect(src).not.toMatch(/historical/i);
 		expect(src).toMatch(/conductor/i);
 		expect(src).toMatch(/next-step table|auto\.md/i);
 		expect(src).toMatch(/stage specs/i);
@@ -341,26 +327,61 @@ describe("workflow authority", () => {
 		expect(src).toMatch(/it wins/i);
 	});
 
-	test("historical files carry the non-actionable marker and make no source-of-truth claim", () => {
-		if (HISTORICAL_INDEPENDENCE) return;
-		for (const name of HISTORICAL_FILES) {
-			const doc = spec(name);
-			const head = doc.split("\n").slice(0, 8).join("\n");
-			expect([name, /non-actionable/i.test(head)]).toEqual([name, true]);
-			expect(head).toContain("SKILL.md");
-			expect(head).toMatch(/cannot override/i);
-			expect([name, /are source of truth/i.test(doc)]).toEqual([name, false]);
-			expect(doc).not.toMatch(/Source of truth for stage behavior remains/i);
-			expect(doc).not.toContain("Factory opens ready MRs");
-			expect(doc).not.toMatch(/Runtime host: Claude Code/);
-			expect(doc).not.toContain("Three stage workflows are source of truth");
+	test("neither retired history file exists anywhere under the delivery skill", () => {
+		const present = (readdirSync(ROOT, { recursive: true }) as string[])
+			.map((path) => basename(path))
+			.filter((file) => RETIRED_HISTORY_FILES.includes(file));
+		expect(present).toEqual([]);
+		const loaded = Object.keys(SPECS).filter((name) =>
+			RETIRED_HISTORY_FILES.includes(name),
+		);
+		expect(loaded).toEqual([]);
+	});
+
+	test("no live delivery file names or links to a retired history file", () => {
+		const live: [string, string][] = [
+			["SKILL.md", SKILL],
+			["reference/help.md", HELP],
+			["reference/decision-brief.md", DECISION_BRIEF],
+			["reference/entries.md", ENTRIES],
+			["reference/orchestration.md", ORCHESTRATION],
+			...Object.entries(SPECS),
+		];
+		for (const [name, doc] of live) {
+			for (const hist of RETIRED_HISTORY_FILES) {
+				expect([name, hist, doc.includes(hist)]).toEqual([name, hist, false]);
+			}
 		}
 	});
 
-	test("live files do not defer to historical files for a rule", () => {
+	checkoutOnly("retired history files in checkout documentation", () => {
+		const HISTORY_DIR = join(PACK_ROOT, "docs", "history");
+		const history = (name: string) => {
+			const path = join(HISTORY_DIR, name);
+			expect(existsSync(path)).toBe(true);
+			return readFileSync(path, "utf8");
+		};
+
+		test("history files carry the non-actionable marker and make no source-of-truth claim", () => {
+			for (const name of RETIRED_HISTORY_FILES) {
+				const doc = history(name);
+				const head = doc.split("\n").slice(0, 8).join("\n");
+				expect([name, /non-actionable/i.test(head)]).toEqual([name, true]);
+				expect(head).toContain("SKILL.md");
+				expect(head).toMatch(/cannot override/i);
+				expect([name, /are source of truth/i.test(doc)]).toEqual([name, false]);
+				expect(doc).not.toMatch(/Source of truth for stage behavior remains/i);
+				expect(doc).not.toContain("Factory opens ready MRs");
+				expect(doc).not.toMatch(/Runtime host: Claude Code/);
+				expect(doc).not.toContain("Three stage workflows are source of truth");
+			}
+		});
+	});
+
+	test("live files make no stale claim that the three stage files are the source of truth", () => {
 		const live: [string, string][] = [
 			["SKILL.md", SKILL],
-			...Object.entries(SPECS).filter(([name]) => !HISTORICAL_FILES.has(name)),
+			...Object.entries(SPECS),
 		];
 		for (const [name, doc] of live) {
 			expect([
@@ -370,14 +391,6 @@ describe("workflow authority", () => {
 			expect(doc).not.toMatch(
 				/Source of truth for stage behavior remains the three stage files/i,
 			);
-			for (const hist of HISTORICAL_FILES) {
-				const escaped = hist.replace(".", "\\.");
-				const defer = new RegExp(
-					`(?:follow|load|run|obey|source of truth)[^.\n]{0,80}${escaped}|${escaped}[^.\n]{0,80}(?:source of truth|is actionable)`,
-					"i",
-				);
-				expect([name, hist, defer.test(doc)]).toEqual([name, hist, false]);
-			}
 		}
 	});
 });
@@ -497,87 +510,6 @@ describe("human decision context", () => {
 	});
 });
 
-const CONTRADICTED_NOTES = `# NOTES — contradicted historical file
-
-Three stage workflows are source of truth.
-Factory opens ready MRs.
-Runtime host: Claude Code.
-Tickets may consume ~50% of a session context.
-Invalid ledger tag: \`[ready bogus]\`.
-`;
-
-const CONTRADICTED_ORCHESTRATOR = `# Workflow: delivery-orchestrator
-
-Source of truth for stage behavior remains the three stage files; if they
-disagree with this conductor, fix this file.
-Invalid ledger tag: \`[stopped:contradicted]\`.
-`;
-
-if (!HISTORICAL_INDEPENDENCE) {
-	checkoutOnly("live contracts independent of historical wording", () => {
-		test("the suite passes when historical files contradict live rules", async () => {
-			const dest = mkdtempSync(join(tmpdir(), "delivery-authority-"));
-			try {
-				const packRoot = join(import.meta.dir, "..", "..", "..");
-				for (const name of ["README.md", "install.sh"]) {
-					cpSync(join(packRoot, name), join(dest, name));
-				}
-				cpSync(join(packRoot, "skills"), join(dest, "skills"), {
-					recursive: true,
-				});
-				cpSync(join(packRoot, "factory"), join(dest, "factory"), {
-					recursive: true,
-				});
-				cpSync(join(packRoot, "adapters"), join(dest, "adapters"), {
-					recursive: true,
-				});
-				cpSync(join(packRoot, "docs"), join(dest, "docs"), { recursive: true });
-				writeFileSync(
-					join(dest, "skills", "delivery", "workflows", "NOTES.md"),
-					CONTRADICTED_NOTES,
-				);
-				writeFileSync(
-					join(
-						dest,
-						"skills",
-						"delivery",
-						"workflows",
-						"delivery-orchestrator.md",
-					),
-					CONTRADICTED_ORCHESTRATOR,
-				);
-				const proc = Bun.spawn(
-					[
-						process.execPath,
-						"test",
-						join(import.meta.dir, "delivery-specs.test.ts"),
-					],
-					{
-						cwd: packRoot,
-						env: {
-							...process.env,
-							DELIVERY_SKILL_ROOT: join(dest, "skills", "delivery"),
-							DELIVERY_SKILLS_ROOT: join(dest, "skills"),
-							DELIVERY_HISTORICAL_INDEPENDENCE: "1",
-							BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
-						},
-						stdout: "pipe",
-						stderr: "pipe",
-					},
-				);
-				const [stdout, stderr, exitCode] = await Promise.all([
-					new Response(proc.stdout).text(),
-					new Response(proc.stderr).text(),
-					proc.exited,
-				]);
-				expect(exitCode, `${stdout}\n${stderr}`).toBe(0);
-			} finally {
-				rmSync(dest, { recursive: true, force: true });
-			}
-		});
-	});
-}
-
 describe("durable ledger writer", () => {
 	const STORE = readFileSync(join(FACTORY_SCRIPTS, "ledger-store.ts"), "utf8");
 
@@ -684,7 +616,7 @@ describe("ledger vocabulary", () => {
 	const docs: [string, string][] = [
 		["SKILL.md", SKILL],
 		["reference/entries.md", ENTRIES],
-		...Object.entries(SPECS).filter(([name]) => !HISTORICAL_FILES.has(name)),
+		...Object.entries(SPECS),
 	];
 	for (const [name, doc] of docs) {
 		test(`${name} uses only ledger status tags`, () => {
@@ -1039,11 +971,7 @@ describe("hard rules survive", () => {
 	});
 
 	for (const [name, doc] of Object.entries(SPECS)) {
-		if (
-			name === "delivery-ledger.md" ||
-			HISTORICAL_FILES.has(name) ||
-			LEGACY_SECTION_EXEMPT.has(name)
-		)
+		if (name === "delivery-ledger.md" || LEGACY_SECTION_EXEMPT.has(name))
 			continue;
 		test(`${basename(name)} has Never, Terminal stops, and Ledger writes sections`, () => {
 			expect(doc).toContain("\n## Never\n");
@@ -1063,10 +991,6 @@ describe("approval-gated self-improvement", () => {
 	test("candidates and versions live under the state root", () => {
 		expect(improve).toContain(CANDIDATES);
 		expect(improve).toContain(VERSIONS);
-		if (!HISTORICAL_INDEPENDENCE) {
-			expect(spec("NOTES.md")).toContain(CANDIDATES);
-			expect(spec("NOTES.md")).toContain(VERSIONS);
-		}
 		expect(section(SKILL, "## Source of truth")).toContain("`.delivery/`");
 		expect(section(SKILL, "## Source of truth")).toContain(
 			"never beside the installed skill",
@@ -2515,7 +2439,6 @@ describe("the conductor accepts the on-disk max review handoff", () => {
 	const HANDOFF_DOCS: Array<[string, string]> = [
 		["workflows/mr-review-to-ready.md", spec("mr-review-to-ready.md")],
 		["reference/entries.md", ENTRIES],
-		["workflows/NOTES.md", spec("NOTES.md")],
 	];
 	const CONVERSATION_ONLY = /same[ -]conversation|this conversation/i;
 	// A table row, list item, or paragraph is one claim; split before flattening
@@ -2527,7 +2450,6 @@ describe("the conductor accepts the on-disk max review handoff", () => {
 			.filter((claim) => CONVERSATION_ONLY.test(claim));
 	for (const [name, doc] of HANDOFF_DOCS) {
 		test(`${name} never limits the max handoff to the same conversation`, () => {
-			if (HISTORICAL_INDEPENDENCE && name === "workflows/NOTES.md") return;
 			const text = flat(doc);
 			expect(text).toContain(".review/mr-<iid>/");
 			expect(text).not.toMatch(/\*\*Same conversation\*\* must hold/i);
