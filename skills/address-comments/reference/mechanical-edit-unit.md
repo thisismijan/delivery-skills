@@ -11,8 +11,7 @@ bun "${FACTORY_ROOT}/scripts/apply-mechanical-edit.ts" "<reviewDir>/mechanical-e
 Incomplete or free-text comments are not a unit. Persist the JSON plan. The
 units it proves are listed in `$FACTORY_ROOT/reference/mechanical-edit.md`;
 the helper's verdict decides. When `apply` is `script`, the helper already
-wrote the files. Persist that skip with `record-skip.ts` naming `implementer`,
-then refresh `routing-scorecard.ts`. The scorecard counts avoided workers. It
-never estimates tokens saved. Otherwise dispatch the worker step 6 names for
+wrote the files. Persist that skip with `record-skip.ts` naming `implementer`.
+It never estimates tokens saved. Otherwise dispatch the worker step 6 names for
 that class. Either way, the green gate, lint, and typecheck still run, and the
 formatting, spec, and commit rules of step 6 still apply.

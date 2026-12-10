@@ -8,12 +8,13 @@ Resolve this SKILL.md to its real path, then load the first existing runtime:
 `$DELIVERY_FACTORY_ROOT/RUNTIME.md`, and export `FACTORY_ROOT` as it says.
 For a named subagent, follow `$FACTORY_ROOT/agents/<name>.md`; never invent a cheaper substitute prompt.
 Load the SDLC constitution (`SDLC-CONSTITUTION.md` beside the delivery skill).
-It outranks this skill. Verify with
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" preflight`.
-If `.delivery/runs/<id>.run-contract.json` exists, or the ledger records
-`continuous-delivery: yes`, check it before mutating:
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" check <run-contract.json> address-comments <work-item-key>`.
-Non-zero exit is a terminal stop. Do not add scope the frozen plan does not name.
+It outranks this skill. Before any write, run the stage preflight
+(constitution, run contract, mutation gate, work-item provider):
+`bun "${FACTORY_ROOT}/scripts/stage-preflight.ts" address-comments "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json" [--contract <run-contract.json>] --ticket <work-item-key>`.
+Pass `--contract` when `.delivery/runs/<id>.run-contract.json` exists or the
+ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
+a terminal stop; a missing work-item configuration stops with `/delivery init`.
+Do not add scope the frozen plan does not name.
 
 You are running **/address-comments** for the work item named in the skill arguments (`<work-item-key>`), on the MR `/execute` **already opened** for this ticket's spec branch after a satisfied holdout review. This stage **never** opens one. Take the steps in sequence. Gate exit codes and script verdicts decide; your own reading never overrides them. `reference/` paths are relative to this skill's folder.
 
@@ -31,14 +32,7 @@ You are running **/address-comments** for the work item named in the skill argum
 - **Subagents only judge or edit; YOU do all forge, git, and work-item I/O.** The read-only `comment-assessor` (tools: `Read, Grep, Glob`; no `Bash`, no MCP) returns one JSON verdict, raw input to a parser that **fails closed**. Never accept a subagent's prose ("I replied / classified / resolved the thread") as having happened.
 - **Fail closed:** an ambiguous change match, a malformed classification verdict, a failed cumulative gate, or exhausted fix attempts → stop + escalate, leaving the MR unblessed and posting no "passed" work-item note.
 - **The factory NEVER merges or closes a merge request via the forge provider, and NEVER moves the ticket here.** The ticket stays in review. Its only work-item write is the single summary note at the end.
-- **Mutation boundary.** Run `canStartStage` with the runtime's mutation-guard identifier before any write:
-  ```
-  bun "${FACTORY_ROOT}/scripts/stage-gating.ts" address-comments "${FACTORY_ROOT}/runtime-manifest.json"
-  ```
-  Non-zero exit → **stop**. A runtime without an enforceable mutation boundary cannot start this stage.
-- **Confirmed provider.** Before reading or writing the selected work item, run
-  `bun "${FACTORY_ROOT}/scripts/work-item-config.ts" check "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json"`.
-  Missing or stale selection stops with `/delivery init`; never infer one.
+- **Confirmed provider.** Never infer one.
 
 ## Steps, in order
 
@@ -97,7 +91,7 @@ You are running **/address-comments** for the work item named in the skill argum
    `off`). Only when it is exactly `always`, follow **Comment classification**
    in `$FACTORY_ROOT/reference/routing-profiling.md` around the assessor. When
    it is `off`, skip that block; still persist scripted skips with
-   `record-skip.ts` and refresh the scorecard after them. The setting never
+   `record-skip.ts`. The setting never
    changes classification dispatch or weakens a quality gate. Dispatch
    **exactly one** `comment-assessor` subagent with that exact available model.
    Give it the in-scope comments (each with its `commentId` and its

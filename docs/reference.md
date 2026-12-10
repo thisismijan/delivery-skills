@@ -74,6 +74,7 @@ bun "$FACTORY_ROOT/scripts/forge-comments.ts" apply-suggestion <comment.json> <r
 bun "$FACTORY_ROOT/scripts/ticket-structure.ts" <work-item.json>
 bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [flags]
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
+bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -374,6 +375,7 @@ and never changes the margin.
 bun "$FACTORY_ROOT/scripts/papercut.ts" file <repo-root> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs> [--evidence <path>] [--id <id>]
 bun "$FACTORY_ROOT/scripts/papercut.ts" list|group <repo-root> <run-id>
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
+bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -392,6 +394,17 @@ reports.
 `spend` (null when the budget is off), and `contract` (`path` and `hash`, or
 null). The conductor runs it once after ledger reconcile in Phase 1. A
 non-zero exit stops before the mutating stage.
+
+`stage-preflight.ts` is the one check the four stage skills (`draft`,
+`execute`, `address-comments`, and `groom`) run at entry. It
+verifies the live SDLC constitution, runs `canStartStage` against the runtime
+manifest, validates the run contract given by `--contract` (or found by
+`--run-id` under the state root, skipped when absent), and for `draft`,
+`execute`, and `address-comments` requires a confirmed work-item provider. It
+prints one JSON object with `ok`, `stage`, `checks`, and `failures`. Exit 0
+means every check passed, exit 1 means a check failed and the stage must stop,
+and exit 2 means invalid arguments. It does not replace
+`conductor-bootstrap.ts`.
 
 `worker-result-bounds.ts check` validates an advisory worker envelope
 (`summary` ≤ 2 KiB, full JSON ≤ 8 KiB). Pass `--root` for each allowed
@@ -713,9 +726,11 @@ and reports `model`.
 `generate-tasks.ts` writes `tasks.md` from delta spec scenarios. A spec
 without scenarios fails closed.
 
-`record-skip.ts` stores each scripted skipped worker under the run id. The
-scorecard counts those skips beside measured usage and never estimates
-tokens saved. Skip recording does not depend on `ROUTING_PROFILING`.
+`record-skip.ts persist` stores each scripted skipped worker under the run id
+and refreshes that run's `scorecard.json` and `scorecard.md` in the same call,
+printing both the `paths` and the `scorecard` path. The scorecard counts those
+skips beside measured usage and never estimates tokens saved. Skip recording
+and the scorecard refresh do not depend on `ROUTING_PROFILING`.
 
 `ticket-structure.ts` and `ticket-feasibility.ts` skip the draft assessor and
 analyst when the ticket is complete, blocked, oversized, or names

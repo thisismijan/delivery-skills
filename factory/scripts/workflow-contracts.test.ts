@@ -1248,7 +1248,6 @@ describe("bounded recovery and replay safety", () => {
 			groom,
 		]) {
 			expect(skill).toContain("record-skip.ts");
-			expect(skill).toContain("routing-scorecard.ts");
 			expect(plain(skill)).toMatch(/never estimates tokens saved/i);
 		}
 		expect(codeReviewMaxNoLenses).toContain("record-skip.ts");
@@ -1260,6 +1259,64 @@ describe("bounded recovery and replay safety", () => {
 		);
 		expect(plain(rootReadme)).toMatch(/never estimates tokens saved/i);
 		expect(plain(referenceDocs)).toMatch(/never estimates tokens saved/i);
+	});
+
+	test("scripted skips are recorded with one record-skip.ts persist call that also refreshes the scorecard", () => {
+		const skipSources: Record<string, string> = {
+			"skills/draft/SKILL.md": draft,
+			"skills/execute/reference/scripted-edit.md": executeScriptedEdit,
+			"skills/address-comments/SKILL.md": addressComments,
+			"skills/address-comments/reference/empty-scope.md":
+				addressCommentsReference["empty-scope"],
+			"skills/address-comments/reference/mechanical-edit-unit.md":
+				addressCommentsReference["mechanical-edit-unit"],
+			"skills/address-comments/reference/suggestion-apply.md":
+				addressCommentsReference["suggestion-apply"],
+			"skills/groom/SKILL.md": groom,
+			"skills/code-review-max/reference/no-lenses.md": codeReviewMaxNoLenses,
+			"skills/delivery/workflows/release-readiness.md": releaseReadiness,
+			"factory/reference/model-evaluation.md": runtimeModelEvaluation,
+		};
+		for (const [file, text] of Object.entries(skipSources)) {
+			expect(text, file).toContain("record-skip.ts");
+			expect(text, file).not.toContain("routing-scorecard.ts");
+			expect(plain(text), file).not.toMatch(
+				/\b(then|and)\s+refresh\b[^.]{0,40}scorecard/i,
+			);
+		}
+		for (const file of [
+			"skills/draft/SKILL.md",
+			"skills/execute/reference/scripted-edit.md",
+			"skills/address-comments/reference/empty-scope.md",
+			"skills/groom/SKILL.md",
+			"skills/code-review-max/reference/no-lenses.md",
+			"skills/delivery/workflows/release-readiness.md",
+		]) {
+			expect(skipSources[file], file).toContain(
+				'scripts/record-skip.ts" persist',
+			);
+		}
+		const operatorDocs: Record<string, string> = {
+			"docs/reference.md": referenceDocs,
+			"factory/CONVENTIONS.md": conventions,
+		};
+		for (const [file, text] of Object.entries(operatorDocs)) {
+			expect(plain(text), file).toMatch(
+				/record-skip\.ts[\s\S]{0,300}refresh[\s\S]{0,100}scorecard/i,
+			);
+		}
+	});
+
+	test("routing-profiling.md persists scripted skips with record-skip.ts persist when routingProfiling is off and does not ask for a separate scorecard refresh", () => {
+		const text = plain(routingProfiling);
+		const offGuidance = text.slice(
+			text.search(/When routingProfiling is off ?, skip this entire/),
+		);
+		expect(offGuidance).toMatch(/record-skip\.ts persist/);
+		expect(text).not.toMatch(
+			/record-skip\.ts[^.]{0,80}\b(?:and|then)\s+refresh\b[^.]{0,40}scorecard/i,
+		);
+		expect(text).not.toMatch(/refresh the scorecard after those skips/i);
 	});
 
 	test("record-routing persist always supplies an explicit outcome file", () => {
@@ -1322,10 +1379,16 @@ describe("bounded recovery and replay safety", () => {
 });
 
 describe("portable mutation boundaries", () => {
-	test("mutating stage skills reference the stage gate", () => {
-		for (const skill of [execute, delivery, addressComments, draft]) {
-			expect(skill).toContain("canStartStage");
-			expect(skill).toContain("stage-gating.ts");
+	test("the conductor references the stage gate", () => {
+		expect(delivery).toContain("canStartStage");
+		expect(delivery).toContain("stage-gating.ts");
+		expect(delivery).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+		expect(delivery).not.toContain("<runtime-id>");
+	});
+
+	test("mutating stage skills gate through stage-preflight.ts with the runtime manifest", () => {
+		for (const skill of [execute, addressComments, draft]) {
+			expect(skill).toContain("stage-preflight.ts");
 			expect(skill).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
 			expect(skill).not.toContain("<runtime-id>");
 		}
@@ -3350,6 +3413,65 @@ describe("conductor bootstrap", () => {
 			"scripts/conductor-bootstrap.ts",
 		);
 		expect(conventions).toContain("scripts/conductor-bootstrap.ts");
+	});
+});
+
+describe("stage preflight", () => {
+	const PREFLIGHT = '"${FACTORY_ROOT}/scripts/stage-preflight.ts"';
+	const stageSkills: Record<string, string> = {
+		draft,
+		execute,
+		"address-comments": addressComments,
+		groom,
+	};
+
+	test("every stage skill runs stage-preflight.ts for its own stage and keeps the constitution and stop rule", () => {
+		for (const [stage, skill] of Object.entries(stageSkills)) {
+			expect(skill, stage).toContain(`bun ${PREFLIGHT} ${stage} `);
+			expect(skill, stage).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+			expect(skill, stage).toContain("SDLC-CONSTITUTION.md");
+			expect(plain(skill), stage).toMatch(
+				/SDLC constitution[\s\S]{0,200}outranks this skill/i,
+			);
+			expect(plain(skill), stage).toMatch(/non-zero exit/i);
+		}
+	});
+
+	test("stage skills no longer spell out the four separate preflight commands", () => {
+		for (const [stage, skill] of Object.entries(stageSkills)) {
+			expect(skill, stage).toContain("stage-preflight.ts");
+			expect(skill, stage).not.toContain('sdlc-constitution.ts" preflight');
+			expect(skill, stage).not.toContain('sdlc-constitution.ts" check');
+			expect(skill, stage).not.toContain("scripts/stage-gating.ts");
+			expect(skill, stage).not.toContain('work-item-config.ts" check');
+		}
+	});
+
+	test("work-item stages pass the run contract and ticket, and fail closed on a continuous-delivery run", () => {
+		for (const stage of ["draft", "execute", "address-comments"]) {
+			const skill = stageSkills[stage] as string;
+			expect(skill, stage).toContain("--contract");
+			expect(skill, stage).toContain("--ticket");
+			expect(skill, stage).toContain(".delivery/runs/<id>.run-contract.json");
+			expect(plain(skill), stage).toMatch(/continuous-delivery: yes/);
+			expect(skill, stage).toContain("/delivery init");
+		}
+	});
+
+	test("groom runs the preflight on the target repository without invoking git", () => {
+		expect(groom).toContain(`bun ${PREFLIGHT} groom "<repoRoot>" `);
+		expect(groom).not.toContain("git rev-parse");
+		const scriptAllowlist =
+			groom.split("\n").find((line) => line.includes("is here ONLY")) ?? "";
+		expect(scriptAllowlist).toContain("stage-preflight.ts");
+		expect(scriptAllowlist).toContain("record-skip.ts");
+	});
+
+	test("operator docs and conventions name it beside the conductor bootstrap", () => {
+		for (const text of [referenceDocs, conventions]) {
+			expect(text).toContain("scripts/stage-preflight.ts");
+			expect(text).toContain("scripts/conductor-bootstrap.ts");
+		}
 	});
 });
 

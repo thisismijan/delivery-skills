@@ -1,0 +1,11 @@
+{
+  "workItemKey": "LOCAL-3",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/sdlc-constitution.ts",
+    "factory/scripts/stage-gating.ts",
+    "factory/scripts/work-item-config.ts",
+    "factory/scripts/record-skip.ts",
+    "factory/scripts/routing-scorecard.ts"
+  ]
+}
