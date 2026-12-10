@@ -2,9 +2,7 @@
 
 ## Purpose
 Keep the groom and draft skills from starting a full run when the operator only asked a question, by stating in each description what must not start it and confirming a run before anything tracked is written.
-
 ## Requirements
-
 ### Requirement: Groom and draft descriptions name what starts them and what must not
 The `description` in the frontmatter of `skills/groom/SKILL.md` and of `skills/draft/SKILL.md` SHALL state what the skill does, then a sentence starting `Use when` that says what starts it, then a sentence starting `Not for` that says what must not start it. Each `Not for` sentence SHALL contain the words `a question about what a ticket means`. Neither description SHALL contain an em dash or an en dash in these two sentences.
 
@@ -94,3 +92,12 @@ its sibling `SKILL.md` when the host does not offer the command.
 - **GIVEN** `/delivery auto` running under the plugin
 - **WHEN** it reaches the draft stage
 - **THEN** the conductor starts `/draft` from `../draft/SKILL.md` with the same arguments
+
+### Requirement: Skill frontmatter descriptions stay within the always-on pack budget
+All eight skills in the pack (`address-comments`, `code-review-max`, `delivery`, `draft`, `execute`, `groom`, `mr-review`, and `openspec-archive`) SHALL carry concise frontmatter `description` values that satisfy every portable-metadata, trigger (`Use when`), and non-trigger (`Not for`) rule while keeping each individual description at or below 280 characters and the combined description length across all eight skills at or below 1,600 characters.
+
+#### Scenario: Pack-wide description budget and contracts pass
+- **GIVEN** the frontmatter `description` values of all eight `skills/*/SKILL.md` files in the pack
+- **WHEN** the skill metadata and workflow contract tests run
+- **THEN** every skill passes `skillMetadataIssues` and its trigger and non-trigger contract rules, each description is at most 280 characters, and the total description character count across all eight skills is at most 1,600 characters
+

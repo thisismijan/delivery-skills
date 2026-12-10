@@ -3,9 +3,7 @@
 ## Purpose
 
 Keeps diagnostic routing profiling off unless an operator is collecting evidence, and bounds review spend without weakening live model selection or quality gates.
-
 ## Requirements
-
 ### Requirement: Diagnostic routing profiling is opt-in
 
 The factory SHALL default diagnostic routing profiling to off. It SHALL run a
@@ -419,8 +417,7 @@ When `/execute` reaches implementation and `apply-mechanical-edit.ts` reports `a
 
 ### Requirement: A scripted skip is recorded as an avoided worker
 
-When a factory command does not dispatch a named worker because a script
-already proved the outcome, it SHALL persist a skip record naming that
+When a factory command does not dispatch a named worker because a script already proved the outcome, it SHALL persist a skip record naming that
 worker and a human reason. The record SHALL NOT include token, cost, or
 wall-time estimates. Persistence SHALL refuse an unknown worker name or a
 duplicate skip id for the same run.
@@ -452,14 +449,33 @@ and no routing observations SHALL still produce a scorecard.
 
 ### Requirement: Skip recording does not depend on diagnostic profiling
 
-Skip persist and the avoided-worker scorecard line SHALL run when
-`routingProfiling` is `off`. Turning profiling `always` SHALL NOT change
-which workers are skipped.
+`factory/scripts/record-skip.ts` SHALL expose `persistSkipWithScorecard` and a combined CLI command `scripts/record-skip.ts persist <routing-root> <run-id> <skips.json>` that saves the validated skip batch and refreshes `<routing-root>/<run-id>/scorecard.json` and `<routing-root>/<run-id>/scorecard.md` via `factory/scripts/routing-scorecard.ts` in the same call. Both skip persistence and scorecard refresh SHALL run when `routingProfiling` is `off`, SHALL include existing routing observations for that run when present, and SHALL state that token savings are not estimated without inventing token or cost figures. Invalid input, unknown workers, hostile path segments, or duplicate skip ids SHALL fail closed before writing any scorecard file. Turning profiling `always` SHALL NOT change which workers are skipped. Stage skills and references that record scripted skips SHALL invoke `record-skip.ts persist` as a single command.
 
-#### Scenario: Profiling off still records skips
-- **WHEN** a scripted skip fires and `routingProfiling` is `off`
-- **THEN** the skip record is still persisted
-- **AND** the scorecard still counts it
+#### Scenario: Profiling off persists skips and refreshes the scorecard in one call
+
+- **GIVEN** `ROUTING_PROFILING` is `off` or unset and a run has no routing observations
+- **WHEN** `record-skip.ts persist <routing-root> <run-id> <skips.json>` runs
+- **THEN** the skip record is persisted under `<routing-root>/<run-id>/skips/`
+- **AND** `<routing-root>/<run-id>/scorecard.json` and `<routing-root>/<run-id>/scorecard.md` are written in the same call with the avoided-worker count and `Token savings are not estimated.`
+- **AND** stdout prints JSON containing both `paths` and `scorecard`
+
+#### Scenario: Combined skip command preserves existing routing observations in the scorecard
+
+- **GIVEN** `<routing-root>/<run-id>/` already holds a persisted routing observation
+- **WHEN** `record-skip.ts persist <routing-root> <run-id> <skips.json>` runs
+- **THEN** the refreshed scorecard counts both the existing observation's measured usage and the newly recorded skipped worker
+- **AND** the scorecard files are not treated as routing observations by `loadObservations`
+
+#### Scenario: Invalid or duplicate skip input fails closed without updating the scorecard
+
+- **WHEN** `record-skip.ts persist` receives an unknown worker, a hostile skip id or run id, or a duplicate skip id for the same run
+- **THEN** it exits non-zero
+- **AND** it does not write or overwrite the scorecard for that failed call
+
+#### Scenario: Stage skills record scripted skips with the combined command
+
+- **WHEN** the pack contract suite checks stage skills, references, and operator docs
+- **THEN** `skills/draft/SKILL.md`, `skills/execute/reference/scripted-edit.md`, `skills/address-comments/SKILL.md` (with its skip references), `skills/groom/SKILL.md`, `skills/code-review-max/reference/no-lenses.md`, `skills/delivery/workflows/release-readiness.md`, `factory/reference/model-evaluation.md`, `docs/reference.md`, and `factory/CONVENTIONS.md` document or invoke `record-skip.ts` persist as the combined skip-and-scorecard step without estimating tokens saved
 
 ### Requirement: The unscripted mechanical pack matches remaining worker units
 
@@ -667,8 +683,7 @@ files unchanged.
 - **THEN** files remain unchanged and `apply` is `select-model`
 
 ### Requirement: A comment round runs the cumulative gates and no review of its own
-After a round that changed the head, or when a pending marker existed on
-entry, `/address-comments` SHALL run the cumulative tests, lint, and typecheck
+After a round that changed the head, or when a pending marker existed on entry, `/address-comments` SHALL run the cumulative tests, lint, and typecheck
 and SHALL NOT dispatch a holdout reviewer. When the head is unchanged and no
 pending marker existed, it SHALL skip the cumulative gates. Either way it
 SHALL leave the change draft for Stage 3.
@@ -716,8 +731,7 @@ Every focused coverage pass of the max correctness review SHALL use the exact re
 - **AND** the scorecard counts no extra avoided worker for the coverage check
 
 ### Requirement: One review lens runs on a second model family at no extra cost
-When the runtime advertises a live standard model from a different family than
-the usual one, `/code-review-max` SHALL run exactly one lens on it in place of
+When the runtime advertises a live standard model from a different family than the usual one, `/code-review-max` SHALL run exactly one lens on it in place of
 the usual model, keeping the lens count unchanged. When only one family is
 available, every lens SHALL use the usual model. The review output SHALL list
 the model each lens used and why.
@@ -846,3 +860,4 @@ When `DELIVERY_WORKER_JOURNAL` is set, `ticket-feasibility.ts` SHALL refuse, wit
 #### Scenario: Star and plus checkboxes count
 - **WHEN** the Acceptance criteria section holds `* [ ] Given ..., When ..., Then ...` and `+ [x] Given ..., When ..., Then ...`
 - **THEN** both count as criteria and the ticket passes the structural check
+
