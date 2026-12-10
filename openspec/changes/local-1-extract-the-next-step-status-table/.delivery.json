@@ -1,0 +1,13 @@
+{
+  "workItemKey": "LOCAL-1",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/delivery/SKILL.md",
+    "skills/delivery/reference/entries.md",
+    "skills/delivery/reference/next-step-table.md",
+    "skills/delivery/workflows/auto.md",
+    "factory/scripts/next-action.ts",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "factory/skill-size-ceilings.json"
+  ]
+}
