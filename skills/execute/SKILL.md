@@ -213,5 +213,3 @@ before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan 
       ```
       Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at APPROVED.** Never run `/openspec-archive`; it belongs after the human's merge.
     - **`fix`** or **`escalate`** → read `reference/verdict-routes.md`. Neither opens an MR; `escalate` pushes the branch, posts the reason, and stops (NEEDS_HUMAN).
-
-12. **Invariants.** A change exists **only** for review-approved work. The factory **creates draft changes but NEVER merges, archives, closes, or resolves threads**; humans own those. Every forge read or mutation uses `scripts/forge-provider.ts` with an exact operation; never invent a helper name.

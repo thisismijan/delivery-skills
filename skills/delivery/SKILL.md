@@ -34,10 +34,8 @@ Live state belongs to the target repository under `.delivery/` (`runs/`,
 `SDLC-CONSTITUTION.md` (and `sdlc-constitution.json`) is the policy kernel.
 When instructions conflict, it wins, then this conductor, then
 `workflows/auto.md` (the next-step table), then `workflows/delivery-ledger.md`,
-then the current stage spec, then the stage skill. `workflows/NOTES.md` and
-`workflows/delivery-orchestrator.md` are historical and non-actionable; they
-cannot override the constitution, this conductor, the auto next-step table, or
-the current stage specs. Every other file named here is live.
+then the current stage spec, then the stage skill. Every bundled file named
+here is live.
 
 Always read `workflows/delivery-ledger.md`. Read `workflows/auto.md` for `auto`
 and for the Next line every single step ends with. Of the stage specs, read only

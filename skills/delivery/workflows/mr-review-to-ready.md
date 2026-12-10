@@ -2,11 +2,9 @@
 
 Second-line review of a ready merge request: correctness pass, then approach pass,
 optional publish, then optional factory comment-fix loop until the human is
-ready to merge. In the runtime compose `/code-review-max` and `/mr-review`; in
-the runtime compose native `/code-review max` and `/mr-review`. When fixing,
-compose `/address-comments`. Do not reimplement their phases.
-
-Terms: see [`NOTES.md`](../NOTES.md).
+ready to merge. Compose `/code-review-max` (or a host's native
+`/code-review max`) and `/mr-review`. When fixing, compose
+`/address-comments`. Do not reimplement their phases.
 
 ## Loop
 
@@ -43,19 +41,11 @@ Skip this step when a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md`
 already matches the live iid and head SHA. Run it when that artifact is missing
 or stale.
 
-the runtime:
-
 ```
 /code-review-max !<iid>
 ```
 
-the runtime:
-
-```
-/code-review max !<iid>
-```
-
-Example in this runtime: `/code-review-max !740`.
+Or run a host's native `/code-review max !<iid>` when available. Example: `/code-review-max !740`.
 
 Persist findings at `.review/mr-<iid>/<full-head-sha>/max.md`. Do not skip ahead
 to `/mr-review` unless this exact iid and head has a validated max artifact.
@@ -158,8 +148,8 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 | Failure | Fix |
 |---------|-----|
 | Empty / non-numeric iid | Ask for iid; stop |
-| No current max-pass findings in this conversation or in a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md` for the live head | Tell operator to run `/code-review-max !<iid>` in this runtime or native `/code-review max !<iid>` in the runtime; stop |
-| Only the runtime `/code-review` findings exist | Reject them: the lightweight command has no max fan-out or freshness stamp |
+| No current max-pass findings in this conversation or in a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md` for the live head | Tell operator to run `/code-review-max !<iid>` (or a host's native `/code-review max !<iid>` when available); stop |
+| Only lightweight `/code-review` findings exist | Reject them: the lightweight command has no max fan-out or freshness stamp |
 | Correctness marker names another iid or head SHA | Treat it as stale and restart at step 1 |
 | `forge-provider.ts` `read`/`diff` failure or overflow | Report verbatim; stop |
 | address-comments: no open MR / escalate | Stop with factory reason; no fake ready |
@@ -167,22 +157,17 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 
 ## Papercut after one failed recovery
 
-Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
-
-`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
-
-The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for address-comments; do not retry the same action again.
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action, as described in [`../reference/papercut.md`](../reference/papercut.md). Then follow the table's escalation for address-comments; do not retry the same action again.
 
 ## Out of scope
 
 - Creating the MR (see [`ticket-to-mr`](ticket-to-mr.md))
-- Auto-merge, auto-archive, the tracker transitions
+- Auto-merge, auto-archive, tracker transitions
 - Substituting a lightweight review for the max correctness pass or `/mr-review`
 
 ## Implementer notes
 
-1. Enforce ordering: code-review-max → mr-review in this runtime, or native
-   code-review max → mr-review in the runtime. `/mr-review` takes the max
+1. Enforce ordering: `/code-review-max` (or a host's native `/code-review max`) → `/mr-review`. `/mr-review` takes the max
    findings from this conversation or from the verified on-disk
    `.review/mr-<iid>/<full-head-sha>/max.md` matching the live iid and head SHA.
 2. Do not batch `forge-provider.ts` `note` to skip permission prompts; mr-review requires per-note prompts. Never merge, close, or resolve threads.

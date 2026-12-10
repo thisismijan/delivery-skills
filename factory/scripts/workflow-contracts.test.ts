@@ -226,10 +226,6 @@ const releaseReadiness = read(
 const pipelineMonitoring = read(
 	"../skills/delivery/workflows/pipeline-monitoring.md",
 );
-const notes = read("../skills/delivery/workflows/NOTES.md");
-const orchestrator = read(
-	"../skills/delivery/workflows/delivery-orchestrator.md",
-);
 const conventions = read("CONVENTIONS.md");
 const runtime = read("RUNTIME.md");
 const runtimeModelEvaluation = read("reference/model-evaluation.md");
@@ -1453,8 +1449,6 @@ describe("normalized forge workflow commands", () => {
 		["ticket-to-mr", ticketToMr],
 		["mr-review-to-ready", mrReviewToReady],
 		["release-readiness", releaseReadiness],
-		["NOTES", notes],
-		["delivery-orchestrator", orchestrator],
 		["RUNTIME", runtimeFlow],
 		["CONVENTIONS", conventions],
 	] as const;
@@ -3125,37 +3119,88 @@ describe("pipeline diagnosis offload", () => {
 
 describe("papercut reporting", () => {
 	const PAPERCUT_CALL = 'bun "${FACTORY_ROOT}/scripts/papercut.ts" file';
-	const workflows: Record<string, string> = {
-		auto,
-		"ticket-to-mr": ticketToMr,
-		"mr-review-to-ready": mrReviewToReady,
-		"pipeline-monitoring": pipelineMonitoring,
+	const PAPERCUT_HEADING = "## Papercut after one failed recovery";
+	const PAPERCUT_REFERENCE_PATH = join(
+		ROOT,
+		"../skills/delivery/reference/papercut.md",
+	);
+	const PAPERCUT_FLAGS = [
+		"--stage",
+		"--script",
+		"--tried",
+		"--expected",
+		"--actual",
+		"--fix",
+		"--severity",
+	];
+	const papercutReference = () => {
+		expect(existsSync(PAPERCUT_REFERENCE_PATH)).toBe(true);
+		return readFileSync(PAPERCUT_REFERENCE_PATH, "utf8");
+	};
+	const papercutPointer = (body: string) => {
+		const from = body.indexOf(PAPERCUT_HEADING);
+		expect(from).toBeGreaterThanOrEqual(0);
+		const rest = body.slice(from + PAPERCUT_HEADING.length);
+		const next = rest.search(/\n#{2,3} /);
+		return next === -1 ? rest : rest.slice(0, next);
+	};
+	const workflows: Record<string, [string, string]> = {
+		auto: [auto, "a stage auto dispatched"],
+		"ticket-to-mr": [ticketToMr, "execute"],
+		"mr-review-to-ready": [mrReviewToReady, "address-comments"],
+		"pipeline-monitoring": [pipelineMonitoring, "pipeline monitoring"],
 	};
 
-	test("every critical workflow files a papercut after one failed recovery", () => {
-		for (const [name, body] of Object.entries(workflows)) {
-			const flat = plain(body);
-			expect(body, name).toContain(PAPERCUT_CALL);
-			expect(flat, name).toContain("## Papercut after one failed recovery");
-			expect(flat, name).toMatch(/before any second blind retry/);
-			expect(flat, name).toMatch(/no work item, merge request, or forge note/);
-			expect(flat, name).toContain("<state-root>/runs/<run-id>/papercuts/");
+	test("the bundled papercut reference carries the invocation and every rule", () => {
+		const reference = papercutReference();
+		const flat = plain(reference);
+		expect(reference).toContain("# Papercut after one failed recovery");
+		expect(reference).toContain(PAPERCUT_CALL);
+		expect(flat).toContain("<state-root>/runs/<run-id>/papercuts/");
+		expect(flat).toMatch(/before any second blind retry/);
+		expect(flat).toMatch(/no work item, merge request, or forge note/);
+	});
+
+	test("a second blind retry is blocked until a papercut is filed through the shared reference", () => {
+		for (const [name, [body, escalation]] of Object.entries(workflows)) {
+			const pointer = plain(papercutPointer(body));
+			expect(pointer, name).toContain("../reference/papercut.md");
+			expect(pointer, name).toMatch(/before any second blind retry/);
+			expect(pointer, name).toContain(escalation);
 		}
 	});
 
-	test("the call site matches the script's own invocation", () => {
+	test("a recovery that works on the first try needs no papercut", () => {
+		expect(plain(papercutReference())).toMatch(
+			/recovery that works on the first try needs no papercut/,
+		);
+	});
+
+	test("the four recovery-gated workflows do not repeat the papercut command", () => {
+		for (const [name, [body]] of Object.entries(workflows)) {
+			expect(body, name).not.toContain(PAPERCUT_CALL);
+			expect(body, name).not.toContain("--severity");
+		}
+	});
+
+	test("auto keeps its after-friction and sampled-retro subsections under the papercut section", () => {
+		const from = auto.indexOf(PAPERCUT_HEADING);
+		expect(from).toBeGreaterThanOrEqual(0);
+		const rest = auto.slice(from + PAPERCUT_HEADING.length);
+		const next = rest.search(/\n## /);
+		const block = next === -1 ? rest : rest.slice(0, next);
+		const friction = block.indexOf("\n### After friction\n");
+		const retros = block.indexOf("\n### Sampled failure retros\n");
+		expect(friction).toBeGreaterThanOrEqual(0);
+		expect(retros).toBeGreaterThan(friction);
+	});
+
+	test("the shared reference matches the script's own invocation", () => {
+		const reference = papercutReference();
 		expect(PAPERCUT_FILE_INVOCATION.startsWith(PAPERCUT_CALL)).toBe(true);
-		for (const flag of [
-			"--stage",
-			"--script",
-			"--tried",
-			"--expected",
-			"--actual",
-			"--fix",
-			"--severity",
-		]) {
+		for (const flag of PAPERCUT_FLAGS) {
 			expect(PAPERCUT_FILE_INVOCATION).toContain(flag);
-			expect(ticketToMr).toContain(flag);
+			expect(reference).toContain(flag);
 		}
 	});
 
@@ -3179,6 +3224,68 @@ describe("papercut reporting", () => {
 			).replace(" [--evidence <path>]", ""),
 		);
 		expect(referenceDocs).toContain("scripts/papercut.ts");
+	});
+});
+
+describe("live workflow prose", () => {
+	const PLACEHOLDER_GLITCHES: RegExp[] = [
+		/the runtime or the runtime/i,
+		/\ba\s+the runtime/i,
+		/target-repo the runtime/i,
+		/\bin\s+the runtime\s+compose/i,
+		/^the runtime:\s*$/im,
+		/Example in this runtime:/,
+		/a draft-ready the tracker/i,
+		/groom-paths\.ts\*\.md/,
+		/groom-paths\.tstracker-keys\.md/,
+		/Only the runtime/,
+		/\bthe tracker transitions/,
+	];
+	const glitchFree: Record<string, string> = {
+		"epic-to-backlog": epicToBacklog,
+		"ticket-to-mr": ticketToMr,
+		"mr-review-to-ready": mrReviewToReady,
+	};
+
+	test("epic, ticket, and review workflows contain no placeholder glitches", () => {
+		for (const [name, body] of Object.entries(glitchFree)) {
+			const found = PLACEHOLDER_GLITCHES.filter((glitch) => glitch.test(body));
+			expect([name, found]).toEqual([name, []]);
+		}
+	});
+
+	test("review workflow presents the max pass once and keeps the host-native option", () => {
+		const step = textBetween(
+			mrReviewToReady,
+			"### 1. Correctness pass",
+			"### 2. Approach pass",
+		);
+		expect(step.match(/^```/gm)).toHaveLength(2);
+		expect(step.match(/^\/code-review-max !<iid>$/gm)).toHaveLength(1);
+		expect(step).toContain("`/code-review max !<iid>`");
+		expect(plain(mrReviewToReady)).toContain(
+			"Reject them: the lightweight command has no max fan-out or freshness stamp",
+		);
+	});
+});
+
+describe("stage skill trailing invariants", () => {
+	test("execute and address-comments end without a numbered invariants item", () => {
+		for (const [name, body] of [
+			["execute", execute],
+			["address-comments", addressComments],
+		] as const) {
+			const trailing = /^\d+\.\s+\*\*Invariants\.\*\*/m.test(body);
+			expect([name, trailing]).toEqual([name, false]);
+		}
+	});
+
+	test("groom ends without a Step 11 invariants heading", () => {
+		expect(groom).not.toMatch(/^###\s+Step\s+11\s+-\s+Invariants/m);
+	});
+
+	test("code-review-max keeps its Never section", () => {
+		expect(codeReviewMax).toContain("\n## Never\n");
 	});
 });
 
