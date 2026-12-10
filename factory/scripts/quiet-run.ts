@@ -1,5 +1,6 @@
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { scrubCommandOutput } from "./output-scrub";
 import { outputExcerpt } from "./test-gate";
 
 export const QUIET_RUN_USAGE = "quiet-run.ts <log-file> -- <command> [args...]";
@@ -30,7 +31,7 @@ export async function quietRun(
 		new Response(child.stderr).text(),
 		child.exited,
 	]);
-	const output = `${stdout}${stderr}`;
+	const output = scrubCommandOutput(`${stdout}${stderr}`, process.env);
 	await mkdir(dirname(logPath), { recursive: true });
 	const temporary = `${logPath}.${process.pid}.tmp`;
 	await writeFile(temporary, output);

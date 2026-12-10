@@ -124,6 +124,8 @@ describe("checkNotePublication", () => {
 	const B40 = `${B36}cD6e`;
 	const T = {
 		atlassian: `ATATT${"3x"}AbCdEf0123456789_-=xyz`,
+		jfrogRef: `cmVmdG${"tu"}OjAxOjE3OTg3NjE2MDA6A1b2C3d4E5f6`,
+		jfrogKey: `AKC${"p"}8xYz0123456789AbCdEfGhIjKlMnOpQrStUv`,
 		glcbt: `glcbt${"-"}2a_${B36.slice(0, 24)}`,
 		gloas: `gloas${"-"}${B40}`,
 		glrt: `glrt${"-"}${B36.slice(0, 24)}`,
