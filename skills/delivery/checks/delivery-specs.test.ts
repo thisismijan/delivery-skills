@@ -29,21 +29,103 @@ function checkoutOnly(name: string, body: () => void): void {
 	if (IN_CHECKOUT) describe(name, body);
 	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
 }
-function defaultMaxParallelWorktrees(): number {
-	const candidates = [
-		join(SKILLS_ROOT, "..", "factory", "scripts", "config.ts"),
-		join(SKILLS_ROOT, "_factory", "scripts", "config.ts"),
-	];
-	for (const path of candidates) {
-		if (!existsSync(path)) continue;
-		const match = readFileSync(path, "utf8").match(
-			/export const DEFAULT_MAX_PARALLEL_WORKTREES = (\d+);/,
-		);
-		if (match?.[1]) return Number(match[1]);
-	}
-	throw new Error("DEFAULT_MAX_PARALLEL_WORKTREES not found");
+function readExportedString(file: string, name: string): string {
+	const source = readFileSync(join(FACTORY_SCRIPTS, file), "utf8");
+	const doubleQuoted = source.match(
+		new RegExp(`export const ${name} =\\s*("(?:[^"\\\\]|\\\\.)*")`),
+	);
+	if (doubleQuoted?.[1]) return JSON.parse(doubleQuoted[1]) as string;
+	const singleQuoted = source.match(
+		new RegExp(`export const ${name} =\\s*'([^']*)'`),
+	);
+	if (singleQuoted?.[1]) return singleQuoted[1];
+	throw new Error(`Exported string ${name} not found in ${file}`);
 }
-const DEFAULT_MAX_PARALLEL_WORKTREES = defaultMaxParallelWorktrees();
+
+function readExportedNumber(file: string, name: string): number {
+	const source = readFileSync(join(FACTORY_SCRIPTS, file), "utf8");
+	const match = source.match(
+		new RegExp(`export const ${name} =\\s*([0-9]+(?:\\.[0-9]+)?);`),
+	);
+	if (match?.[1]) return Number(match[1]);
+	throw new Error(`Exported number ${name} not found in ${file}`);
+}
+
+// skill-size.ts has zero external dependencies so it can be imported directly
+// in both checkouts and DELIVERY_INSTALL_SKIP_BUN=1 installs without node_modules.
+const skillSize = (await import(join(FACTORY_SCRIPTS, "skill-size.ts"))) as {
+	readCeilings: (path?: string) => Record<string, number>;
+};
+
+const LEDGER_WRITE_INVOCATION = readExportedString(
+	"ledger-store.ts",
+	"LEDGER_WRITE_INVOCATION",
+);
+const LEDGER_RECOVER_INVOCATION = readExportedString(
+	"ledger-store.ts",
+	"LEDGER_RECOVER_INVOCATION",
+);
+const LEDGER_TIME_FORMAT = readExportedString(
+	"ledger-store.ts",
+	"LEDGER_TIME_FORMAT",
+);
+const STAGE3_READINESS_INVOCATION = readExportedString(
+	"stage3-readiness.ts",
+	"STAGE3_READINESS_INVOCATION",
+);
+const NEEDS_VALIDATION_ACK_PHRASE = readExportedString(
+	"needs-validation.ts",
+	"NEEDS_VALIDATION_ACK_PHRASE",
+);
+const NEEDS_VALIDATION_CHECK_INVOCATION = readExportedString(
+	"needs-validation.ts",
+	"NEEDS_VALIDATION_CHECK_INVOCATION",
+);
+const COST_REVIEW_TRENDS_INVOCATION = readExportedString(
+	"cost-review.ts",
+	"COST_REVIEW_TRENDS_INVOCATION",
+);
+
+const DEFAULT_MAX_PARALLEL_WORKTREES = readExportedNumber(
+	"config.ts",
+	"DEFAULT_MAX_PARALLEL_WORKTREES",
+);
+const DEFAULT_BUDGET_MODE = readExportedString(
+	"config.ts",
+	"DEFAULT_BUDGET_MODE",
+);
+const DEFAULT_BUDGET_SOFT_FRACTION = readExportedNumber(
+	"config.ts",
+	"DEFAULT_BUDGET_SOFT_FRACTION",
+);
+const NEXT_ACTION_INVOCATION = readExportedString(
+	"next-action.ts",
+	"NEXT_ACTION_INVOCATION",
+);
+const LOOK_AWAY_INVOCATION = readExportedString(
+	"look-away-metrics.ts",
+	"LOOK_AWAY_INVOCATION",
+);
+const RUN_SPEND_CHECK_INVOCATION = readExportedString(
+	"run-spend.ts",
+	"RUN_SPEND_CHECK_INVOCATION",
+);
+const RUN_SPEND_PREFLIGHT_INVOCATION = readExportedString(
+	"run-spend.ts",
+	"RUN_SPEND_PREFLIGHT_INVOCATION",
+);
+const RUN_SPEND_RECORD_INVOCATION = readExportedString(
+	"run-spend.ts",
+	"RUN_SPEND_RECORD_INVOCATION",
+);
+const RUN_SPEND_RAISE_INVOCATION = readExportedString(
+	"run-spend.ts",
+	"RUN_SPEND_RAISE_INVOCATION",
+);
+const RUN_SPEND_CONFIRM_INVOCATION = readExportedString(
+	"run-spend.ts",
+	"RUN_SPEND_CONFIRM_INVOCATION",
+);
 const SKILL_PATH = existsSync(join(ROOT, "SKILL.md"))
 	? join(ROOT, "SKILL.md")
 	: join(ROOT, "delivery-SKILL.proposed.md");
@@ -54,6 +136,7 @@ const DECISION_BRIEF = readFileSync(
 	"utf8",
 );
 const ENTRIES = readFileSync(join(ROOT, "reference", "entries.md"), "utf8");
+const LEVELS = readFileSync(join(ROOT, "reference", "levels.md"), "utf8");
 const ORCHESTRATION = readFileSync(
 	join(ROOT, "reference", "orchestration.md"),
 	"utf8",
@@ -94,8 +177,17 @@ const EXECUTE_RE_ENTRY = readFileSync(
 	join(SKILLS_ROOT, "execute", "reference", "re-entry.md"),
 	"utf8",
 );
-const FORGE_PROVIDER = 'bun "${FACTORY_ROOT}/scripts/forge-provider.ts"';
-const PROVIDER_NATIVE = /\b(?:gl-mr|gl-note|glab)\b/;
+const EXECUTE_EDGE_CASES = readFileSync(
+	join(SKILLS_ROOT, "execute", "reference", "execution-edge-cases.md"),
+	"utf8",
+);
+const FORGE_PROVIDER = readExportedString(
+	"forge-provider.ts",
+	"FORGE_PROVIDER_INVOCATION",
+);
+const PROVIDER_NATIVE = new RegExp(
+	readExportedString("forge-provider.ts", "PROVIDER_NATIVE_FORGE_REGEX_SOURCE"),
+);
 const SPECS = Object.fromEntries(
 	readdirSync(WORKFLOWS)
 		.filter((f) => f.endsWith(".md"))
@@ -466,6 +558,9 @@ describe("human decision context", () => {
 	});
 
 	test("the brief applies only to real choices and preserves hard gates", () => {
+		expect(SKILL).toContain("## Human decision brief");
+		expect(SKILL).toContain("read and follow `reference/decision-brief.md`");
+		expect(AUTO).toMatch(/Contradictory or unattributable.*remains a stop/is);
 		expect(brief).toMatch(/factory owns simple decisions/i);
 		expect(brief).toMatch(/It does not ask/i);
 		expect(brief).toMatch(/two-way door/i);
@@ -542,17 +637,9 @@ describe("human decision context", () => {
 });
 
 describe("durable ledger writer", () => {
-	const STORE = readFileSync(join(FACTORY_SCRIPTS, "ledger-store.ts"), "utf8");
-
-	function invocation(name: string): string {
-		const match = STORE.match(new RegExp(`export const ${name} = "([^"]+)"`));
-		expect(match?.[1]).toBeTruthy();
-		return match?.[1] ?? "";
-	}
-
 	test("workflows name the writer and recovery commands from the store, and call a conflict a terminal stop", () => {
-		const writeCommand = invocation("LEDGER_WRITE_INVOCATION");
-		const recoverCommand = invocation("LEDGER_RECOVER_INVOCATION");
+		const writeCommand = LEDGER_WRITE_INVOCATION;
+		const recoverCommand = LEDGER_RECOVER_INVOCATION;
 		expect(writeCommand).toContain("ledger-store.ts");
 		expect(recoverCommand).toContain("ledger-store.ts recover");
 		for (const [name, doc] of [
@@ -576,7 +663,7 @@ describe("durable ledger writer", () => {
 	});
 
 	function timeForm(): string {
-		const form = invocation("LEDGER_TIME_FORMAT");
+		const form = LEDGER_TIME_FORMAT;
 		expect(form).toBe("yyyy-mm-ddThh:mm:ssZ");
 		return form;
 	}
@@ -763,6 +850,12 @@ describe("auto", () => {
 		expect(whenToAsk).toMatch(
 			/Agent-owned decisions go in\s+the same log without asking/i,
 		);
+		expect(AUTO.replace(/\s+/g, " ")).toMatch(
+			/not authorization to merge.*accept a release risk.*install an improvement candidate/i,
+		);
+		expect(AUTO.replace(/\s+/g, " ")).toMatch(
+			/never supplies improvement approval/i,
+		);
 	});
 
 	test("ready waves dispatch concurrently in isolated worktrees", () => {
@@ -788,6 +881,10 @@ describe("auto", () => {
 		);
 		expect(fanOut).toContain("DELIVERY_WORKER_JOURNAL");
 		expect(fanOut).toContain("coordinator remains the only writer");
+		expect(LEDGER).toContain("### Parallel worker journals");
+		expect(LEDGER).toMatch(
+			/worker must not search for or\s+mutate the run ledger/i,
+		);
 	});
 
 	test("continuous groom materializes only approved verified stories", () => {
@@ -1049,6 +1146,7 @@ describe("hard rules survive", () => {
 	const rules = [
 		"Never merge via the forge provider",
 		"never close, reopen, or move a ticket backwards",
+		"Never close a change or resolve threads",
 		"Tickets move forward only through `board-status.ts sync`",
 		"Create work items only from approved, verified groom drafts",
 		"Never substitute another review skill",
@@ -1057,9 +1155,10 @@ describe("hard rules survive", () => {
 		"The delivery skill changes only through `improve.md`",
 		"`/openspec-archive` runs only after the product MR is merged",
 	];
+	const normalizedSkill = SKILL.replace(/\s+/g, " ");
 	for (const rule of rules) {
 		test(`the skill keeps: ${rule.split("\n")[0]}`, () => {
-			expect(SKILL).toContain(rule);
+			expect(normalizedSkill).toContain(rule);
 		});
 	}
 
@@ -1572,11 +1671,15 @@ describe("max review contract", () => {
 		expect(CODE_REVIEW_MAX).toContain("resolve standard");
 		expect(CODE_REVIEW_MAX).toContain("exact model identifier");
 		expect(CODE_REVIEW_MAX).toContain("review-fanout.ts");
-		expect(CODE_REVIEW_MAX).toContain("authoritative");
+		expect(CODE_REVIEW_MAX).toMatch(
+			/returned `lenses` array is authoritative/i,
+		);
 		expect(CODE_REVIEW_MAX).toMatch(
 			/Invalid input or a non-zero exit\s+stops the review/i,
 		);
-		expect(CODE_REVIEW_MAX).toMatch(/at most 2 files/);
+		expect(CODE_REVIEW_MAX).toMatch(
+			/small reversible change\*\* touches at most 2 files/i,
+		);
 		expect(CODE_REVIEW_MAX).toMatch(/fewer than 50\s+changed lines/);
 		expect(CODE_REVIEW_MAX).toContain("two-way door");
 		expect(CODE_REVIEW_MAX).toMatch(/run lenses 1 and 2/i);
@@ -1785,22 +1888,14 @@ describe("max review contract", () => {
 describe("ledger resume", () => {
 	const phase0 = section(SKILL, "## Phase 0 — Entry detection");
 
-	function invocation(name: string): string {
-		const STORE = readFileSync(join(FACTORY_SCRIPTS, "next-action.ts"), "utf8");
-		const match = STORE.match(new RegExp(`export const ${name} = "([^"]+)"`));
-		expect(match?.[1]).toBeTruthy();
-		return match?.[1] ?? "";
-	}
-
 	test("Phase 0 routes a bare key to Resume, not a ticket span", () => {
 		expect(classify("ABC-1234")).toBe("Resume");
 		expect(phase0).not.toMatch(/Single ticket\s*\|\s*Stages 2 to 4/);
 	});
 
 	test("Phase 0 names the next-action helper from the script export", () => {
-		const command = invocation("NEXT_ACTION_INVOCATION");
-		expect(command).toContain("next-action.ts");
-		expect(phase0).toContain(command);
+		expect(NEXT_ACTION_INVOCATION).toContain("next-action.ts");
+		expect(phase0).toContain(NEXT_ACTION_INVOCATION);
 	});
 
 	test("an illegal or unknown stop does not write the ledger", () => {
@@ -1812,16 +1907,13 @@ describe("ledger resume", () => {
 
 	test("Entry B resumes from the helper instead of walking Stages 2 to 4", () => {
 		const entryB = section(ENTRIES, "## Entry B — Resume");
-		const command = invocation("NEXT_ACTION_INVOCATION");
-		expect(entryB).toContain(command);
+		expect(entryB).toContain(NEXT_ACTION_INVOCATION);
 		expect(entryB).not.toMatch(/Follow `ticket-to-mr\.md` for the key/);
 		expect(entryB).toMatch(/only that step|selected (action|step)/i);
 	});
 });
 
 describe("stage 3 readiness", () => {
-	const factoryScripts = FACTORY_SCRIPTS;
-
 	test("the ledger and auto table send addressed tickets to review", () => {
 		expect(vocabulary.has(normaliseTag("[addressed !N]"))).toBe(true);
 		const row = nextStepRows().find((line) =>
@@ -1837,7 +1929,7 @@ describe("stage 3 readiness", () => {
 		expect(ADDRESS_COMMENTS).not.toMatch(
 			/`approve`[\s\S]{0,800}glab mr update <mr> --ready/,
 		);
-		expect(ADDRESS_COMMENTS).toMatch(/approve[\s\S]{0,500}draft/i);
+		expect(ADDRESS_COMMENTS).toMatch(/approve[\s\S]{0,400}draft/i);
 	});
 
 	test("address-comments skips duplicate gate work only when the head is unchanged, and leaves review to Stage 3", () => {
@@ -1858,14 +1950,8 @@ describe("stage 3 readiness", () => {
 	});
 
 	test("ship does not treat a conductor-written review row as Stage 3 passing", () => {
-		const helperPath = join(factoryScripts, "stage3-readiness.ts");
-		expect(existsSync(helperPath)).toBe(true);
-		const helper = readFileSync(helperPath, "utf8");
-		const match = helper.match(
-			/export const STAGE3_READINESS_INVOCATION = "([^"]+)"/,
-		);
-		expect(match?.[1]).toBeTruthy();
-		const command = match?.[1] ?? "";
+		const command = STAGE3_READINESS_INVOCATION;
+		expect(command).toBeTruthy();
 		expect(spec("release-readiness.md")).toContain(command);
 		expect(spec("release-readiness.md")).toMatch(
 			/review row (alone|is not enough|cannot stand in)|not (enough|sufficient) to (undraft|stand in)/i,
@@ -1918,6 +2004,7 @@ describe("normalized forge commands", () => {
 		["delivery", SKILL],
 		["execute", EXECUTE],
 		["execute re-entry", EXECUTE_RE_ENTRY],
+		["execute edge cases", EXECUTE_EDGE_CASES],
 		["address-comments", ADDRESS_COMMENTS],
 		["code-review-max", CODE_REVIEW_MAX],
 		["mr-review", MR_REVIEW],
@@ -1935,38 +2022,68 @@ describe("normalized forge commands", () => {
 		expect(EXECUTE).toContain("`reference/re-entry.md`");
 		expect(EXECUTE).toContain(`${FORGE_PROVIDER} create`);
 		expect(EXECUTE).toContain(`${FORGE_PROVIDER} note`);
+		expect(EXECUTE).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+		expect(EXECUTE.replace(/[*`\s]+/g, " ")).toMatch(
+			/never merges?, closes?, or resolves? threads/i,
+		);
 		expect(ADDRESS_COMMENTS).toContain(`${FORGE_PROVIDER} find`);
 		expect(ADDRESS_COMMENTS).toContain(`${FORGE_PROVIDER} set-draft`);
 		expect(ADDRESS_COMMENTS).toContain(`${FORGE_PROVIDER} discussions`);
 		expect(ADDRESS_COMMENTS).toContain(`${FORGE_PROVIDER} reply`);
+		expect(ADDRESS_COMMENTS).toMatch(/One call per thread/i);
 		expect(ADDRESS_COMMENTS).toMatch(/Never.*mark any thread resolved/i);
+		expect(ADDRESS_COMMENTS.replace(/[*`\s]+/g, " ")).toMatch(
+			/never merge, close, or resolve threads/i,
+		);
 	});
 
 	test("review skills keep evidence order, dry-run, and per-note checkpoints", () => {
-		expect(CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} read`)).toBeLessThan(
-			CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} files`),
+		const readAt = CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} read`);
+		const filesAt = CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} files`);
+		const diffAt = CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} diff`);
+		const commitsAt = CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} commits`);
+		expect(readAt).toBeGreaterThan(-1);
+		expect(filesAt).toBeGreaterThan(readAt);
+		expect(diffAt).toBeGreaterThan(filesAt);
+		expect(commitsAt).toBeGreaterThan(diffAt);
+		expect(CODE_REVIEW_MAX).toMatch(/Never review a partial diff/);
+		expect(section(CODE_REVIEW_MAX, "## Never")).toContain(
+			"Treat reviewer consensus as proof.",
 		);
-		expect(CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} files`)).toBeLessThan(
-			CODE_REVIEW_MAX.indexOf(`${FORGE_PROVIDER} diff`),
+		expect(CODE_REVIEW_MAX).toContain(
+			"Do not publish findings through the forge provider.",
 		);
 		const phase1 = MR_REVIEW.slice(
 			MR_REVIEW.indexOf("## Phase 1"),
 			MR_REVIEW.indexOf("## Phase 2"),
 		);
-		expect(phase1.indexOf(`${FORGE_PROVIDER} read`)).toBeLessThan(
-			phase1.indexOf(`${FORGE_PROVIDER} commits`),
-		);
-		expect(phase1.indexOf(`${FORGE_PROVIDER} commits`)).toBeLessThan(
-			phase1.indexOf(`${FORGE_PROVIDER} discussions`),
-		);
-		expect(phase1.indexOf(`${FORGE_PROVIDER} discussions`)).toBeLessThan(
-			phase1.indexOf(`${FORGE_PROVIDER} files`),
-		);
+		const mrReadAt = phase1.indexOf(`${FORGE_PROVIDER} read`);
+		const mrCommitsAt = phase1.indexOf(`${FORGE_PROVIDER} commits`);
+		const mrDiscussionsAt = phase1.indexOf(`${FORGE_PROVIDER} discussions`);
+		const mrFilesAt = phase1.indexOf(`${FORGE_PROVIDER} files`);
+		expect(mrReadAt).toBeGreaterThan(-1);
+		expect(mrCommitsAt).toBeGreaterThan(mrReadAt);
+		expect(mrDiscussionsAt).toBeGreaterThan(mrCommitsAt);
+		expect(mrFilesAt).toBeGreaterThan(mrDiscussionsAt);
 		expect(phase1).not.toContain(`${FORGE_PROVIDER} diff`);
+		expect(MR_REVIEW).toContain(
+			"Do not run `forge-provider.ts` `diff` during this phase",
+		);
+		expect(MR_REVIEW).toContain(`${FORGE_PROVIDER} diff`);
+		expect(MR_REVIEW).toContain(`${FORGE_PROVIDER} anchors`);
 		expect(MR_REVIEW).toContain('"dryRun": true');
+		expect(MR_REVIEW).toContain('must not set `"approved": true`');
+		expect(MR_REVIEW).toContain('"approved": true');
 		expect(MR_REVIEW).toMatch(/three choices:/);
+		expect(MR_REVIEW).toMatch(/summary\.md` first/i);
+		expect(MR_REVIEW).toMatch(
+			/Each `note` call raises its own prompt[\s\S]*If one fails/i,
+		);
 		expect(MR_REVIEW).toMatch(/If one fails, report the failure and stop/);
+		expect(MR_REVIEW).toMatch(/Never merge, close, or resolve threads/);
+		expect(spec("mr-review-to-ready.md")).toContain(`${FORGE_PROVIDER} read`);
 		expect(spec("mr-review-to-ready.md")).toContain("per-note prompts");
+		expect(spec("release-readiness.md")).toContain(`${FORGE_PROVIDER} read`);
 		expect(SKILL).toContain("scripts/forge-provider.ts");
 		expect(SKILL).toContain("forge-provider.ts plan");
 		expect(SKILL).toContain("forge-provider.ts normalize");
@@ -2056,15 +2173,8 @@ describe("look-away metrics in retro", () => {
 	const retro = spec("retro.md");
 
 	function lookAwayCommand(): string {
-		const source = readFileSync(
-			join(FACTORY_SCRIPTS, "look-away-metrics.ts"),
-			"utf8",
-		);
-		const match = source.match(
-			/export const LOOK_AWAY_INVOCATION =\s*"([^"]+)"/,
-		);
-		expect(match?.[1]).toBeTruthy();
-		return match?.[1] ?? "";
+		expect(LOOK_AWAY_INVOCATION).toBeTruthy();
+		return LOOK_AWAY_INVOCATION;
 	}
 
 	function namesCommand(doc: string, command: string): boolean {
@@ -2218,19 +2328,8 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 	const flat = (text: string) =>
 		text.replace(/[*`\n]+/g, " ").replace(/\s+/g, " ");
 
-	function constant(file: string, name: string): string {
-		const source = readFileSync(join(FACTORY_SCRIPTS, file), "utf8");
-		const match = source.match(
-			new RegExp(`export const ${name} =\\s*"([^"]+)"`),
-		);
-		expect(match?.[1]).toBeTruthy();
-		return match?.[1] ?? "";
-	}
-
-	const phrase = () =>
-		constant("needs-validation.ts", "NEEDS_VALIDATION_ACK_PHRASE");
-	const invocation = () =>
-		constant("needs-validation.ts", "NEEDS_VALIDATION_CHECK_INVOCATION");
+	const phrase = () => NEEDS_VALIDATION_ACK_PHRASE;
+	const invocation = () => NEEDS_VALIDATION_CHECK_INVOCATION;
 
 	function around(doc: string, needle: string, radius = 700): string {
 		const windows: string[] = [];
@@ -2261,7 +2360,7 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 
 	test("the ledger page's Approvals rules carry the phrase and the line template from the code", () => {
 		const rules = approvalsRules();
-		const time = constant("ledger-store.ts", "LEDGER_TIME_FORMAT");
+		const time = LEDGER_TIME_FORMAT;
 		expect(rules).toContain(phrase());
 		expect(rules).toContain(
 			`- <${time}> !<iid> — ${phrase()} <id> — <who> — "<operator's words>"`,
@@ -2734,20 +2833,8 @@ describe("cross-run cost trends in retro", () => {
 	const flat = (doc: string) => doc.replace(/\s+/g, " ");
 	const costStep = () => section(retro, "### 11. Review token cost");
 
-	function trendsCommand(): string {
-		const source = readFileSync(
-			join(FACTORY_SCRIPTS, "cost-review.ts"),
-			"utf8",
-		);
-		const match = source.match(
-			/export const COST_REVIEW_TRENDS_INVOCATION =\s*"([^"]+)"/,
-		);
-		expect(match?.[1]).toBeTruthy();
-		return match?.[1] ?? "";
-	}
-
 	test("Step 11 runs the trends command as the script exports it, beside the single-run command", () => {
-		const command = trendsCommand();
+		const command = COST_REVIEW_TRENDS_INVOCATION;
 		expect(command).toContain("cost-review.ts trends");
 		const step = costStep();
 		const [script, ...args] = command.split(" ");
@@ -2985,24 +3072,40 @@ describe("conditional on-demand references for auto, ledger, and conductor", () 
 		expect(boundaries).toContain("`reference/budget-gate.md`");
 		expect(boundaries).toContain("`budgetMode`");
 		expect(SKILL).not.toContain("scripts/run-spend.ts");
+		expect(AUTO).toContain("`reference/auto-fan-out.md`");
 		const gate = budgetGate();
 		for (const expected of [
-			"scripts/run-spend.ts check",
-			"scripts/run-spend.ts preflight-batch",
-			"scripts/run-spend.ts record",
-			"scripts/run-spend.ts raise-ceiling",
-			"scripts/run-spend.ts confirm",
+			RUN_SPEND_CHECK_INVOCATION,
+			RUN_SPEND_PREFLIGHT_INVOCATION,
+			RUN_SPEND_RECORD_INVOCATION,
+			RUN_SPEND_RAISE_INVOCATION,
+			RUN_SPEND_CONFIRM_INVOCATION,
 			"[paused: budget]",
+			"decision brief",
+			"async-answers.md",
 		]) {
 			expect(gate, `budget-gate.md must contain ${expected}`).toContain(
 				expected,
 			);
 		}
-		if (IN_CHECKOUT) {
-			const ceilings = JSON.parse(
-				readFileSync(join(FACTORY_DIR, "skill-size-ceilings.json"), "utf8"),
-			) as Record<string, number>;
-			expect(ceilings["skills/delivery/SKILL.md"]).toBeLessThan(21969);
-		}
+		expect(gate).toMatch(/pause|pauses/);
+		expect(gate).not.toMatch(/kill the run for budget/i);
+		expect(gate).toMatch(/routingProfiling/);
+		const fanOut = autoFanOut();
+		expect(fanOut).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
+		expect(fanOut).toContain(RUN_SPEND_RECORD_INVOCATION);
+		expect(fanOut).toContain("[paused: budget]");
+		expect(fanOut.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
+		expect(nextStepTable()).toContain("raise-ceiling");
+		expect(LEDGER).toContain("[paused: budget]");
+		expect(LEDGER).toMatch(/Not a terminal stop/);
+		expect(LEVELS).toContain("budgetMode");
+		expect(LEVELS).toContain(String(DEFAULT_BUDGET_MODE));
+		expect(LEVELS).toContain(String(DEFAULT_BUDGET_SOFT_FRACTION));
+		expect(DECISION_BRIEF).toContain("Choose phase");
+		const ceilings = skillSize.readCeilings(
+			join(FACTORY_DIR, "skill-size-ceilings.json"),
+		);
+		expect(ceilings["skills/delivery/SKILL.md"]).toBeLessThan(21969);
 	});
 });

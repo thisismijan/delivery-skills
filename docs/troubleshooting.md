@@ -193,9 +193,10 @@ per arm is refused.
 
 ## Skill size check fails
 
-A `SKILL.md` grew past its ceiling in `factory/skill-size-ceilings.json`. Slim
-it, or raise the ceiling with
-`bun scripts/skill-size.ts raise skills/<name>/SKILL.md` in the same change.
+A `SKILL.md`, delivery workflow, subagent prompt, cold-start load budget, or
+`frontmatter:descriptions` grew past its ceiling in
+`factory/skill-size-ceilings.json`. Slim it, or raise the ceiling with
+`bun scripts/skill-size.ts raise <target>` in the same change.
 
 ## Doctor says the Cursor plugin drifted
 
