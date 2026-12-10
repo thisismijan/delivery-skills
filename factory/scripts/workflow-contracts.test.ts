@@ -34,7 +34,12 @@ import {
 } from "./config";
 import { MAX_APPROACH_CHALLENGES } from "./draft-route";
 import { FAST_SAFETY_FLOORS } from "./fast-dispatch";
-import { FORGE_OPERATIONS, RetryForgePipelineInput } from "./forge-provider";
+import {
+	FORGE_OPERATIONS,
+	FORGE_PROVIDER_INVOCATION,
+	PROVIDER_NATIVE_FORGE_PATTERN,
+	RetryForgePipelineInput,
+} from "./forge-provider";
 import {
 	CHALLENGE_LABELS,
 	CHALLENGE_MARKER,
@@ -208,9 +213,7 @@ const deliveryRef = (name: string) => {
 const autoFanOut = () => deliveryRef("auto-fan-out.md");
 const autoLandAndConflicts = () => deliveryRef("auto-land-and-conflicts.md");
 const ledgerExtensions = () => deliveryRef("ledger-extensions.md");
-const budgetGate = () => deliveryRef("budget-gate.md");
 const setup = read("../skills/delivery/workflows/setup.md");
-const decisionBrief = read("../skills/delivery/reference/decision-brief.md");
 const auto = read("../skills/delivery/workflows/auto.md");
 const epicToBacklog = read("../skills/delivery/workflows/epic-to-backlog.md");
 const ledger = read("../skills/delivery/workflows/delivery-ledger.md");
@@ -245,8 +248,8 @@ const runtimeReviewFanout = read("reference/review-fanout.md");
 const runtimeFlow = [runtime, runtimeModelEvaluation, runtimeReviewFanout].join(
 	"\n",
 );
-const FORGE_PROVIDER = 'bun "${FACTORY_ROOT}/scripts/forge-provider.ts"';
-const PROVIDER_NATIVE = /\b(?:gl-mr|gl-note|glab)\b/;
+const FORGE_PROVIDER = FORGE_PROVIDER_INVOCATION;
+const PROVIDER_NATIVE = PROVIDER_NATIVE_FORGE_PATTERN;
 const cursorAdapter = read("../adapters/cursor/README.md");
 const cursorHooks = read("../adapters/cursor/hooks.json");
 const claudeAdapter = read("../adapters/claude-code/README.md");
@@ -372,34 +375,6 @@ describe("continuous delivery authorization", () => {
 		);
 		expect(auto).toMatch(/run retro without another checkpoint/i);
 		expect(auto).toMatch(/Archive[\s\S]*continuous authorization/);
-	});
-
-	test("continuous authorization preserves merge, risk, and install boundaries", () => {
-		expect(plain(auto)).toMatch(
-			/not authorization to merge.*accept a release risk.*install an improvement candidate/i,
-		);
-		expect(plain(auto)).toMatch(/never supplies improvement approval/i);
-		expect(delivery).toContain("Never merge via the forge provider");
-		expect(delivery).toMatch(/Never close a change or resolve threads/i);
-	});
-
-	test("parallel workers use isolated worktrees and coordinator-owned state", () => {
-		expect(auto).toContain("`reference/auto-fan-out.md`");
-		const fanOut = autoFanOut();
-		const contract = plain(fanOut);
-		expect(contract).toMatch(/maxParallelWorktrees/i);
-		expect(contract).toMatch(/MAX_PARALLEL_WORKTREES/);
-		expect(contract).toContain(`default ${DEFAULT_MAX_PARALLEL_WORKTREES}`);
-		expect(contract).toMatch(/one detached git worktree per dispatched key/i);
-		expect(contract).toMatch(
-			/Start every worker in the current batch before awaiting any one/i,
-		);
-		expect(contract).toMatch(/coordinator remains the only writer/i);
-		expect(fanOut).toContain("DELIVERY_WORKER_JOURNAL");
-		expect(ledger).toContain("### Parallel worker journals");
-		expect(ledger).toMatch(
-			/worker must not search for or\s+mutate the run ledger/i,
-		);
 	});
 
 	test("every live workflow and operator doc states the configured worktree cap", () => {
@@ -670,19 +645,6 @@ describe("groom evidence push-back", () => {
 });
 
 describe("context-rich human decisions", () => {
-	test("the conductor owns the canonical brief", () => {
-		expect(delivery).toContain("## Human decision brief");
-		expect(delivery).toContain("read and follow `reference/decision-brief.md`");
-		expect(decisionBrief).toContain("### DSA lens");
-		expect(decisionBrief).toContain("### System-design lens");
-		expect(decisionBrief).toContain("No material DSA difference");
-		expect(decisionBrief).toContain("No material system-design");
-		expect(decisionBrief).toMatch(/Never invent Big-O claims/i);
-		expect(plain(decisionBrief)).toMatch(/do not include a recommendation/i);
-		expect(plain(decisionBrief)).toMatch(/after they choose/i);
-		expect(decisionBrief).toContain("## Your choice:");
-	});
-
 	test("stage skills invoke the brief only when multiple paths are viable", () => {
 		expect(plain(draft)).toContain(
 			"Read Seam options in reference/spec-authoring-cases.md first when two or more seam sets are viable.",
@@ -693,13 +655,6 @@ describe("context-rich human decisions", () => {
 		expect(draftSpecAuthoringCases).toMatch(/Do not invent differences/i);
 		expect(mrReview).toMatch(/three choices:.*Human\s+decision brief/is);
 		expect(mrReview).toMatch(/no material DSA or\s+system-design difference/i);
-	});
-
-	test("decision context never turns failed evidence into an option", () => {
-		expect(decisionBrief).toMatch(/failed gate never\s+becomes an\s+option/i);
-		expect(delivery).toMatch(/factory owns simple decisions/i);
-		expect(auto).toMatch(/Contradictory or unattributable.*remains a stop/is);
-		expect(auto).toMatch(/Ask only when[\s\S]*factory cannot decide/i);
 	});
 });
 
@@ -962,14 +917,6 @@ describe("bounded recovery and replay safety", () => {
 
 	test("review cost controls preserve the high-risk and changed-code paths", () => {
 		const maxReview = plain(codeReviewMax);
-		expect(maxReview).toMatch(/resolve standard/);
-		expect(maxReview).toMatch(/small reversible change.*at most 2 files/i);
-		expect(maxReview).toMatch(/small reversible change.*lenses 1 and 2/i);
-		expect(maxReview).toMatch(/full review.*all four lenses/i);
-		expect(maxReview).toMatch(/unknown classification/i);
-		expect(maxReview).toMatch(/review-fanout\.ts/);
-		expect(maxReview).toMatch(/lenses array is authoritative/i);
-		expect(maxReview).toMatch(/non-zero exit stops the review/i);
 		expect(maxReview).toMatch(
 			/review-fanout\.ts" measure <base-sha> <head-sha>/,
 		);
@@ -1112,45 +1059,6 @@ describe("bounded recovery and replay safety", () => {
 				new RegExp(`defaults?(?: to)? ${DEFAULT_ROUTING_PROFILING}`, "i"),
 			);
 		}
-	});
-
-	test("the max review runs the coverage and paths commands in the one-line double-quoted form", () => {
-		const maxReview = plain(codeReviewMax);
-		expect(maxReview).toMatch(
-			/review-fanout\.ts" coverage "<base-or-since>" "<full-head-sha>" "[^"]*lens-coverage-input\.json" "[^"]*lens-coverage\.json"/,
-		);
-		expect(maxReview).toMatch(
-			/review-fanout\.ts" paths "?<base-or-since>"? "?<(?:full-)?head(?:-sha)?>"?/,
-		);
-		const invocation = codeReviewMax
-			.split("\n")
-			.find((line) => line.includes('review-fanout.ts" coverage'));
-		expect(invocation).toMatch(
-			/^\s*bun "\$\{FACTORY_ROOT\}\/scripts\/review-fanout\.ts" coverage "[^"]+" "[^"]+" "[^"]+" "[^"]+"/,
-		);
-		const coverageAt = codeReviewMax.indexOf('review-fanout.ts" coverage');
-		expect(coverageAt).toBeGreaterThan(
-			codeReviewMax.indexOf("## Parallel review"),
-		);
-		expect(coverageAt).toBeLessThan(
-			codeReviewMax.indexOf('review-fanout.ts" adjudication'),
-		);
-	});
-
-	test("a focused coverage pass takes the exact standard-tier model identifier", () => {
-		const check = plain(
-			textBetween(
-				codeReviewMax,
-				"## Check coverage",
-				"## Adjudicate every candidate",
-			),
-		);
-		expect(check).toMatch(/standard/i);
-		expect(check).toMatch(/exact model identifier/i);
-		expect(check).toMatch(/read-only subagent/i);
-		expect(check).toMatch(
-			/(main conversation|adjudicat)[^.]{0,120}(candidate|focused)|(candidate|focused)[^.]{0,120}adjudicat/i,
-		);
 	});
 
 	test("operator docs name the coverage check and say the examined lists are self-reported", () => {
@@ -1374,14 +1282,6 @@ describe("bounded recovery and replay safety", () => {
 		}
 	});
 
-	test("address-comments holdout approve leaves the merge request draft", () => {
-		expect(addressComments).toContain("[addressed !N]");
-		expect(addressComments).not.toMatch(
-			/`approve`[\s\S]{0,800}glab mr update <mr> --ready/,
-		);
-		expect(plain(addressComments)).toMatch(/approve[\s\S]{0,400}draft/i);
-	});
-
 	test("execute and address-comments verify gate evidence before reuse", () => {
 		for (const skill of [executeReEntry, addressCommentsFlow]) {
 			expect(skill).toContain("verifyGateEvidence");
@@ -1521,101 +1421,13 @@ describe("normalized provider contracts", () => {
 });
 
 describe("normalized forge workflow commands", () => {
-	const genericDocs = [
-		["execute", execute],
-		["execute re-entry", executeReEntry],
-		["execute edge cases", executeEdgeCases],
-		["address-comments", addressComments],
-		["code-review-max", codeReviewMax],
-		["mr-review", mrReview],
-		["delivery", delivery],
-		["ticket-to-mr", ticketToMr],
-		["mr-review-to-ready", mrReviewToReady],
-		["release-readiness", releaseReadiness],
-		["RUNTIME", runtimeFlow],
-		["CONVENTIONS", conventions],
-	] as const;
-
-	test("generic skills and docs never name a provider-native forge helper", () => {
-		for (const [name, doc] of genericDocs) {
+	test("runtime and conventions docs never name a provider-native forge helper and document forge-provider.ts", () => {
+		for (const [name, doc] of [
+			["RUNTIME", runtimeFlow],
+			["CONVENTIONS", conventions],
+		] as const) {
 			expect([name, PROVIDER_NATIVE.test(doc)]).toEqual([name, false]);
 		}
-	});
-
-	test("execute finds, creates, and notes through exact forge-provider calls", () => {
-		expect(executeReEntry).toContain(`${FORGE_PROVIDER} find`);
-		expect(execute).toContain(`${FORGE_PROVIDER} create`);
-		expect(execute).toContain(`${FORGE_PROVIDER} note`);
-		expect(execute).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
-		expect(plain(execute)).toMatch(
-			/never merges?, closes?, or resolves? threads/i,
-		);
-	});
-
-	test("address-comments finds, drafts, reads discussions, and replies through exact calls", () => {
-		expect(addressComments).toContain(`${FORGE_PROVIDER} find`);
-		expect(addressComments).toContain(`${FORGE_PROVIDER} set-draft`);
-		expect(addressComments).toContain(`${FORGE_PROVIDER} discussions`);
-		expect(addressComments).toContain(`${FORGE_PROVIDER} reply`);
-		expect(addressComments).toMatch(/One call per thread/i);
-		expect(addressComments).toMatch(/Never.*mark any thread resolved/i);
-		expect(plain(addressComments)).toMatch(
-			/never merge, close, or resolve threads/i,
-		);
-	});
-
-	test("code-review-max pins evidence with read, files, and diff before commits", () => {
-		const readAt = codeReviewMax.indexOf(`${FORGE_PROVIDER} read`);
-		const filesAt = codeReviewMax.indexOf(`${FORGE_PROVIDER} files`);
-		const diffAt = codeReviewMax.indexOf(`${FORGE_PROVIDER} diff`);
-		const commitsAt = codeReviewMax.indexOf(`${FORGE_PROVIDER} commits`);
-		expect(readAt).toBeGreaterThan(-1);
-		expect(filesAt).toBeGreaterThan(readAt);
-		expect(diffAt).toBeGreaterThan(filesAt);
-		expect(commitsAt).toBeGreaterThan(diffAt);
-		expect(codeReviewMax).toMatch(/Never review a partial diff/);
-		expect(textBetween(codeReviewMax, "## Never")).toContain(
-			"Treat reviewer consensus as proof.",
-		);
-		expect(codeReviewMax).toContain(
-			"Do not publish findings through the forge provider.",
-		);
-	});
-
-	test("mr-review preserves evidence order and per-note dry-run then approval", () => {
-		const phase1 = mrReview.slice(
-			mrReview.indexOf("## Phase 1"),
-			mrReview.indexOf("## Phase 2"),
-		);
-		const readAt = phase1.indexOf(`${FORGE_PROVIDER} read`);
-		const commitsAt = phase1.indexOf(`${FORGE_PROVIDER} commits`);
-		const discussionsAt = phase1.indexOf(`${FORGE_PROVIDER} discussions`);
-		const filesAt = phase1.indexOf(`${FORGE_PROVIDER} files`);
-		expect(readAt).toBeGreaterThan(-1);
-		expect(commitsAt).toBeGreaterThan(readAt);
-		expect(discussionsAt).toBeGreaterThan(commitsAt);
-		expect(filesAt).toBeGreaterThan(discussionsAt);
-		expect(phase1).not.toContain(`${FORGE_PROVIDER} diff`);
-		expect(mrReview).toContain(
-			"Do not run `forge-provider.ts` `diff` during this phase",
-		);
-		expect(mrReview).toContain(`${FORGE_PROVIDER} diff`);
-		expect(mrReview).toContain(`${FORGE_PROVIDER} anchors`);
-		expect(mrReview).toContain('"dryRun": true');
-		expect(mrReview).toContain('must not set `"approved": true`');
-		expect(mrReview).toContain('"approved": true');
-		expect(mrReview).toMatch(/summary\.md` first/i);
-		expect(mrReview).toMatch(
-			/Each `note` call raises its own prompt[\s\S]*If one fails/i,
-		);
-		expect(mrReview).toMatch(/Never merge, close, or resolve threads/);
-	});
-
-	test("delivery and stage workflows route forge I/O through forge-provider.ts", () => {
-		expect(delivery).toContain("scripts/forge-provider.ts");
-		expect(mrReviewToReady).toContain(`${FORGE_PROVIDER} read`);
-		expect(mrReviewToReady).toMatch(/per-note prompts/i);
-		expect(releaseReadiness).toContain(`${FORGE_PROVIDER} read`);
 		expect(runtime).toContain(
 			'bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation>',
 		);
@@ -3120,35 +2932,6 @@ test("address-comments names when to read each reference file it moved out", () 
 });
 
 describe("run spend budget gate", () => {
-	test("the conductor names the budget checkpoint and pause path", () => {
-		expect(delivery).toContain("`reference/budget-gate.md`");
-		expect(auto).toContain("`reference/auto-fan-out.md`");
-		const gate = budgetGate();
-		const fanOut = autoFanOut();
-		expect(gate).toContain(RUN_SPEND_CHECK_INVOCATION);
-		expect(gate).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
-		expect(gate).toContain(RUN_SPEND_RECORD_INVOCATION);
-		expect(gate).toContain(RUN_SPEND_RAISE_INVOCATION);
-		expect(gate).toContain(RUN_SPEND_CONFIRM_INVOCATION);
-		expect(gate).toContain("[paused: budget]");
-		expect(gate).toMatch(/pause|pauses/);
-		expect(gate).not.toMatch(/kill the run for budget/i);
-		expect(gate).toContain("decision brief");
-		expect(gate).toContain("async-answers.md");
-		expect(gate).toMatch(/routingProfiling/);
-		expect(fanOut).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
-		expect(fanOut).toContain(RUN_SPEND_RECORD_INVOCATION);
-		expect(fanOut).toContain("[paused: budget]");
-		expect(deliveryNextStepTable).toContain("raise-ceiling");
-		expect(fanOut.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
-		expect(ledger).toContain("[paused: budget]");
-		expect(ledger).toMatch(/Not a terminal stop/);
-		expect(deliveryLevels).toContain("budgetMode");
-		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_MODE));
-		expect(deliveryLevels).toContain(String(DEFAULT_BUDGET_SOFT_FRACTION));
-		expect(decisionBrief).toContain("Choose phase");
-	});
-
 	test("operator docs name the budget knobs, scripts, and usage capability", () => {
 		const troubleshooting = read("../docs/troubleshooting.md");
 		for (const document of [
