@@ -7,9 +7,9 @@ so the skip is recorded. Write `.review/mr-<iid>/skipped-workers.json` naming
 `review-lens` and persist it even when `routingProfiling` is `off`:
 ```
 bun "${FACTORY_ROOT}/scripts/record-skip.ts" persist "<repo>/.delivery/routing" "review-mr-<iid>" ".review/mr-<iid>/skipped-workers.json"
-bun "${FACTORY_ROOT}/scripts/routing-scorecard.ts" "<repo>/.delivery/routing" "review-mr-<iid>"
 ```
-The scorecard counts avoided workers. It never estimates tokens saved.
+One call also refreshes the scorecard, which counts avoided workers. It never
+estimates tokens saved.
 
 The coverage result then has the status `skipped`, which means no lens ran. Go
 to adjudication with no candidates. It adds no second skipped-worker entry,

@@ -44,8 +44,8 @@ artifacts. Never write `{ "source": "unavailable" }` by hand.
 Persist both exact resolved model identifiers.    When `routingProfiling` is
 `off`, skip this entire profiling, usage-capture, routing-persistence, and
 scorecard block and dispatch the same implementation worker directly. Still
-persist scripted skips with `record-skip.ts` and refresh the scorecard after
-those skips. This
+persist scripted skips with `record-skip.ts persist`. That call also refreshes
+the scorecard. This
 setting only removes diagnostic work; it never changes the live model or
 weakens a quality gate.
 
