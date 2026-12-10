@@ -3,9 +3,7 @@
 ## Purpose
 
 Defines a host-independent installation surface for the skill pack while keeping product-specific setup in optional adapters.
-
 ## Requirements
-
 ### Requirement: Generic installation targets an explicit directory
 The installer SHALL support installing the skills and runtime into an operator-supplied destination without inferring a named host.
 
@@ -64,17 +62,27 @@ SHALL be skipped from an install, with the reason in the skipped test's name.
 - **THEN** it is skipped and its name says it needs a delivery-skills checkout
 
 ### Requirement: Every skill file has a size ceiling
-Each `SKILL.md` in the pack SHALL have a recorded size ceiling. The pack's tests
-SHALL fail, naming the skill, when a skill exceeds its ceiling or has none.
-Raising a ceiling SHALL be an explicit change to the recorded ceilings.
+Every `skills/*/SKILL.md` file, every delivery workflow (`skills/delivery/workflows/*.md`), every subagent prompt (`factory/agents/*.md`), every named cold-start invocation load sum (`cold-start:single-step`, `cold-start:auto`, `cold-start:draft`, `cold-start:execute`, `cold-start:review`), and the aggregate frontmatter description byte sum (`frontmatter:descriptions`) SHALL have a recorded ceiling in `factory/skill-size-ceilings.json`. The size check command (`scripts/skill-size.ts check`) and the pack's tests SHALL fail non-zero, naming each offending file or budget key, when any tracked target exceeds its recorded ceiling, lacks a ceiling, has a stale ceiling for a removed target, or is missing a required cold-start constituent file. Raising or updating a ceiling SHALL be an explicit change made with `scripts/skill-size.ts raise <target>`.
 
-#### Scenario: A skill grows past its ceiling
-- **WHEN** a `SKILL.md` is larger than its recorded ceiling
-- **THEN** the tests fail and name that skill
+#### Scenario: A skill, delivery workflow, subagent prompt, cold-start budget, or frontmatter description sum grows past its ceiling
+- **GIVEN** recorded ceilings for skills, delivery workflows, subagent prompts, cold-start load sums (`single-step`, `auto`, `draft`, `execute`, `review`), and `frontmatter:descriptions`
+- **WHEN** any tracked file or summed budget exceeds its recorded ceiling and `scripts/skill-size.ts check` runs
+- **THEN** the check exits non-zero and names the offending file path or budget key together with its current size, ceiling, and the raise command
 
-#### Scenario: A deliberate raise
-- **WHEN** a change raises one skill's ceiling with the raise command
-- **THEN** the recorded ceilings change in that same change and the tests pass
+#### Scenario: A missing or stale ceiling is reported
+- **GIVEN** a newly added tracked file or budget without an entry in `factory/skill-size-ceilings.json`, or a ceiling entry whose tracked target no longer exists
+- **WHEN** `scripts/skill-size.ts check` runs
+- **THEN** the check exits non-zero and names the untracked target or stale ceiling key
+
+#### Scenario: A deliberate raise updates a file or budget ceiling
+- **GIVEN** a tracked skill, delivery workflow, subagent prompt, cold-start budget, or `frontmatter:descriptions` key
+- **WHEN** `scripts/skill-size.ts raise <target>` runs for that target
+- **THEN** `factory/skill-size-ceilings.json` updates that target's ceiling to its current measured size while leaving all other ceilings unchanged, and `scripts/skill-size.ts check` passes once all targets are within their ceilings
+
+#### Scenario: Fresh install and checkout both pass all locked post-optimization ceilings
+- **GIVEN** the repository checkout and a fresh `install.sh` installation into an explicit skills directory
+- **WHEN** `scripts/skill-size.ts check`, the factory check and test suites, and the installed delivery contract suite run
+- **THEN** every tracked ceiling is locked to its post-optimization byte size, no existing `SKILL.md` ceiling is raised, and all checks and tests pass with zero failures
 
 ### Requirement: The Cursor plugin runs judging agents read-only
 
@@ -144,3 +152,30 @@ SHALL NOT replace an agent of the same name that it did not install.
 - **GIVEN** an agent the pack did not install, with another name
 - **WHEN** the adapter reinstalls
 - **THEN** that agent is unchanged
+
+### Requirement: Skill reference pointers resolve and stage-skill references avoid trivial sub-1-KB files
+Every `reference/<name>.md` pointer inside any `skills/*/SKILL.md` file SHALL resolve to an existing file in that skill's `reference/` directory. Every file under a stage skill's `reference/` directory (`skills/draft/reference/`, `skills/execute/reference/`, `skills/address-comments/reference/`, `skills/code-review-max/reference/`, and `skills/groom/reference/`) SHALL be referenced by its parent `SKILL.md` and SHALL be at least 1,024 bytes so trivial single-rule notes live inline in their parent skill and related rare branches live together in cohesive per-skill reference files.
+
+#### Scenario: Every skill reference pointer resolves cleanly
+- **GIVEN** every `reference/<name>.md` pointer across all `skills/*/SKILL.md` files
+- **WHEN** the pack contract suite checks pointer resolution
+- **THEN** every pointer resolves to an existing file in that skill's `reference/` directory with zero broken pointers
+
+#### Scenario: Stage-skill reference files meet the 1 KB floor and have no orphans
+- **GIVEN** every file under `skills/draft/reference/`, `skills/execute/reference/`, `skills/address-comments/reference/`, `skills/code-review-max/reference/`, and `skills/groom/reference/`
+- **WHEN** the pack contract suite inspects the stage-skill reference layout
+- **THEN** every file is at least 1,024 bytes, every file is referenced by its parent `SKILL.md`, and every per-skill behavioral contract (including inlined single-rule notes and consolidated rare-branch sections) passes
+
+#### Scenario: Lowered skill size ceilings enforce the post-rebalance sizes
+- **GIVEN** the updated `skills/*/SKILL.md` files and `factory/skill-size-ceilings.json`
+- **WHEN** the skill size check and pack test suite run
+- **THEN** every `SKILL.md` fits within its lowered recorded ceiling in `factory/skill-size-ceilings.json`
+
+### Requirement: Contract suites enforce each skill invariant from one canonical source
+Skill and workflow prose contracts SHALL bind to deterministic script exports and single canonical definitions rather than repeating multi-file prose regex assertions across both `factory/scripts/workflow-contracts.test.ts` and `skills/delivery/checks/delivery-specs.test.ts`. Live skill and workflow invariants SHALL live in `skills/delivery/checks/delivery-specs.test.ts` so they run in both checkout and fresh install, while checkout-only doc, runtime, subagent, and provider checks SHALL live in `factory/scripts/workflow-contracts.test.ts`.
+
+#### Scenario: Consolidated contract suites preserve every behavioral invariant
+- **GIVEN** the consolidated contract assertions across `skills/delivery/checks/delivery-specs.test.ts` and `factory/scripts/workflow-contracts.test.ts`
+- **WHEN** the full checkout test suite (`bun run check && bun run test`) and the fresh-install contract suite (`installed-contract-suite.test.ts`) run
+- **THEN** every normalized forge, coverage check, address-comments draft, human decision brief, parallel fan-out, continuous-delivery boundary, review lens-tier, and run-spend budget invariant is enforced from a single canonical source with zero failures
+
