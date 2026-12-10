@@ -138,60 +138,10 @@ publication may wait for its approval, but it does not block deployed
 verification, retro, or improvement preparation for the already-merged product
 change.
 
-**Land.** At `[go !N]`, read the comments on the change again. Then write the
-land input and run, under the run's continuous authorization:
-
-```
-bun "$FACTORY_ROOT/scripts/forge-provider.ts" land <land-input.json>
-```
-
-The input names `ref`, the `headRevision` the GO was given at, `kind`
-(`change`), `ticketKey`, `ledgerPath`, `runContractPath`, `readNoteIds` (every
-comment id readiness read), and `approved: true`. The command re-reads the
-change, its approvals, and its comments, and merges only when all of these
-hold at that one head: open and not a draft; approved by at least one person
-with every approval rule met; the latest pipeline passed; no conflicts; no
-comment readiness did not see; a readiness GO at that head in the ledger;
-`continuous-delivery: yes` in the ledger; a run contract that permits
-`change-land` for the ticket; and reviewers have settled. Reviewers have
-settled when no reviewer comment is waiting for a reply, and either every
-reviewer who commented approved the current head after the last reply, or
-`reviewSettleMinutes` (`REVIEW_SETTLE_MINUTES`, default 30) reviewing
-minutes have passed since the latest of leaving draft, the last push, and
-the last comment. Minutes inside `REVIEW_QUIET_HOURS` do not count, so a
-change that leaves draft overnight waits for the reviewers' morning pass.
-Not settled yet is a `wait` with the time it settles; a reviewer comment with
-no reply, or a forge that cannot report the change's history, approvals, or
-comment times, is a `stop` with a plain reason for the operator. It squash-merges with the head as a guard and
-removes the source branch where the forge supports it. Exit 0 is `landed` with
-the merged revision, 3 is `wait`, and 1 is `stop`; each prints plain reasons.
-Record the decision and reasons in the ledger. `land` runs only through the
-executable adapter; with session tools only, the merge stays the operator's.
-Never set the change to merge when its pipeline succeeds, and never merge any
-other way.
-
-When the only stop reason is "The change has conflicts." (from land or from
-readiness), bring the branch up to date in the change's worktree, checked out
-at the head the stop was read at:
-
-```
-bun "${FACTORY_ROOT}/scripts/branch-update.ts" update <worktree> <branch> <target> <expected-head>
-```
-
-It squashes the change's commits into one, keeping the oldest commit's
-message, rebases that onto the target, and force-pushes with the expected head
-as the lease. Exit 0 needs no agent. Exit 3 leaves the rebase stopped on real
-conflicts: dispatch one agent to resolve the listed files, the
-`conflict-resolver` subagent with the conflicted files and the change's
-OpenSpec change. When its handoff lists anything under **Could not keep**, or
-a conflict marker remains, abort the rebase and stop for a person. Otherwise
-continue the rebase, then run
-`bun "${FACTORY_ROOT}/scripts/branch-update.ts" push <worktree> <branch> <expected-head>`.
-Exit 4 means the remote branch moved since it was read: stop with that reason
-and never push over it. Exit 1 stops with its reason. After a push, set the
-key to `[addressed !N]`, rerun the green gate on the new head and review again; the review scope makes it a
-delta review. Readiness and land then run on the new head; the old GO never
-carries over. Never update the target branch.
+**Land.** At `[go !N]`, or when land or readiness stops solely because the
+change has conflicts, read and follow `reference/auto-land-and-conflicts.md`
+(never merge any other way; with session tools only, the merge stays the
+operator's).
 
 ### Choosing a key
 
@@ -199,132 +149,10 @@ carries over. Never update the target branch.
 - An epic: the keys whose blockers are all merged and that are not done, stopped,
   or handed off.
 - More than one key can start now: automatically fan out the ready wave in
-  batches of at most `maxParallelWorktrees` concurrent worktrees. Read that
-  limit from `bun "${FACTORY_ROOT}/scripts/config.ts"` (`MAX_PARALLEL_WORKTREES`,
-  default 4; the run level sets 2 at `min` and 8 at `max`). Remaining ready keys stay ready-now until the current batch
-  settles, then the coordinator dispatches the next batch.
-  Serial execution is allowed only for a real blocking edge recorded in the
-  approved plan.
-  1. Resolve one absolute shared `DELIVERY_STATE_ROOT` from the primary
-     worktree. The coordinator remains the only writer of the run ledger.
-     Choose the current batch with
-     `bun "${FACTORY_ROOT}/scripts/config.ts" ready-wave '<keys-json>' <state-root>/workers/<run-id>/dispatch.json <ledger.md>`.
-     Before dispatching that batch, run the budget checkpoint in
-     `SKILL.md` **Stage boundaries**, including
-     `scripts/run-spend.ts preflight-batch <repo-root> <run-id> <tiers-json>`
-     in `enforce` mode so a batch that would cross the ceiling pauses with
-     `[paused: budget]` before any agent launches. Auto still honours the hard
-     ceiling. It counts the workers that `dispatch.json` still shows running against
-     `maxParallelWorktrees`, dispatches only the room left, and refuses a key
-     that already has a worker running. It also reads the ledger's open
-     changes, the keys with an MR that is not yet merged, stopped and waiting
-     ones included, and counts each live worker as one more. When those reach
-     `maxAwaitingReview` (`MAX_AWAITING_REVIEW`, default 5) it starts no more
-     work and reports `heldForReview`. Producing changes faster than a person
-     can review them only lengthens the queue. Record a Decision
-     `held <keys>: <n> changes wait for your review (limit <m>)`, keep working
-     the open changes, and when only held keys remain, end the turn as waiting
-     on a person with `/delivery auto <KEY>` as the resume command. Never
-     raise the limit yourself.
-     Reserve only that batch in one compare-and-swap write before dispatch.
-  2. Create one detached git worktree per dispatched key from the recorded base.
-     Keep worktrees outside one another. Never reuse a dirty or occupied path.
-     Use argv-equivalent execution, not a shell-built string:
-     `git worktree add --detach <path> <full-base-sha>`. Then copy the local
-     files the operator confirmed at init with
-     `bun "${FACTORY_ROOT}/scripts/worktree-files.ts" copy <repoRoot> <path>`.
-     It copies nothing when no list was confirmed. A failure stops only that
-     key, naming the file, before any worker starts in it. Never copy other
-     files into a worktree. The worker creates the deterministic ticket branch
-     before its first commit.
-  3. Before the first batch, run
-     `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" check <repoRoot>`. Exit 3
-     means no sandbox was confirmed: dispatch workers as below. Exit 1 means a
-     confirmed sandbox cannot run (malformed file, engine missing, image
-     missing): stop the fan-out once with its reasons. Never fall back to plain
-     worktrees when a sandbox was confirmed. Exit 0 means start each worker as
-     its own background process with
-     `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" run <repoRoot> <path> <state-root> <run-id> <KEY>`
-     instead of `agent.dispatch`. It runs the confirmed worker command in a
-     container that mounts only that worktree, its git data, the state root
-     read-only, the run's journal folder, and the pack read-only. It passes
-     only the confirmed variable names, runs the confirmed setup steps inside
-     the container first, and removes the container when the worker ends.
-     The shared git config, hooks, and info, and the worktree's own git links,
-     are read-only inside it, so a worker can commit but cannot plant a program
-     for the host to run. Run git on a worker's worktree from the coordinator
-     only through the pack's scripts, or as
-     `git -c core.fsmonitor=false -c core.hooksPath=/dev/null <command>`.
-     Otherwise, dispatch one mutating isolated worker per worktree through the
-     runtime's `agent.dispatch` capability. Its command is `/delivery auto <KEY>`, its cwd
-     is that worktree, and its environment includes the shared state root plus
-     `DELIVERY_WORKER_JOURNAL=<state-root>/workers/<run-id>/<key>.md` and
-     `DELIVERY_LEVEL=<the run's level>`, so the worker runs at its
-     coordinator's level. Give it
-     the reserved ledger generation and immutable key row. A worker writes only
-     its own journal through `ledger-store.ts`; it never mutates the run ledger.
-     It writes its journal at every step boundary and immediately before and
-     after any command that may run for minutes, so the journal is its
-     heartbeat.
-  4. Query-before-brief: run
-     `bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>`
-     and read the packet (when present) plus any accepted Lessons before
-     drafting each fan-out brief. Lint the brief with
-     `bun "${FACTORY_ROOT}/scripts/brief-lint.ts" check <brief.md>`; a
-     non-zero exit means that brief is not emitted. Workers with
-     `DELIVERY_WORKER_JOURNAL` set never read the shared ledger for this step.
-     Give each worker the fan-out brief (`reference/fan-out-brief.md`) and forbid merge (the coordinator
-     lands), tracker transitions,
-     sibling worktrees, and work outside its key.
-  5. Start every worker in the current batch before awaiting any one of them.
-     Add each key and its ISO `dispatchedAt` to
-     `<state-root>/workers/<run-id>/dispatch.json`, keeping the entries
-     already there. Set a worker's `finishedAt` when the coordinator
-     reconciles its result or stops it; until then it counts against the cap. While the batch runs, check it with
-     `bun "${FACTORY_ROOT}/scripts/worker-watch.ts" <workers-dir> <dispatch.json>`
-     whenever the coordinator wakes. A worker whose journal has not changed for
-     `workerIdleMinutes` (`WORKER_IDLE_MINUTES`, default 20) is idle: exit 3
-     names it. Cancel that worker if the runtime can; for a sandboxed worker,
-     `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" stop <repoRoot> <run-id> <KEY>`
-     removes its container and so ends its processes. Before choosing its
-     status, find the key's open change with the forge `find` operation for its
-     branch, then run
-     `bun "${FACTORY_ROOT}/scripts/idle-reconcile.ts" <KEY> <journal.md> <find-result.json> [green-gate.json...]`
-     with every green-gate artifact in the worker's review folder. Exit 0
-     means its open change is the worker's own: set the key to `[executing]` with that change's
-     iid, so the next run resumes at review, and record
-     `worker <KEY> idle; kept change <ref> at <head>` in Decisions. Exit 3 means
-     nothing is proven: set its key to
-     `[stopped: <reason>]` with the reason worker idle, and record the minutes in Decisions.
-     Exit 1 stops that key with the helper's reason. Then close its
-     worktree, and ignore anything it writes afterwards. Its siblings keep
-     running. Never restart an idle worker in the same turn.
-     Exit 4 names a finished worker: its journal row ends in a terminal status
-     (`[go !N]`, `[stopped: <reason>]`, or a later one) but its process has not
-     exited. Exit 3 takes precedence, and the JSON lists both. For a finished
-     worker, reconcile its result from its journal, git, and forge as for any
-     settled worker, then end it: cancel it if the runtime can, or for a
-     sandboxed worker
-     `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" stop <repoRoot> <run-id> <KEY>` ends its container.
-     Set its `finishedAt` and close its worktree. Never treat a finished worker as idle or redo its work.
-     Reconcile each result from its journal, git, and forge, not from prose.
-     When `budgetMode` is `report` or `enforce`, after each worker finishes
-     (including idle, cancelled, or settled), append its spend with
-     `scripts/run-spend.ts record <repo-root> <run-id> <tier> [usage-json]`
-     before the next preflight or stage-boundary check. Use the worker's
-     `capture-usage.ts` finish JSON when present; otherwise omit the file for a
-     labelled dispatch estimate. The coordinator is the only spend writer.
-     After the batch settles, apply validated key updates to the run ledger in
-     one coordinator compare-and-swap write, then dispatch the next batch of
-     remaining ready keys. A malformed, missing, or conflicting result stops
-     that key without cancelling successful siblings.
-  6. Append `dispatched <KEY> to <worktree>` for each key. After a worker
-     stops, close its worktree with
-     `bun "${FACTORY_ROOT}/scripts/worktree-close.ts" <worktree-path>`. It removes
-     the folder only when nothing is uncommitted or untracked and the last
-     commit is on a remote branch. Otherwise it keeps the folder and prints why;
-     append `kept worktree <path> for <KEY>: <reasons>` to Decisions. Never
-     remove a worktree any other way, and never force it.
+  isolated worktrees by reading and following `reference/auto-fan-out.md`
+  (wave caps, budget preflight, sandbox, idle/finished reconciliation, and
+  worktree close). Serial execution is allowed only for a real blocking edge
+  recorded in the approved plan.
 - If the runtime cannot dispatch isolated mutating workers, stop once with the
   missing capability and the fan-out commands. Do not silently run an
   independent ready wave sequentially.
@@ -440,15 +268,8 @@ offer that job in one skippable sentence.
 
 ### Sampled failure retros
 
-When worker journals exist under `<state-root>/workers/<run-id>/`, you may
-sample failed or expensive ones mid-run:
-
-```
-bun "${FACTORY_ROOT}/scripts/sample-worker-journals.ts" sample <repo-root> <run-id>
-```
-
-Use the printed paths to file papercuts or Lessons seeds. Sampling never
-installs or edits the live skill (`install` in the plan is always false).
+When worker journals exist under `<state-root>/workers/<run-id>/`, read
+**Sampled failure retros** in `reference/auto-fan-out.md`.
 
 ## Error recovery
 

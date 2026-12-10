@@ -1,0 +1,23 @@
+{
+  "workItemKey": "LOCAL-2",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/delivery/workflows/auto.md",
+    "skills/delivery/workflows/delivery-ledger.md",
+    "skills/delivery/SKILL.md",
+    "skills/delivery/reference/auto-fan-out.md",
+    "skills/delivery/reference/auto-land-and-conflicts.md",
+    "skills/delivery/reference/ledger-extensions.md",
+    "skills/delivery/reference/budget-gate.md",
+    "factory/skill-size-ceilings.json",
+    "factory/scripts/trajectory-fixtures/land-through-gate.json",
+    "factory/scripts/trajectory-fixtures/query-before-dispatch.json",
+    "factory/scripts/trajectory-fixtures/spend-before-fan-out.json",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "factory/scripts/workflow-contracts.test.ts",
+    "factory/scripts/branch-update.test.ts",
+    "factory/scripts/conflict-resolver.test.ts",
+    "factory/scripts/idle-reconcile.test.ts",
+    "factory/scripts/worker-watch.test.ts"
+  ]
+}

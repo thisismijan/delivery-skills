@@ -5,5 +5,8 @@
 		{ "script": "config.ts", "args": "ready-wave" },
 		{ "script": "run-spend.ts", "args": "preflight-batch" }
 	],
-	"workflows": ["skills/delivery/workflows/auto.md"]
+	"workflows": [
+		"skills/delivery/reference/auto-fan-out.md",
+		"skills/delivery/reference/budget-gate.md"
+	]
 }
