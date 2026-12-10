@@ -190,6 +190,9 @@ const groom = read("../skills/groom/SKILL.md");
 const groomPrdAndSplits = read("../skills/groom/reference/prd-and-splits.md");
 const delivery = read("../skills/delivery/SKILL.md");
 const deliveryEntries = read("../skills/delivery/reference/entries.md");
+const deliveryNextStepTable = read(
+	"../skills/delivery/reference/next-step-table.md",
+);
 const deliveryLevels = read("../skills/delivery/reference/levels.md");
 const deliveryOrchestration = read(
 	"../skills/delivery/reference/orchestration.md",
@@ -1801,9 +1804,10 @@ describe("auto lands approved, green changes through the land gate", () => {
 			expect(contract).toMatch(check);
 		}
 		expect(contract).toMatch(/Exit 0 is landed.*3 is wait.*1 is stop/);
-		expect(auto).toMatch(
+		expect(deliveryNextStepTable).toMatch(
 			/\| `\[go !N\]` \| Before landing, read the comments on the change again, then land it/,
 		);
+		expect(auto).toContain("reference/next-step-table.md");
 		expect(contract).toMatch(/kind: "archive"/);
 		expect(contract).toMatch(/outside openspec\//);
 		expect(contract).toMatch(/never merge any other way/i);
@@ -3035,7 +3039,7 @@ describe("run spend budget gate", () => {
 		expect(auto).toContain(RUN_SPEND_PREFLIGHT_INVOCATION);
 		expect(auto).toContain(RUN_SPEND_RECORD_INVOCATION);
 		expect(auto).toContain("[paused: budget]");
-		expect(auto).toContain("raise-ceiling");
+		expect(deliveryNextStepTable).toContain("raise-ceiling");
 		expect(auto.replace(/\s+/g, " ")).toMatch(/hard ceiling/i);
 		expect(ledger).toContain("[paused: budget]");
 		expect(ledger).toMatch(/Not a terminal stop/);

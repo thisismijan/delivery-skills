@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExecuteRecoveryEvidence } from "./execute-recovery";
@@ -483,6 +484,156 @@ describe("guarded transitions", () => {
 				remainingKeys: 0,
 			}),
 		).toMatchObject({ kind: "run", verb: "retro" });
+	});
+});
+
+const FIXTURE_SKILL = `# Delivery conductor
+
+## Phase 0 — Entry detection
+
+| Entry | Match |
+|-------|-------|
+| \`^execute$\` | execute |
+`;
+
+const STATUS_TABLE_HEADER = `### Next step by status
+
+| Status | Next step | Asks the operator |
+|--------|-----------|-------------------|
+`;
+
+async function withSkillRoot<T>(
+	files: Record<string, string>,
+	run: () => T,
+): Promise<T> {
+	const root = await mkdtemp(join(tmpdir(), "next-action-skill-root-"));
+	const previous = process.env.DELIVERY_SKILL_ROOT;
+	try {
+		for (const [relative, contents] of Object.entries(files)) {
+			const path = join(root, relative);
+			await mkdir(join(path, ".."), { recursive: true });
+			await writeFile(path, contents);
+		}
+		process.env.DELIVERY_SKILL_ROOT = root;
+		return run();
+	} finally {
+		if (previous === undefined) {
+			Reflect.deleteProperty(process.env, "DELIVERY_SKILL_ROOT");
+		} else {
+			process.env.DELIVERY_SKILL_ROOT = previous;
+		}
+		await rm(root, { recursive: true, force: true });
+	}
+}
+
+describe("selectNextAction status table source", () => {
+	test("resolves the next step from reference/next-step-table.md when workflows/auto.md has no status table", async () => {
+		const result = await withSkillRoot(
+			{
+				"SKILL.md": FIXTURE_SKILL,
+				"reference/next-step-table.md": `# Next-step status table\n\n${STATUS_TABLE_HEADER}| \`[drafted]\` | Review the change | No |\n| \`[ready !N]\` | Archive it | No |\n`,
+				"workflows/auto.md":
+					"# Auto\n\n### Next step by status\n\nSee the reference.\n",
+			},
+			() => [
+				selectNextAction({ args: KEY, status: "[drafted]" }),
+				selectNextAction({ args: KEY, status: "[ready !740]" }),
+			],
+		);
+		expect(result).toEqual([
+			{ kind: "run", verb: "review", singleStep: true },
+			{ kind: "run", verb: "archive", singleStep: true },
+		]);
+	});
+
+	test("does not fall back to a status table in workflows/auto.md when the reference is missing", async () => {
+		await withSkillRoot(
+			{
+				"SKILL.md": FIXTURE_SKILL,
+				"workflows/auto.md": `# Auto\n\n${STATUS_TABLE_HEADER}| \`[drafted]\` | Execute | No |\n`,
+			},
+			() => {
+				expect(() =>
+					selectNextAction({ args: KEY, status: "[drafted]" }),
+				).toThrow(/next-step-table\.md/);
+			},
+		);
+	});
+
+	test("resolves every ledger status tag against the real reference/next-step-table.md", () => {
+		const ledger = readFileSync(
+			join(
+				import.meta.dir,
+				"..",
+				"..",
+				"skills",
+				"delivery",
+				"workflows",
+				"delivery-ledger.md",
+			),
+			"utf8",
+		);
+		const tagsStart = ledger.indexOf("## Status tags");
+		const tagsSection = ledger.slice(
+			tagsStart,
+			ledger.indexOf("\n## ", tagsStart + 1),
+		);
+		const ledgerTags = [...tagsSection.matchAll(/^\| `(\[[^`]+\])` \|/gm)].map(
+			(m) => m[1] ?? "",
+		);
+
+		const expectedByTag: Record<
+			string,
+			{ kind: "run"; verb: string } | { kind: "stop" }
+		> = {
+			"[discovering]": { kind: "run", verb: "discover" },
+			"[discovered]": { kind: "run", verb: "groom" },
+			"[triage: needs-info]": { kind: "stop" },
+			"[triage: ready]": { kind: "run", verb: "draft" },
+			"[triage: wont-fix]": { kind: "stop" },
+			"[triage: duplicate <KEY>]": { kind: "stop" },
+			"[groomed]": { kind: "run", verb: "draft" },
+			"[drafted]": { kind: "run", verb: "execute" },
+			"[executing]": { kind: "run", verb: "review" },
+			"[reviewed-blocked !N]": { kind: "run", verb: "address" },
+			"[addressed !N]": { kind: "run", verb: "review" },
+			"[ready !N]": { kind: "run", verb: "ship" },
+			"[go !N]": { kind: "stop" },
+			"[no-go !N]": { kind: "run", verb: "address" },
+			"[merged !N]": { kind: "run", verb: "archive" },
+			"[verified !N]": { kind: "run", verb: "retro" },
+			"[regressed !N]": { kind: "stop" },
+			"[retro done]": { kind: "run", verb: "improve" },
+			"[stopped: <reason>]": { kind: "stop" },
+			"[waiting: <what>]": { kind: "run", verb: "auto" },
+			"[paused: budget]": { kind: "run", verb: "auto" },
+		};
+
+		expect(ledgerTags.length).toBeGreaterThan(0);
+		expect([...ledgerTags].sort()).toEqual(Object.keys(expectedByTag).sort());
+
+		for (const tag of ledgerTags) {
+			const status = tag
+				.replace("!N", "!740")
+				.replace("<KEY>", "ABC-99")
+				.replace("<reason>", "gate failed")
+				.replace("<what>", "pipeline");
+			const result = selectNextAction({
+				args: KEY,
+				status,
+				blockersMerged: true,
+				noGoNext: "address",
+				remainingKeys: 0,
+				budgetApproval: true,
+				recovery: recovery({ mergeRequest: { status: "matching", iid: 740 } }),
+			});
+			const expected = expectedByTag[tag];
+			if (!expected) throw new Error(`missing expectation for ${tag}`);
+			expect(result.kind).toBe(expected.kind);
+			if (expected.kind === "run" && result.kind === "run") {
+				expect(result.verb).toBe(expected.verb);
+			}
+		}
 	});
 });
 

@@ -33,12 +33,12 @@ Live state belongs to the target repository under `.delivery/` (`runs/`,
 
 `SDLC-CONSTITUTION.md` (and `sdlc-constitution.json`) is the policy kernel.
 When instructions conflict, it wins, then this conductor, then
-`workflows/auto.md` (the next-step table), then `workflows/delivery-ledger.md`,
+`reference/next-step-table.md`, `workflows/auto.md`, then `workflows/delivery-ledger.md`,
 then the current stage spec, then the stage skill. Every bundled file named
 here is live.
 
-Always read `workflows/delivery-ledger.md`. Read `workflows/auto.md` for `auto`
-and for the Next line every single step ends with. Of the stage specs, read only
+Always read `workflows/delivery-ledger.md`. Read `reference/next-step-table.md` for Next lines
+and `workflows/auto.md` for `auto`. Of the stage specs, read only
 the one for the stage you are about to run.
 
 ## Phase 0 — Entry detection
@@ -255,7 +255,7 @@ For any other entry, first read its section of `reference/entries.md`:
 **Single steps** for the single-step verbs, otherwise the **Entry** section
 that names it (Catch-up is **Entry S — Status**). A single step runs one step,
 writes the ledger, and ends with one line: `Next: /delivery <verb> <arg>`,
-from the next-step table in `workflows/auto.md` for the key's new status.
+from `reference/next-step-table.md` for the key's new status.
 
 ## Stage boundaries
 
