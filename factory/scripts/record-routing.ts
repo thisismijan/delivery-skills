@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -13,6 +14,7 @@ import type { LiveModel as LiveModelName } from "./task-profile";
 import {
 	LiveModel,
 	SAFE_PATH_SEGMENT,
+	SafePathSegment,
 	type TaskProfileInput,
 	TaskProfileInput as TaskProfileInputSchema,
 } from "./task-profile";
@@ -78,6 +80,46 @@ export async function persistObservation(
 	return path;
 }
 
+export async function loadRunObservations(
+	root: string,
+	runId: string,
+): Promise<RoutingObservation[]> {
+	const safeRunId = SafePathSegment.parse(runId);
+	const runPath = join(root, safeRunId);
+	let files: Dirent[];
+	try {
+		files = await readdir(runPath, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const found: RoutingObservation[] = [];
+	for (const file of files) {
+		if (
+			!file.isFile() ||
+			!file.name.endsWith(".json") ||
+			file.name === "report.json" ||
+			file.name === "scorecard.json"
+		)
+			continue;
+		const taskId = file.name.slice(0, -".json".length);
+		if (!SAFE_PATH_SEGMENT.test(taskId)) {
+			throw new Error(`unsafe routing observation file: ${file.name}`);
+		}
+		const raw = JSON.parse(
+			await readFile(join(runPath, file.name), "utf8"),
+		) as unknown;
+		const parsed = parseRoutingObservation(raw);
+		if (parsed.runId !== safeRunId || parsed.profile.taskId !== taskId) {
+			throw new Error(
+				`routing observation identity does not match its path: ${file.name}`,
+			);
+		}
+		found.push(parsed);
+	}
+	return found;
+}
+
 export async function loadObservations(
 	root: string,
 ): Promise<RoutingObservation[]> {
@@ -88,31 +130,7 @@ export async function loadObservations(
 		if (!SAFE_PATH_SEGMENT.test(run.name)) {
 			throw new Error(`unsafe routing run directory: ${run.name}`);
 		}
-		const runPath = join(root, run.name);
-		const files = await readdir(runPath, { withFileTypes: true });
-		for (const file of files) {
-			if (
-				!file.isFile() ||
-				!file.name.endsWith(".json") ||
-				file.name === "report.json" ||
-				file.name === "scorecard.json"
-			)
-				continue;
-			const taskId = file.name.slice(0, -".json".length);
-			if (!SAFE_PATH_SEGMENT.test(taskId)) {
-				throw new Error(`unsafe routing observation file: ${file.name}`);
-			}
-			const raw = JSON.parse(
-				await readFile(join(runPath, file.name), "utf8"),
-			) as unknown;
-			const parsed = parseRoutingObservation(raw);
-			if (parsed.runId !== run.name || parsed.profile.taskId !== taskId) {
-				throw new Error(
-					`routing observation identity does not match its path: ${file.name}`,
-				);
-			}
-			found.push(parsed);
-		}
+		found.push(...(await loadRunObservations(root, run.name)));
 	}
 	return found.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
 }

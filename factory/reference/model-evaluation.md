@@ -49,8 +49,9 @@ the work is menial. Public rankings and unscored fixtures never promote.
 against the outcome schema. A missing or invalid outcome is refused and
 writes nothing; it is never stored as a successful result.
 `record-skip.ts persist` records each scripted skipped worker under the same
-run. The scorecard counts those skips and never estimates tokens saved. Skip
-recording still runs when diagnostic profiling is off.
+run and refreshes that run's scorecard in the same call. The scorecard counts
+those skips and never estimates tokens saved. Skip recording still runs when
+diagnostic profiling is off.
 
 Usage files come from `capture-usage.ts`: start a timer before the worker,
 finish after the outcome exists, overlay host tokens and cost only from a

@@ -18,9 +18,8 @@ already wrote the files. Do not dispatch the `test-writer` or the
 even when `routingProfiling` is `off`:
 ```
 bun "${FACTORY_ROOT}/scripts/record-skip.ts" persist "<repo>/.delivery/routing" "<changeName>" "<reviewDir>/skipped-workers.json"
-bun "${FACTORY_ROOT}/scripts/routing-scorecard.ts" "<repo>/.delivery/routing" "<changeName>"
 ```
-The scorecard counts avoided workers. It never estimates tokens saved.
+One call also refreshes the scorecard, which counts avoided workers. It never estimates tokens saved.
 Write `none` to
 `<reviewDir>/test-writer-handoff.md`, `<reviewDir>/implementer-handoff.md`,
 and `<reviewDir>/skips.md`. Continue at the green gates. When the verdict
@@ -40,8 +39,7 @@ The units it proves are listed in `$FACTORY_ROOT/reference/mechanical-edit.md`.
 When `apply` is `script`, the helper
 already wrote the files. Do not dispatch the `implementer`. Write
 `<reviewDir>/skipped-workers.json` naming `implementer` and persist with
-`record-skip.ts`, then refresh `routing-scorecard.ts`, even when
-`routingProfiling` is `off`. The scorecard counts avoided workers. It never
+`record-skip.ts` as above, even when `routingProfiling` is `off`. It never
 estimates tokens saved. Write `none`
 to `<reviewDir>/implementer-handoff.md` if it is empty, and continue at
 the green gates (step 8). When the verdict is `not-mechanical`, apply is
