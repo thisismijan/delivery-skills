@@ -14,18 +14,18 @@ latest pipeline as evidence for another revision.
 
 ### Open change
 
-Write `{ "ref": "<ref>" }` and run `forge-provider.ts read`. Require normalized
-pipeline evidence with `current: true`. Bind the observation to
-`revisions.head`.
+Write the read input for `<ref>` (see `forge-provider.ts --help read`) and run
+`forge-provider.ts read`. Require normalized pipeline evidence with
+`current: true`. Bind the observation to `revisions.head`.
 
 ### Default branch after merge
 
 Read the merged change again. Require `state: "merged"` and
-`revisions.merged`. Write `{ "revision": "<merged revision>" }` and run:
+`revisions.merged`. Write the pipeline input for that merged revision (see
+`forge-provider.ts --help pipeline`) and run:
 
 ```text
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" pipeline "<repoRoot>" \
-  "${FACTORY_ROOT}/runtime-manifest.json" <pipeline-input.json>
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" pipeline <pipeline-input.json>
 ```
 
 The result must name the requested revision, and any available nested pipeline
@@ -65,13 +65,12 @@ contract.
 
 ### Retry an infrastructure failure once
 
-For a failed open-change pipeline, write
-`{ "ref": "<ref>", "headRevision": "<head>", "ticketKey": "<KEY>", "runContractPath": "<run-contract.json>", "approved": true }`
-and run:
+For a failed open-change pipeline, write `<retry-input.json>` for that change,
+head revision, ticket key, and run contract with `approved: true` (see
+`forge-provider.ts --help retry`) and run:
 
 ```text
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" retry "<repoRoot>" \
-  "${FACTORY_ROOT}/runtime-manifest.json" <retry-input.json>
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" retry <retry-input.json>
 ```
 
 It reads the failed jobs at that head and decides from them. It retries only

@@ -1600,12 +1600,80 @@ describe("normalized forge workflow commands", () => {
 		expect(mrReviewToReady).toMatch(/per-note prompts/i);
 		expect(releaseReadiness).toContain(`${FORGE_PROVIDER} read`);
 		expect(runtime).toContain(
-			'bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation> <repoRoot>',
+			'bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation>',
+		);
+		expect(runtime).toContain(
+			'[<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"]',
 		);
 		expect(runtime).toContain('forge-provider.ts" plan');
 		expect(runtime).toContain('forge-provider.ts" normalize');
 		expect(conventions).toContain("scripts/forge-provider.ts");
 		expect(conventions).toMatch(/unplanned host tool/i);
+	});
+
+	test("stage skills and workflows use the short provider command form without repeated inline JSON schemas", () => {
+		const postMergeVerify = read(
+			"../skills/delivery/workflows/post-merge-verify.md",
+		);
+		const walkthrough = read("../skills/delivery/workflows/walkthrough.md");
+		const workItemsDoc = read("WORK-ITEMS.md");
+		const providerCallWithExplicitPaths =
+			/(?:forge|work-item)-provider\.ts["`]? [a-z-]+(?:\s+\\\n\s*|\s+)(?:"?<repoRoot>"?|"\$\(git rev-parse --show-toplevel\)")(?:\s+\\\n\s*|\s+)"\$\{?FACTORY_ROOT\}?\/runtime-manifest\.json"/;
+		for (const [name, doc] of [
+			["draft", draft],
+			["execute", execute],
+			["execute re-entry", executeReEntry],
+			["address-comments", addressComments],
+			["code-review-max", codeReviewMax],
+			["mr-review", mrReview],
+			["auto", auto],
+			["epic-to-backlog", epicToBacklog],
+			["mr-review-to-ready", mrReviewToReady],
+			["pipeline-monitoring", pipelineMonitoring],
+			["post-merge-verify", postMergeVerify],
+			["release-readiness", releaseReadiness],
+			["walkthrough", walkthrough],
+		] as const) {
+			expect(
+				[name, providerCallWithExplicitPaths.test(doc)],
+				`${name} should use the short provider command form`,
+			).toEqual([name, false]);
+		}
+		const repeatedInlineSchema =
+			/\{\s*"(?:ref|sourceBranch|revision)"\s*:|\{ref,\s*auditId,\s*body\}|\{\s*"approved":\s*true,\s*"draft":\s*true/;
+		for (const [name, doc] of [
+			["draft", draft],
+			["execute", execute],
+			["execute re-entry", executeReEntry],
+			["address-comments", addressComments],
+			["code-review-max", codeReviewMax],
+			["mr-review", mrReview],
+			["pipeline-monitoring", pipelineMonitoring],
+			["post-merge-verify", postMergeVerify],
+			["release-readiness", releaseReadiness],
+			["walkthrough", walkthrough],
+		] as const) {
+			expect(
+				[name, repeatedInlineSchema.test(doc)],
+				`${name} should rely on --help instead of repeating inline JSON payload objects`,
+			).toEqual([name, false]);
+		}
+		for (const [name, doc] of [
+			["draft", draft],
+			["execute", execute],
+			["execute re-entry", executeReEntry],
+			["address-comments", addressComments],
+			["code-review-max", codeReviewMax],
+			["mr-review", mrReview],
+		] as const) {
+			expect(doc, name).toContain("--help");
+		}
+		expect(workItemsDoc).toContain(
+			'["<repository-root>" "$FACTORY_ROOT/runtime-manifest.json"]',
+		);
+		expect(referenceDocs).toContain(
+			'[<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"]',
+		);
 	});
 });
 
@@ -2394,16 +2462,16 @@ test("test-gap comments get a mutation proof instead of a red gate, and bugs kee
 });
 
 test("pipeline monitoring retries CI only through the gated retry operation", () => {
-	expect(pipelineMonitoring).toContain(`${FORGE_PROVIDER} retry "<repoRoot>"`);
+	expect(pipelineMonitoring).toContain(
+		`${FORGE_PROVIDER} retry <retry-input.json>`,
+	);
+	expect(pipelineMonitoring).toContain("--help retry");
 	const fields = Object.keys(RetryForgePipelineInput._def.schema.shape).filter(
 		(field) => field !== "dryRun",
 	);
 	expect(fields.sort()).toEqual(
 		["approved", "headRevision", "ref", "runContractPath", "ticketKey"].sort(),
 	);
-	for (const field of fields) {
-		expect(pipelineMonitoring).toContain(`"${field}": `);
-	}
 	const contract = plain(pipelineMonitoring);
 	expect(contract).not.toMatch(/no portable retry operation/);
 	expect(contract).toMatch(

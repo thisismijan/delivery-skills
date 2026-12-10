@@ -12,6 +12,7 @@ import {
 	ForgePipeline,
 	ForgeReceipt,
 	PublishForgeNoteInput,
+	parseForgeCliArgs,
 	parseForgeOperationInput,
 	parseForgeOperationResult,
 	planForgeOperation,
@@ -19,8 +20,10 @@ import {
 } from "./forge-provider";
 import {
 	defaultRuntimeManifest,
+	defaultRuntimeManifestPath,
 	parseRuntimeManifest,
 } from "./runtime-manifest";
+import { resolveGitRepositoryRoot, safeGit } from "./safe-git";
 
 async function withRoot(fn: (root: string) => Promise<void>): Promise<void> {
 	const root = await mkdtemp(join(tmpdir(), "forge-provider-"));
@@ -684,5 +687,253 @@ test("plan isolates host-scoped MCP inventories by runtime adapter", async () =>
 				input: { ref: "12" },
 			}),
 		).rejects.toThrow(/forge/i);
+	});
+});
+
+async function runForgeCli(options: {
+	args: string[];
+	cwd: string;
+	env?: Record<string, string | undefined>;
+}): Promise<{ code: number; stdout: string; stderr: string }> {
+	const cleanEnv: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (
+			value !== undefined &&
+			key !== "FACTORY_ROOT" &&
+			key !== "DELIVERY_FACTORY_ROOT" &&
+			key !== "DELIVERY_STATE_ROOT"
+		) {
+			cleanEnv[key] = value;
+		}
+	}
+	for (const [key, value] of Object.entries(options.env ?? {})) {
+		if (value === undefined) delete cleanEnv[key];
+		else cleanEnv[key] = value;
+	}
+	const proc = Bun.spawn(
+		["bun", join(import.meta.dir, "forge-provider.ts"), ...options.args],
+		{
+			cwd: options.cwd,
+			stdout: "pipe",
+			stderr: "pipe",
+			env: cleanEnv,
+		},
+	);
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	return { code, stdout, stderr };
+}
+
+test("parseForgeCliArgs distinguishes short, explicit, plan, normalize, help, and usage errors", () => {
+	expect(parseForgeCliArgs(["--help"])).toEqual({
+		kind: "help",
+		operation: undefined,
+	});
+	expect(parseForgeCliArgs(["--help", "note"])).toEqual({
+		kind: "help",
+		operation: "note",
+	});
+	expect(parseForgeCliArgs(["read", "in.json"])).toEqual({
+		kind: "run",
+		operation: "read",
+		inputPath: "in.json",
+	});
+	expect(
+		parseForgeCliArgs(["read", "/repo", "/manifest.json", "in.json"]),
+	).toEqual({
+		kind: "run",
+		operation: "read",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+		inputPath: "in.json",
+	});
+	expect(parseForgeCliArgs(["plan", "read", "in.json"])).toEqual({
+		kind: "plan",
+		operation: "read",
+		inputPath: "in.json",
+	});
+	expect(
+		parseForgeCliArgs(["plan", "read", "/repo", "/manifest.json", "in.json"]),
+	).toEqual({
+		kind: "plan",
+		operation: "read",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+		inputPath: "in.json",
+	});
+	expect(
+		parseForgeCliArgs(["normalize", "read", "gitlab", "raw.json"]),
+	).toEqual({
+		kind: "normalize",
+		operation: "read",
+		provider: "gitlab",
+		rawPath: "raw.json",
+	});
+	expect(
+		parseForgeCliArgs(["normalize", "note", "gitlab", "raw.json", "in.json"]),
+	).toEqual({
+		kind: "normalize",
+		operation: "note",
+		provider: "gitlab",
+		rawPath: "raw.json",
+		inputPath: "in.json",
+	});
+	for (const bad of [
+		[],
+		["read"],
+		["read", "/repo", "in.json"],
+		["read", "/repo", "/manifest.json", "in.json", "extra"],
+		["plan", "read"],
+		["plan", "read", "/repo", "in.json"],
+		["normalize", "read", "gitlab"],
+		["read", ""],
+	]) {
+		expect(parseForgeCliArgs(bad).kind, JSON.stringify(bad)).toBe("usage");
+	}
+});
+
+test("defaultRuntimeManifestPath honors FACTORY_ROOT, then DELIVERY_FACTORY_ROOT, then script root", () => {
+	expect(
+		defaultRuntimeManifestPath(
+			{
+				FACTORY_ROOT: "/factory-a",
+				DELIVERY_FACTORY_ROOT: "/factory-b",
+			},
+			"/fallback/scripts",
+		),
+	).toBe("/factory-a/runtime-manifest.json");
+	expect(
+		defaultRuntimeManifestPath(
+			{
+				FACTORY_ROOT: "   ",
+				DELIVERY_FACTORY_ROOT: "/factory-b",
+			},
+			"/fallback/scripts",
+		),
+	).toBe("/factory-b/runtime-manifest.json");
+	expect(defaultRuntimeManifestPath({}, "/fallback/scripts")).toBe(
+		"/fallback/runtime-manifest.json",
+	);
+});
+
+test("resolveGitRepositoryRoot resolves repo root from root or subdirectory and fails outside git", async () => {
+	await withRoot(async (root) => {
+		const repo = join(root, "repo");
+		const nested = join(repo, "sub", "dir");
+		await mkdir(nested, { recursive: true });
+		expect(safeGit(repo, ["init"]).code).toBe(0);
+		const expected = safeGit(repo, [
+			"rev-parse",
+			"--show-toplevel",
+		]).stdout.trim();
+		expect(resolveGitRepositoryRoot(repo)).toBe(expected);
+		expect(resolveGitRepositoryRoot(nested)).toBe(expected);
+
+		const nonGit = join(root, "plain");
+		await mkdir(nonGit, { recursive: true });
+		expect(() => resolveGitRepositoryRoot(nonGit)).toThrow(/git repository/i);
+	});
+});
+
+test("forge-provider CLI defaults repoRoot and manifest in short form and preserves explicit positional args", async () => {
+	await withRoot(async (root) => {
+		const repo = join(root, "repo");
+		const nested = join(repo, "nested");
+		const factoryDir = join(root, "factory");
+		const nonGit = join(root, "outside");
+		await mkdir(nested, { recursive: true });
+		await mkdir(factoryDir, { recursive: true });
+		await mkdir(nonGit, { recursive: true });
+		expect(safeGit(repo, ["init"]).code).toBe(0);
+
+		const adapter = await fakeAdapter(
+			root,
+			"fake-forge-cli.ts",
+			`await Bun.stdin.text();
+process.stdout.write(${JSON.stringify(`${JSON.stringify(change())}\n`)});`,
+		);
+		const manifestPath = join(factoryDir, "runtime-manifest.json");
+		await writeFile(
+			manifestPath,
+			`${JSON.stringify(runtime({ forge: `exec:${adapter}` }))}\n`,
+		);
+		const inputPath = join(repo, "read-input.json");
+		await writeFile(inputPath, `${JSON.stringify({ ref: "change-1" })}\n`);
+
+		const explicit = await runForgeCli({
+			args: ["read", repo, manifestPath, inputPath],
+			cwd: nonGit,
+		});
+		expect(explicit.code).toBe(0);
+
+		const shortFromRoot = await runForgeCli({
+			args: ["read", inputPath],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(shortFromRoot.code).toBe(0);
+		expect(JSON.parse(shortFromRoot.stdout)).toEqual(
+			JSON.parse(explicit.stdout),
+		);
+
+		const shortFromNested = await runForgeCli({
+			args: ["read", inputPath],
+			cwd: nested,
+			env: { DELIVERY_FACTORY_ROOT: factoryDir },
+		});
+		expect(shortFromNested.code).toBe(0);
+		expect(JSON.parse(shortFromNested.stdout)).toEqual(
+			JSON.parse(explicit.stdout),
+		);
+
+		const explicitPlan = await runForgeCli({
+			args: ["plan", "read", repo, manifestPath, inputPath],
+			cwd: nonGit,
+		});
+		expect(explicitPlan.code).toBe(0);
+		const shortPlan = await runForgeCli({
+			args: ["plan", "read", inputPath],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(shortPlan.code).toBe(0);
+		expect(JSON.parse(shortPlan.stdout)).toEqual(
+			JSON.parse(explicitPlan.stdout),
+		);
+
+		const outsideGit = await runForgeCli({
+			args: ["read", inputPath],
+			cwd: nonGit,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(outsideGit.code).toBe(1);
+		expect(outsideGit.stderr).toMatch(/git repository/i);
+
+		const missingManifest = await runForgeCli({
+			args: ["read", inputPath],
+			cwd: repo,
+			env: {
+				FACTORY_ROOT: join(root, "missing-factory"),
+				DELIVERY_FACTORY_ROOT: factoryDir,
+			},
+		});
+		expect(missingManifest.code).toBe(1);
+
+		const partialDirect = await runForgeCli({
+			args: ["read", repo, inputPath],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(partialDirect.code).toBe(2);
+
+		const partialPlan = await runForgeCli({
+			args: ["plan", "read", repo, inputPath],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(partialPlan.code).toBe(2);
 	});
 });

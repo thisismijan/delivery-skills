@@ -31,3 +31,15 @@ export function safeGit(cwd: string, args: readonly string[]): GitRun {
 		stderr: proc.stderr.toString(),
 	};
 }
+
+export function resolveGitRepositoryRoot(cwd = process.cwd()): string {
+	const run = safeGit(cwd, ["rev-parse", "--show-toplevel"]);
+	const root = run.stdout.trim();
+	if (run.code !== 0 || root === "") {
+		const detail = run.stderr.trim();
+		throw new Error(
+			`Could not resolve repository root from '${cwd}': run inside a git repository or pass <repository-root> explicitly${detail ? ` (${detail})` : ""}.`,
+		);
+	}
+	return root;
+}

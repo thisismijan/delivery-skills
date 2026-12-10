@@ -20,7 +20,12 @@ import {
 	routeMcpInventory,
 } from "./mcp-route";
 import { providerFailureMessage } from "./provider-error";
-import { type RuntimeManifest, loadRuntimeManifest } from "./runtime-manifest";
+import {
+	type RuntimeManifest,
+	defaultRuntimeManifestPath,
+	loadRuntimeManifest,
+} from "./runtime-manifest";
+import { resolveGitRepositoryRoot } from "./safe-git";
 import {
 	readWorkItemSelection,
 	workItemSelectionStatus,
@@ -727,11 +732,169 @@ export async function runWorkItemOperation(options: {
 		: result;
 }
 
+export type WorkItemCliCommand =
+	| { kind: "help"; operation?: string }
+	| { kind: "usage"; message: string }
+	| {
+			kind: "plan";
+			operation: WorkItemOperation;
+			repositoryRoot?: string;
+			manifestPath?: string;
+			inputPath?: string;
+	  }
+	| {
+			kind: "normalize";
+			operation: WorkItemOperation;
+			provider: string;
+			rawPath: string;
+			inputPath?: string;
+	  }
+	| {
+			kind: "run";
+			operation: WorkItemOperation;
+			repositoryRoot?: string;
+			manifestPath?: string;
+			inputPath?: string;
+	  };
+
+const WORK_ITEM_DIRECT_USAGE =
+	"usage: work-item-provider.ts <list|read|create|link|note|statuses|transition> [<repository-root> <runtime-manifest>] [input.json]";
+const WORK_ITEM_PLAN_USAGE =
+	"usage: work-item-provider.ts plan <operation> [<repository-root> <runtime-manifest>] [input.json]";
+const WORK_ITEM_NORMALIZE_USAGE =
+	"usage: work-item-provider.ts normalize <operation> <provider> <raw.json> [input.json]";
+
+function isWorkItemOperation(
+	value: string | undefined,
+): value is WorkItemOperation {
+	return (
+		value !== undefined &&
+		(WORK_ITEM_OPERATIONS as readonly string[]).includes(value)
+	);
+}
+
+export function parseWorkItemCliArgs(
+	argv: readonly string[],
+): WorkItemCliCommand {
+	if (isHelpRequest(argv)) {
+		return { kind: "help", operation: argv[1] };
+	}
+	const [first, ...rest] = argv;
+	if (!first || rest.some((arg) => arg === "")) {
+		return { kind: "usage", message: WORK_ITEM_DIRECT_USAGE };
+	}
+	if (first === "plan") {
+		const [plannedOp, ...opArgs] = rest;
+		if (!isWorkItemOperation(plannedOp)) {
+			return { kind: "usage", message: WORK_ITEM_PLAN_USAGE };
+		}
+		if (plannedOp === "list" && opArgs.length === 0) {
+			return { kind: "plan", operation: "list" };
+		}
+		if (opArgs.length === 1) {
+			const [inputPath] = opArgs as [string];
+			return { kind: "plan", operation: plannedOp, inputPath };
+		}
+		if (opArgs.length === 2) {
+			const [repositoryRoot, manifestPath] = opArgs as [string, string];
+			return {
+				kind: "plan",
+				operation: plannedOp,
+				repositoryRoot,
+				manifestPath,
+			};
+		}
+		if (opArgs.length === 3) {
+			const [repositoryRoot, manifestPath, inputPath] = opArgs as [
+				string,
+				string,
+				string,
+			];
+			return {
+				kind: "plan",
+				operation: plannedOp,
+				repositoryRoot,
+				manifestPath,
+				inputPath,
+			};
+		}
+		return { kind: "usage", message: WORK_ITEM_PLAN_USAGE };
+	}
+	if (first === "normalize") {
+		const [normalizedOp, provider, rawPath, inputPath, ...extra] = rest;
+		if (
+			!isWorkItemOperation(normalizedOp) ||
+			!provider ||
+			!rawPath ||
+			extra.length > 0
+		) {
+			return { kind: "usage", message: WORK_ITEM_NORMALIZE_USAGE };
+		}
+		return {
+			kind: "normalize",
+			operation: normalizedOp,
+			provider,
+			rawPath,
+			...(inputPath !== undefined ? { inputPath } : {}),
+		};
+	}
+	if (!isWorkItemOperation(first)) {
+		return { kind: "usage", message: WORK_ITEM_DIRECT_USAGE };
+	}
+	if (first === "list") {
+		if (rest.length === 0) {
+			return { kind: "run", operation: "list" };
+		}
+		if (rest.length === 1) {
+			const [inputPath] = rest as [string];
+			return { kind: "run", operation: "list", inputPath };
+		}
+		if (rest.length === 2) {
+			const [repositoryRoot, manifestPath] = rest as [string, string];
+			return { kind: "run", operation: "list", repositoryRoot, manifestPath };
+		}
+		if (rest.length === 3) {
+			const [repositoryRoot, manifestPath, inputPath] = rest as [
+				string,
+				string,
+				string,
+			];
+			return {
+				kind: "run",
+				operation: "list",
+				repositoryRoot,
+				manifestPath,
+				inputPath,
+			};
+		}
+		return { kind: "usage", message: WORK_ITEM_DIRECT_USAGE };
+	}
+	if (rest.length === 1) {
+		const [inputPath] = rest as [string];
+		return { kind: "run", operation: first, inputPath };
+	}
+	if (rest.length === 3) {
+		const [repositoryRoot, manifestPath, inputPath] = rest as [
+			string,
+			string,
+			string,
+		];
+		return {
+			kind: "run",
+			operation: first,
+			repositoryRoot,
+			manifestPath,
+			inputPath,
+		};
+	}
+	return { kind: "usage", message: WORK_ITEM_DIRECT_USAGE };
+}
+
 export function workItemProviderHelp(operation?: string): string {
 	return helpText({
 		usage: [
-			"work-item-provider.ts <operation> <repository-root> <runtime-manifest> [input.json]",
-			"work-item-provider.ts plan <operation> <repository-root> <runtime-manifest> [input.json]",
+			"work-item-provider.ts <operation> [<repository-root> <runtime-manifest>] [input.json]",
+			"work-item-provider.ts plan <operation> [<repository-root> <runtime-manifest>] [input.json]",
 			"work-item-provider.ts normalize <operation> <provider> <raw.json> [input.json]",
 			"work-item-provider.ts --help [operation]",
 		],
@@ -742,6 +905,7 @@ export function workItemProviderHelp(operation?: string): string {
 			]),
 		),
 		notes: [
+			"Omit <repository-root> and <runtime-manifest> to resolve the current git repository and FACTORY_ROOT/runtime-manifest.json (falling back to DELIVERY_FACTORY_ROOT or the script root).",
 			"A field marked ? is optional. auditId is lowercase letters, digits and . _ : - , starting with a letter or digit.",
 		],
 		operation,
@@ -749,74 +913,50 @@ export function workItemProviderHelp(operation?: string): string {
 }
 
 if (import.meta.main) {
-	const [operation, repositoryRoot, manifestPath, inputPath] =
-		process.argv.slice(2);
-	if (isHelpRequest(process.argv.slice(2))) {
-		console.log(workItemProviderHelp(repositoryRoot));
-		process.exit(0);
-	}
+	const command = parseWorkItemCliArgs(process.argv.slice(2));
 	try {
-		if (operation === "plan") {
-			const plannedOp = repositoryRoot as WorkItemOperation;
-			const repo = manifestPath;
-			const runtimePath = inputPath;
-			const planInput = process.argv[6];
-			if (
-				!(WORK_ITEM_OPERATIONS as readonly string[]).includes(plannedOp) ||
-				!repo ||
-				!runtimePath
-			) {
-				throw new Error(
-					"usage: work-item-provider.ts plan <operation> <repository-root> <runtime-manifest> [input.json]",
-				);
-			}
+		if (command.kind === "help") {
+			console.log(workItemProviderHelp(command.operation));
+			process.exit(0);
+		}
+		if (command.kind === "usage") {
+			console.error(command.message);
+			process.exit(2);
+		}
+		if (command.kind === "plan") {
+			const repositoryRoot =
+				command.repositoryRoot ?? resolveGitRepositoryRoot();
+			const manifestPath = command.manifestPath ?? defaultRuntimeManifestPath();
 			const result = await planWorkItemOperation({
-				operation: plannedOp,
-				repositoryRoot: repo,
-				runtime: await loadRuntimeManifest(runtimePath),
-				input: planInput ? await Bun.file(planInput).json() : {},
+				operation: command.operation,
+				repositoryRoot,
+				runtime: await loadRuntimeManifest(manifestPath),
+				input: command.inputPath
+					? await Bun.file(command.inputPath).json()
+					: {},
 			});
 			console.log(JSON.stringify(result, null, 2));
-		} else if (operation === "normalize") {
-			const normalizedOp = repositoryRoot as WorkItemOperation;
-			const provider = manifestPath;
-			const rawPath = inputPath;
-			const originalInput = process.argv[6];
-			if (
-				!(WORK_ITEM_OPERATIONS as readonly string[]).includes(normalizedOp) ||
-				!provider ||
-				!rawPath
-			) {
-				throw new Error(
-					"usage: work-item-provider.ts normalize <operation> <provider> <raw.json> [input.json]",
-				);
-			}
+		} else if (command.kind === "normalize") {
 			const result = normalizeWorkItemSessionResult({
-				provider,
-				operation: normalizedOp,
-				raw: await Bun.file(rawPath).json(),
-				input: originalInput ? await Bun.file(originalInput).json() : undefined,
+				provider: command.provider,
+				operation: command.operation,
+				raw: await Bun.file(command.rawPath).json(),
+				input: command.inputPath
+					? await Bun.file(command.inputPath).json()
+					: undefined,
 			});
 			console.log(JSON.stringify(result, null, 2));
 		} else {
-			if (
-				!(WORK_ITEM_OPERATIONS as readonly string[]).includes(
-					operation ?? "",
-				) ||
-				!repositoryRoot ||
-				!manifestPath ||
-				(operation !== "list" && !inputPath)
-			) {
-				console.error(
-					"usage: work-item-provider.ts <list|read|create|link|note|statuses|transition> <repository-root> <runtime-manifest> [input.json]",
-				);
-				process.exit(2);
-			}
+			const repositoryRoot =
+				command.repositoryRoot ?? resolveGitRepositoryRoot();
+			const manifestPath = command.manifestPath ?? defaultRuntimeManifestPath();
 			const result = await runWorkItemOperation({
-				operation: operation as WorkItemOperation,
+				operation: command.operation,
 				repositoryRoot,
 				runtime: await loadRuntimeManifest(manifestPath),
-				input: inputPath ? await Bun.file(inputPath).json() : {},
+				input: command.inputPath
+					? await Bun.file(command.inputPath).json()
+					: {},
 			});
 			console.log(JSON.stringify(result, null, 2));
 		}
