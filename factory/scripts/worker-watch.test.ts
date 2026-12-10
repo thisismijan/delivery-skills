@@ -217,15 +217,20 @@ test("auto reconciles a finished worker and ends it instead of stopping it as id
 	const auto = readFileSync(
 		join(root, "skills/delivery/workflows/auto.md"),
 		"utf8",
+	);
+	expect(auto).toContain("reference/auto-fan-out.md");
+	const fanOut = readFileSync(
+		join(root, "skills/delivery/reference/auto-fan-out.md"),
+		"utf8",
 	).replace(/\s+/g, " ");
-	expect(auto).toContain("Exit 4 names a finished worker");
-	expect(auto).toContain(
+	expect(fanOut).toContain("Exit 4 names a finished worker");
+	expect(fanOut).toContain(
 		"reconcile its result from its journal, git, and forge as for any settled worker",
 	);
-	expect(auto).toContain(
+	expect(fanOut).toContain(
 		'scripts/sandbox-run.ts" stop <repoRoot> <run-id> <KEY>` ends its container',
 	);
-	expect(auto).toContain(
+	expect(fanOut).toContain(
 		"Never treat a finished worker as idle or redo its work",
 	);
 	const reference = readFileSync(join(root, "docs/reference.md"), "utf8");

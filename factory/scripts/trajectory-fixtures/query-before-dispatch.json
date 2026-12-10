@@ -6,7 +6,7 @@
 		{ "script": "brief-lint.ts", "args": "check" }
 	],
 	"workflows": [
-		"skills/delivery/workflows/auto.md",
+		"skills/delivery/reference/auto-fan-out.md",
 		"skills/delivery/reference/fan-out-brief.md"
 	]
 }

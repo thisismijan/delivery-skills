@@ -46,10 +46,17 @@ test("auto dispatches the conflict resolver and stops on anything it could not k
 	const auto = flat(
 		readFileSync(join(root, "skills/delivery/workflows/auto.md"), "utf8"),
 	);
-	expect(auto).toContain(
+	expect(auto).toContain("reference/auto-land-and-conflicts.md");
+	const landRef = flat(
+		readFileSync(
+			join(root, "skills/delivery/reference/auto-land-and-conflicts.md"),
+			"utf8",
+		),
+	);
+	expect(landRef).toContain(
 		"the `conflict-resolver` subagent with the conflicted files and the change's OpenSpec change",
 	);
-	expect(auto).toContain(
+	expect(landRef).toContain(
 		"When its handoff lists anything under **Could not keep**, or a conflict marker remains, abort the rebase and stop for a person.",
 	);
 });
