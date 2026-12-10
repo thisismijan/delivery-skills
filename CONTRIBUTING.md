@@ -35,9 +35,12 @@ Keep each `SKILL.md` body under the recommended 5,000 tokens. Aim for about
 4,500 by an OpenAI tokenizer such as cl100k, because Claude counts roughly 10 to
 20 percent higher.
 
-`bun run test` fails when a `SKILL.md` grows past its ceiling in
-`factory/skill-size-ceilings.json`. Slim the skill, or raise the ceiling with
-`bun scripts/skill-size.ts raise skills/<name>/SKILL.md` in the same change.
+`bun run test` fails when a `SKILL.md`, delivery workflow, subagent prompt,
+cold-start load sum, or the total frontmatter description budget grows past its
+ceiling in `factory/skill-size-ceilings.json`. Slim the file, or raise a
+ceiling with `bun scripts/skill-size.ts raise skills/<name>/SKILL.md` (or
+`bun scripts/skill-size.ts raise <target>` for a workflow, agent, cold-start
+budget, or `frontmatter:descriptions`) in the same change.
 After slimming, run the same command to lower the ceiling to the new size.
 
 To slim a skill:

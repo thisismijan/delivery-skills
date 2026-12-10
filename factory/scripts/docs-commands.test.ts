@@ -31,9 +31,6 @@ test("the reference shows the real command for each Phase 3 script", () => {
 test("troubleshooting names the reap command and contributing names the raise command", () => {
 	expect(read("docs/troubleshooting.md")).toContain(SANDBOX_REAP_INVOCATION);
 	expect(read("CONTRIBUTING.md")).toContain(
-		SKILL_SIZE_RAISE_INVOCATION.replace(
-			"<skill-path>",
-			"skills/<name>/SKILL.md",
-		),
+		SKILL_SIZE_RAISE_INVOCATION.replace("<target>", "skills/<name>/SKILL.md"),
 	);
 });

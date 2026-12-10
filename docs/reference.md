@@ -434,14 +434,19 @@ candidate. A seed never installs the live skill.
 
 ```text
 bun "$FACTORY_ROOT/scripts/skill-size.ts" check
-bun "$FACTORY_ROOT/scripts/skill-size.ts" raise <skill-path>
+bun "$FACTORY_ROOT/scripts/skill-size.ts" raise <target>
 ```
 
-Every `SKILL.md` is reread on each load, so `factory/skill-size-ceilings.json`
-holds a byte ceiling per skill and `check` fails when one grows past it. Raise
-a ceiling with `raise` in the same change that grows the skill, so the growth
-is reviewed. Running `raise` after slimming a skill lowers its ceiling to the
-new size.
+Every `SKILL.md`, delivery workflow (`skills/delivery/workflows/*.md`),
+subagent prompt (`factory/agents/*.md`), cold-start load budget
+(`cold-start:single-step`, `cold-start:auto`, `cold-start:draft`,
+`cold-start:execute`, `cold-start:review`), and the aggregate frontmatter
+description budget (`frontmatter:descriptions`) has a recorded byte ceiling in
+`factory/skill-size-ceilings.json`. `check` exits non-zero and names each
+offending file or budget when one grows past its ceiling, lacks a ceiling, or
+has a stale ceiling. Raise a ceiling with `raise <target>` in the same change
+that grows the file or budget, so the growth is reviewed. Running `raise` after
+slimming lowers the ceiling to the new size.
 
 Each body is kept under the recommended 5,000 tokens. Detail that only some
 runs need sits in `skills/<name>/reference/`, and the skill reads a file there
