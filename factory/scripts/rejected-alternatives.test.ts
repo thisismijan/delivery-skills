@@ -8,9 +8,9 @@ const read = (path: string) =>
 
 test("draft records rejected alternatives for every change above low complexity", () => {
 	expect(read("skills/draft/SKILL.md")).toContain(
-		"and `reference/design-record.md` when `complexitySignal` is `medium` or `high`.",
+		"Read `reference/spec-authoring-cases.md` for **Held-out samples** when a criterion is met by a rule from sample data, and **Design record** when `complexitySignal` is `medium` or `high`.",
 	);
-	const draft = read("skills/draft/reference/design-record.md");
+	const draft = read("skills/draft/reference/spec-authoring-cases.md");
 	expect(draft).toContain(
 		"When `complexitySignal` is `medium` or `high`, `design.md` has a `## Rejected alternatives` section.",
 	);

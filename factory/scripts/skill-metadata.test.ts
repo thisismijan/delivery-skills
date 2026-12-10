@@ -342,3 +342,27 @@ describe("covered names against the pack", () => {
 		}
 	});
 });
+
+describe("frontmatter description budget", () => {
+	const MAX_SKILL_DESCRIPTION_CHARS = 280;
+	const MAX_PACK_DESCRIPTION_CHARS = 1600;
+
+	test("every skill description stays at or below 280 characters and the pack total stays at or below 1600 characters", () => {
+		const files = listSkillFiles();
+		expect(files).toHaveLength(8);
+		let total = 0;
+		const oversized: string[] = [];
+		for (const file of files) {
+			const relative = file.slice(PACK_ROOT.length + 1);
+			const description =
+				parseSkillDescription(readFileSync(file, "utf8")) ?? "";
+			expect(description.length, relative).toBeGreaterThan(0);
+			if (description.length > MAX_SKILL_DESCRIPTION_CHARS) {
+				oversized.push(`${relative}: ${description.length} chars`);
+			}
+			total += description.length;
+		}
+		expect(oversized).toEqual([]);
+		expect(total).toBeLessThanOrEqual(MAX_PACK_DESCRIPTION_CHARS);
+	});
+});

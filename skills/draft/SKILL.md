@@ -1,6 +1,6 @@
 ---
 name: draft
-description: Phase 1 — assess a work item, validate feasibility, and (when good + feasible) hand off to spec authoring. Stops on a weak or infeasible ticket. Running /execute later is the approval. Use when the operator asks to draft or spec a work item, or types /draft. Not for a question about what a ticket means, or any other one-off question that needs only an answer.
+description: Assess a work item, check feasibility, and author its OpenSpec change. Use when the operator asks to draft or spec a work item, or types /draft. Not for a question about what a ticket means.
 ---
 
 Resolve this SKILL.md to its real path and load the first existing runtime,
@@ -36,7 +36,7 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
    - the delivery conductor dispatched this stage, because the dispatch names the stage command;
    - a run contract file `.delivery/runs/<id>.run-contract.json` already exists for the run.
 
-   Any other request is ambiguous, for example a host matching this skill on a plain question: read `reference/unnamed-load.md`, which asks one question before anything is written, posted, or dispatched.
+   Any other request is ambiguous, for example a host matching this skill on a plain question: read **Ambiguous load** in `reference/bounced-tickets.md`, which asks one question before anything is written, posted, or dispatched.
 
 1. **Fetch the work item.** Validate `.delivery/work-items.json`, resolve `<repoRoot>`, and create and gitignore
    `<reviewDir> = <repoRoot>/.review/draft-<work-item-key>`. Fetch the item (see `work-item-provider.ts --help read` for input shape):
@@ -82,8 +82,7 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
    `<reviewDir>/feasibility.json`, write `<reviewDir>/skipped-workers.json`
    naming `feasibility-analyst`, persist it with `record-skip.ts` as in step 2
    even when `routingProfiling` is `off`, and go to step 5. When `skipAnalyst` is false, find the grooming explorer report and
-   dispatch the `feasibility-analyst` as `reference/feasibility-analyst.md`
-   describes; a failed lookup stops and escalates. Never give the report to the explain-back reader or the readiness reviewer.
+   dispatch the `feasibility-analyst` (**Feasibility dispatch** in `reference/scripted-verdicts.md`); a failed lookup stops and escalates. Never give the report to the explain-back reader or the readiness reviewer.
 
 5. **Route the feasibility verdict**, which the router validates as well, failing closed:
    `bun "${FACTORY_ROOT}/scripts/draft-route.ts" feasibility "<reviewDir>/feasibility.json"`.
@@ -99,7 +98,7 @@ boundary that needs a controlled fake.
 In a single-step `/draft`, require **explicit operator approval** of the seams;
 a feasibility `proceed` verdict is not approval. If the operator rejects or
 changes them, revise and ask again; without approval, stop without authoring.
-Read `reference/seam-options.md` first when two or more seam sets are viable.
+Read **Seam options** in `reference/spec-authoring-cases.md` first when two or more seam sets are viable.
 
 With `continuous-delivery: yes` in the shared run ledger, the approved groomed
 plan is standing authorization for this decision. Do not ask again.
@@ -109,10 +108,9 @@ coverage limits in `design.md`; map every scenario's test task to one in
 criterion, or contradictory feasibility evidence is a stop, not a reason to
 guess or ask for routine progression approval.
 
-Read `reference/held-out-samples.md` when an acceptance criterion is met by a
-rule written from sample data (patterns, thresholds, keyword lists, mappings,
-or classifications), and `reference/design-record.md` when `complexitySignal`
-is `medium` or `high`.
+Read `reference/spec-authoring-cases.md` for **Held-out samples** when a
+criterion is met by a rule from sample data, and **Design record** when
+`complexitySignal` is `medium` or `high`.
 
 6. **Name the change.** Run
    `bun "${FACTORY_ROOT}/scripts/change-name.ts" <work-item-key> "<ticket summary>"`
@@ -139,7 +137,7 @@ is `medium` or `high`.
    accessibility, data-loss protection, or required error handling for a
    smaller design.
 
-   **Author for durable behaviour, not migration moments** (see "Test durability" in `CONVENTIONS.md`). Scenarios state the **steady-state behaviour** that holds for all future versions, never the absence of the old thing or a migration state. Never phrase a scenario as an existence, absence, or config-file-shape check when a behavioural form exists; where none exists, the scenario is transient and `test-writer` skips it. Read `reference/durable-scenarios.md` when the ticket removes or migrates behaviour.
+   **Author for durable behaviour, not migration moments** (see "Test durability" in `CONVENTIONS.md`). Scenarios state the **steady-state behaviour** that holds for all future versions, never the absence of the old thing or a migration state. Never phrase a scenario as an existence, absence, or config-file-shape check when a behavioural form exists; where none exists, the scenario is transient and `test-writer` skips it. Read **Durable scenarios** in `reference/spec-authoring-cases.md` when the ticket removes or migrates behaviour.
 
    **Keep the feasibility decision for Phase 2.** Copy the analyst's `complexitySignal` unchanged into the committed change metadata, so `/execute` picks its model by script and never re-guesses it:
    ```
@@ -197,8 +195,10 @@ is `medium` or `high`.
    dispatch a reviewer and run no route: write
    `<reviewDir>/skipped-workers.json` naming `first-pass-reviewer` with the
    skip id `first-pass-reviewer-<work-item-key>`, persist it with
-   `record-skip.ts` as in step 2, and continue to step 8. If persisting fails, read `reference/readiness-skip.md`: only an
-   already recorded skip id continues, and any other failure stops the draft.
+   `record-skip.ts` as in step 2, and continue to step 8. If persisting exits 1
+   with exactly `skip id already recorded: first-pass-reviewer-<work-item-key>`,
+   treat it as already recorded and continue to step 8; never invent or use a
+   different skip id. Any other persist failure stops the draft.
    Only a low `complexitySignal` skips this step, and no other condition does.
 
    Otherwise dispatch one `first-pass-reviewer` as

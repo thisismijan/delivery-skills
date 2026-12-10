@@ -157,12 +157,12 @@ test("the code review runs one lens on the second family and reports lens models
 			"skills",
 			"code-review-max",
 			"reference",
-			"second-family.md",
+			"edge-cases.md",
 		),
 		"utf8",
 	).replace(/\s+/g, " ");
 	expect(text).toContain(
-		"When `otherFamily` names a model, read `reference/second-family.md`.",
+		"When `otherFamily` names a model, read **Second family** in `reference/edge-cases.md`.",
 	);
 	expect(seat).toContain(
 		"When `otherFamily` names a model, run exactly one lens on it in place of the standard model",

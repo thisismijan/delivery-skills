@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Phase 2 — implement an approved OpenSpec change test-first (red gate -> implement -> green gate), run the Opus holdout review, and ONLY on a satisfied review open a draft merge request for Stage 3. The factory never merges. Invoking this command or a recorded continuous-delivery run authorizes the build. Use when the operator asks to build an approved change or types /execute, or the delivery conductor dispatches this stage. Not for a question about a change, a spec, or a review, or any other request that needs only an answer.
+description: Build an approved OpenSpec change test-first, pass holdout review, and open a draft MR. Use when the operator asks to build a change or types /execute, or the delivery conductor dispatches this stage. Not for a question about a change, spec, or review.
 ---
 
 Resolve this SKILL.md to its real path and load the first existing runtime:
@@ -16,7 +16,7 @@ ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
 a terminal stop; a missing work-item configuration stops with `/delivery init`.
 Add no scope the frozen plan does not name.
 
-**/execute** builds the approved change for the work item in the skill arguments (`<work-item-key>`). Take the steps in sequence. A gate's exit code decides; your own reading never overrides it.
+**/execute** builds the approved change for `<work-item-key>` from the skill arguments. Take steps in sequence; gate exit codes decide, never your own reading.
 
 ## Hard rules for this stage
 
@@ -31,7 +31,7 @@ Add no scope the frozen plan does not name.
 
 1. **Locate the change.** Run
    `bun "${FACTORY_ROOT}/scripts/find-change.ts" <work-item-key> openspec/changes`.
-   Non-zero exit (no match, or `ambiguous`) → **stop + escalate**. Otherwise the printed `match` is `<changeName>`, also the branch, and `<changeDir>` is `openspec/changes/<changeName>`.
+   Non-zero exit (no match, or `ambiguous`) → **stop + escalate**. Otherwise `match` is `<changeName>` (also the branch) and `<changeDir>` is `openspec/changes/<changeName>`.
 
 2. **Verify the spec, failing closed.** Run
    `bun "${FACTORY_ROOT}/scripts/verify-change.ts" <changeDir>`;
@@ -40,8 +40,10 @@ Add no scope the frozen plan does not name.
 2a. **Red zones.** Run
    `bun "${FACTORY_ROOT}/scripts/risk-zones.ts" check <repoRoot> <changeDir> [ledger]`
    with the run ledger if any (an auto worker's is beside its journal). Exit 3
-   (an unapproved red zone) → **stop**, name the zones, and read
-   `reference/red-zones.md` for what approval counts. Exit 1 (unreadable map) → stop + escalate.
+   (unapproved red zone here or at step 9's `check-diff`) → **stop**, name the
+   zones/paths; only a person's Approvals line naming `red-zone <changeName>`
+   allows it (`continuous-delivery: yes` and invoking this command do not). Exit
+   1 (unreadable map) → stop + escalate.
 
 3. **Check out** the spec branch `<changeName>`, resolve `<repoRoot>` with `git rev-parse --show-toplevel`, and `mkdir -p` `<reviewDir>` (`<repoRoot>/.review/<changeName>`), gitignored scratch for append-only evidence, never committed. Move the ticket to `in-progress`:
    ```
@@ -64,7 +66,8 @@ Add no scope the frozen plan does not name.
    `bun "${FACTORY_ROOT}/scripts/characterize.ts" check <repoRoot> <changeDir>`.
    Exit 0: no pass runs. Exit 3 lists
    `pinned` files, each with its reason (no test references it, or yellow
-   zone): read `reference/characterization.md` and pin them before step 4.
+   zone): read **Characterization pass** in `reference/execution-edge-cases.md`
+   and pin them before step 4.
    A failing characterization run stops + escalates. Exit 1 → stop.
 
 4. **Write tests first.** Build the code map with
@@ -93,7 +96,7 @@ Add no scope the frozen plan does not name.
    ```
    bun "${FACTORY_ROOT}/scripts/select-model.ts" implement <complexitySignal> "<frontierJustification from the meta>"
    ```
-   When the meta read exits non-zero or the selection prints `opus`, read `reference/model-selection.md`; never guess. Map `sonnet` to `standard` and `opus` to `frontier`; the exact model that tier resolves to in `.delivery/routing/model-inventory.json` is the implementation worker.
+   When the meta read exits non-zero or the selection prints `opus`, read **Implementation model edge cases** in `reference/execution-edge-cases.md`; never guess. Map `sonnet` to `standard` and `opus` to `frontier`; the exact model that tier resolves to in `.delivery/routing/model-inventory.json` is the implementation worker.
 
    **Routing profiling.** Read `routingProfiling` from
    `bun "${FACTORY_ROOT}/scripts/config.ts"` (default `off`). Only when it is
@@ -142,7 +145,7 @@ Add no scope the frozen plan does not name.
    `opus`. Loop a small bounded number of times (the formal ceiling is N6),
    then **stop + escalate**.
 
-   When the implementer's handoff lists a failing test under **Test contradicts spec**, do not dispatch the implementer for that test; read `reference/test-contradicts-spec.md`. A second contradiction on the same test stops and escalates.
+   When the implementer's handoff lists a failing test under **Test contradicts spec**, do not dispatch the implementer for that test; read **A test that contradicts the spec** in `reference/execution-edge-cases.md`. A second contradiction on the same test stops and escalates.
 
    **Premise checkpoint:** after **two failures that share the same
    assumption**, **state the premise** and run **one discriminating observation**
@@ -151,8 +154,8 @@ Add no scope the frozen plan does not name.
    `maxFixAttempts`, stop and escalate.
 
    **Held-out samples.** When `design.md` records held-out samples under
-   `.review/<changeName>/held-out-samples/`, read
-   `reference/held-out-samples.md` once the green gate passes.
+   `.review/<changeName>/held-out-samples/`, read **Held-out samples** in
+   `reference/execution-edge-cases.md` once the green gate passes.
 
 9. **Reconcile implementation state without another model call.** Using the
    implementer's handoff and the passing gate artifacts, check the diff against
@@ -206,4 +209,4 @@ Add no scope the frozen plan does not name.
       bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<reviewDir>/note-input.json"
       ```
       Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at APPROVED.** Never run `/openspec-archive`; it belongs after the human's merge.
-    - **`fix`** or **`escalate`** → read `reference/verdict-routes.md`. Neither opens an MR; `escalate` pushes the branch, posts the reason, and stops (NEEDS_HUMAN).
+    - **`fix`** or **`escalate`** → read **Verdict routes other than approve** in `reference/execution-edge-cases.md`. Neither opens an MR; `escalate` pushes the branch, posts the reason, and stops (NEEDS_HUMAN).
