@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { scrubCommandOutput } from "./output-scrub";
 import { safeGitArgv } from "./safe-git";
 
 const MINUTE_MS = 60_000;
@@ -167,7 +168,8 @@ export async function collectGateEvidence(
 		testHashes[path] = await sha256Of(path, cwd);
 	}
 	const commit = await headCommit(cwd);
-	return { commit, argv: command.argv, cwd, expectedTestPaths, testHashes };
+	const argv = command.argv.map((arg) => scrubCommandOutput(arg, process.env));
+	return { commit, argv, cwd, expectedTestPaths, testHashes };
 }
 
 function equalLists(a: readonly string[], b: readonly string[]): boolean {
@@ -230,7 +232,7 @@ export async function runTestGate(
 		child.exited,
 	]);
 	clearTimeout(timer);
-	const output = `${stdout}${stderr}`;
+	const output = scrubCommandOutput(`${stdout}${stderr}`, process.env);
 	return {
 		passed: !timedOut && exitCode === 0,
 		exitCode,

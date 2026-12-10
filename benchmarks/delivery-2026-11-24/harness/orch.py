@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+import scrub
+
 ROOT = "/tmp/dbench"
 F = "/cursor/stores/user/skills/_factory"
 MODELS = ["claude-opus-5-5-high", "claude-sonnet-5-5-high", "gpt-5.6-sol-high", "gpt-5.6-terra-high",
@@ -115,7 +117,11 @@ def next_action(run, led):
         route_path = f"{review_dir}/route-{attempt}.json"
         if not os.path.exists(route_path):
             r = sh(["bun", f"{F}/scripts/review-route.ts", verdict, str(attempt), str(MAX_ATTEMPTS)], f"{run}/repo")
-            open(route_path, "w").write(r.stdout if r.returncode == 0 else json.dumps({"action": "malformed", "stderr": r.stderr}))
+            open(route_path, "w").write(
+                scrub.scrub_output(r.stdout)
+                if r.returncode == 0
+                else json.dumps({"action": "malformed", "stderr": scrub.scrub_output(r.stderr)})
+            )
         route = load(route_path) or {"action": "malformed"}
         action = route.get("action")
         if action == "approve":

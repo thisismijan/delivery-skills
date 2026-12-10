@@ -1,5 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { scrubCommandOutput } from "./output-scrub";
 
 // A reviewer that opens each input separately re-reads its whole context on
 // every step, so twenty small reads cost several times one bundled read.
@@ -71,7 +72,12 @@ export function buildReviewPacket(input: ReviewPacketInput): string {
 			parts.push(
 				`### ${section.title}`,
 				"",
-				fence(tail(section.body, EVIDENCE_TAIL_CHARS)),
+				fence(
+					tail(
+						scrubCommandOutput(section.body, process.env),
+						EVIDENCE_TAIL_CHARS,
+					),
+				),
 				"",
 			);
 		}
