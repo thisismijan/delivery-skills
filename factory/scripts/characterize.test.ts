@@ -197,12 +197,12 @@ test("execute runs the pass before the change's tests and the test writer has th
 		execute.indexOf("4. **Write tests first.**"),
 	);
 	const pass = readFileSync(
-		join(root, "skills/execute/reference/characterization.md"),
+		join(root, "skills/execute/reference/execution-edge-cases.md"),
 		"utf8",
 	);
 	expect(pass.replace(/\s+/g, " ")).toContain("keep them out of the red gate");
 	expect(execute.replace(/\s+/g, " ")).toContain(
-		"read `reference/characterization.md` and pin them before step 4",
+		"read **Characterization pass** in `reference/execution-edge-cases.md` and pin them before step 4",
 	);
 	expect(execute.replace(/\s+/g, " ")).toContain(
 		"Exit 3 lists `pinned` files, each with its reason (no test references it, or yellow zone)",

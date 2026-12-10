@@ -1,0 +1,16 @@
+{
+  "workItemKey": "LOCAL-7",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/address-comments",
+    "skills/code-review-max",
+    "skills/delivery",
+    "skills/draft",
+    "skills/execute",
+    "skills/groom",
+    "skills/mr-review",
+    "skills/openspec-archive",
+    "factory/scripts",
+    "factory/skill-size-ceilings.json"
+  ]
+}

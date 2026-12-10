@@ -1,6 +1,6 @@
 ---
 name: mr-review
-description: Second-pass change review. Runs after code-review-max, judges whether the author chose the right approach, merges both passes into one set of findings, and publishes them through the forge provider. Use when the user types /mr-review, asks whether a change took the right approach, or asks to post review findings.
+description: Second-pass approach review after code-review-max; merges both passes and publishes findings via the forge provider. Use when the user types /mr-review or asks to review a change's approach.
 ---
 
 # Second-pass change review

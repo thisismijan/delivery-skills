@@ -89,10 +89,10 @@ test("the conventions and the code review state the repair rule", () => {
 		"utf8",
 	).replace(/\s+/g, " ");
 	const repair = readFileSync(
-		join(root, "skills", "code-review-max", "reference", "coverage-repair.md"),
+		join(root, "skills", "code-review-max", "reference", "edge-cases.md"),
 		"utf8",
 	).replace(/\s+/g, " ");
-	expect(review).toContain("reference/coverage-repair.md");
+	expect(review).toContain("**Coverage repair** in `reference/edge-cases.md`");
 	expect(repair).toContain(
 		"give that same lens one repair turn with the script's message",
 	);

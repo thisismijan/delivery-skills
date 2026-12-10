@@ -188,9 +188,9 @@ test("groom stamps the head, draft passes the report to feasibility only", () =>
 	);
 	const draft = read("skills/draft/SKILL.md");
 	expect(draft.replace(/\s+/g, " ")).toContain(
-		"dispatch the `feasibility-analyst` as `reference/feasibility-analyst.md` describes",
+		"dispatch the `feasibility-analyst` (**Feasibility dispatch** in `reference/scripted-verdicts.md`)",
 	);
-	const analystDispatch = read("skills/draft/reference/feasibility-analyst.md");
+	const analystDispatch = read("skills/draft/reference/scripted-verdicts.md");
 	expect(analystDispatch).toContain(
 		EXPLORER_CONTEXT_INVOCATION.replace(
 			"<repoRoot> <work-item.json>",
