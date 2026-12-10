@@ -784,9 +784,16 @@ in `usd` or `tokens` pauses at the next check.
 ## Forge command
 
 ```text
-bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation> <repoRoot> \
-  "$FACTORY_ROOT/runtime-manifest.json" [input.json]
+bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation> \
+  [<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"] <input.json>
 ```
+
+Omit `<repoRoot>` and `"$FACTORY_ROOT/runtime-manifest.json"` when running
+inside the target git repository with `FACTORY_ROOT` set (resolving the current
+git top-level directory and `FACTORY_ROOT/runtime-manifest.json`, falling back
+to `DELIVERY_FACTORY_ROOT` or the script root). Pass both explicit positional
+arguments when running outside the target repository. Run `--help [operation]`
+for every operation's input shape.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`, `discussions`,
 `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`. Also
@@ -861,9 +868,14 @@ thread, or transitions work-item status.
 
 ```text
 bun "$FACTORY_ROOT/scripts/work-item-provider.ts" \
-  <list|read|create|link|note|statuses|transition> <repoRoot> \
-  "$FACTORY_ROOT/runtime-manifest.json" [input.json]
+  <list|read|create|link|note|statuses|transition> \
+  [<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"] [input.json]
 ```
+
+Omit `<repoRoot>` and `"$FACTORY_ROOT/runtime-manifest.json"` inside the target
+git repository to resolve both paths automatically using the same rules as
+`forge-provider.ts`, or pass both positional arguments explicitly. Run
+`--help [operation]` for every operation's input shape.
 
 ## Board status
 

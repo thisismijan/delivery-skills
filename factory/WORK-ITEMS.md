@@ -33,8 +33,12 @@ All stages use one command:
 ```bash
 bun "$FACTORY_ROOT/scripts/work-item-provider.ts" \
   <list|read|create|link|note> \
-  "<repository-root>" "$FACTORY_ROOT/runtime-manifest.json" [input.json]
+  ["<repository-root>" "$FACTORY_ROOT/runtime-manifest.json"] [input.json]
 ```
+
+Omit `"<repository-root>"` and `"$FACTORY_ROOT/runtime-manifest.json"` inside a
+target git repository with `FACTORY_ROOT` set; both resolve automatically. Pass
+both explicit paths when `cwd` differs from the target repository.
 
 Create inputs require `approved: true` and a stable `auditId`; link inputs
 require `approved: true`. Notes use one `auditId`, so replay updates that note

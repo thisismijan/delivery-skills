@@ -90,16 +90,21 @@ live in optional adapters or providers. Generic skills never call those
 wrappers. Change inspection and review publication use one command:
 
 ```
-bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation> <repoRoot> \
-  "$FACTORY_ROOT/runtime-manifest.json" [input.json]
+bun "$FACTORY_ROOT/scripts/forge-provider.ts" <operation> \
+  [<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"] <input.json>
 ```
 
 Before that subprocess, plan the transport:
 
 ```
-bun "$FACTORY_ROOT/scripts/forge-provider.ts" plan <operation> <repoRoot> \
-  "$FACTORY_ROOT/runtime-manifest.json" [input.json]
+bun "$FACTORY_ROOT/scripts/forge-provider.ts" plan <operation> \
+  [<repoRoot> "$FACTORY_ROOT/runtime-manifest.json"] <input.json>
 ```
+
+Omit `<repoRoot>` and `"$FACTORY_ROOT/runtime-manifest.json"` when running
+inside the target git repository with `FACTORY_ROOT` set; both paths resolve
+automatically (falling back to `DELIVERY_FACTORY_ROOT` or the script root).
+Pass both positional arguments when `cwd` differs from the target repository.
 
 If the plan names `transport: "mcp"`, call only the returned host tool with the
 returned arguments, write the raw JSON, then normalize:

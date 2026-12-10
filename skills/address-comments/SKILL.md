@@ -40,15 +40,15 @@ You are running **/address-comments** for the work item named in the skill argum
    `bun "${FACTORY_ROOT}/scripts/find-change.ts" <work-item-key> openspec/changes`.
    A non-zero exit (no match, or `ambiguous`) is a fail-closed **stop + escalate**; never guess. Otherwise the printed `match` is `<changeName>`, also the branch name, and `openspec/changes/<changeName>` is `<changeDir>`.
 
-2. **Confirm an open change exists.** Resolve `<repoRoot>` with `git rev-parse --show-toplevel`. Create `<reviewDir> = <repoRoot>/.review/<changeName>/address-comments`. Write `{ "sourceBranch": "<changeName>" }` to `<reviewDir>/find-input.json`, then:
+2. **Confirm an open change exists.** Resolve `<repoRoot>` with `git rev-parse --show-toplevel`. Create `<reviewDir> = <repoRoot>/.review/<changeName>/address-comments`. Write `<reviewDir>/find-input.json` for `<changeName>` (see `forge-provider.ts --help` for input shapes), then:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" find "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/find-input.json" > "<reviewDir>/find.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" find "<reviewDir>/find-input.json" > "<reviewDir>/find.json"
    ```
    Non-zero exit, or **no** open change for the branch → **stop + escalate** (`scripts/escalate.ts` semantics / `assertOrEscalate`) with zero commits and nothing posted. Record the returned opaque change `ref` as `<change-ref>` (an MR iid is an alias for it).
 
-3. **Check out** the spec branch `<changeName>`. Mark the change draft before changing code. Write `{ "approved": true, "ref": "<change-ref>", "draft": true }` to `<reviewDir>/set-draft-input.json`, then:
+3. **Check out** the spec branch `<changeName>`. Mark the change draft before changing code (`<reviewDir>/set-draft-input.json` with `approved: true` and `draft: true`):
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" set-draft "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/set-draft-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" set-draft "<reviewDir>/set-draft-input.json"
    ```
    Non-zero exit → **stop + escalate**. Read `reference/gate-evidence-reuse.md`
    before reusing a persisted per-comment or cumulative gate artifact; stale
@@ -56,11 +56,10 @@ You are running **/address-comments** for the work item named in the skill argum
    configured) from what `bun "${FACTORY_ROOT}/scripts/config.ts"` prints.
 
 4. **Gather and scope comments.** Read the full head revision from the
-   normalized change returned by `find`. Write
-   `{ "ref": "<change-ref>", "headRevision": "<full-head-sha>" }` to
-   `<reviewDir>/discussions-input.json`, then fetch discussion threads:
+   normalized change returned by `find`. Write `<reviewDir>/discussions-input.json`
+   bound to `<change-ref>` and that full head revision, then fetch discussion threads:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/discussions-input.json" \
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions "<reviewDir>/discussions-input.json" \
      | bun "${FACTORY_ROOT}/scripts/forge-comments.ts" --change "<reviewDir>/find.json" \
      > "<reviewDir>/comments.json"
    ```
@@ -205,9 +204,9 @@ You are running **/address-comments** for the work item named in the skill argum
    **except** those routed `skip`, post **exactly one** reply **on that
    comment's own thread**, its body wrapped with the audit prefix
    (`bun "${FACTORY_ROOT}/scripts/audit.ts" address-comments "<reply body>"`)
-   and written under `.review/`. For each reply, write `{ "approved": true, "ref": "<change-ref>", "discussionId": "<discussionId>", "bodyPath": "<file>" }` to a per-note input file, then:
+   and written under `.review/`. For each reply, write a per-note input file (see `forge-provider.ts --help reply`), then:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" reply "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reply-input.json>"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" reply "<reply-input.json>"
    ```
    One call per thread; do not batch. If one fails, report it and stop; do not continue down the list. The command checks the body before any adapter. Do not post a general note in place of a thread reply.
    - actioned (`bug`/`test-gap`/`non-functional`, and `question` that required a change): state what changed and include the **commit SHA**. For a `test-gap`, also say the test was shown to fail when the behaviour is broken.
@@ -232,7 +231,7 @@ You are running **/address-comments** for the work item named in the skill argum
    premise checkpoint from step 6 before any third fix, then **stop +
    escalate**. When all three pass, remove `re-review-pending.json`, leave the
    change **draft**, set status to `[addressed !N]`, and post **one** provider
-   summary note through `work-item-provider.ts note <repoRoot> "${FACTORY_ROOT}/runtime-manifest.json" <note.json>`
+   summary note through `work-item-provider.ts note <note.json>`
    (body wrapped via `scripts/audit.ts`) with the change URL, the gate outcome,
    and the **actioned / disputed / skipped** counts written in plain language.
    **STOP.** Never merge, close, or resolve

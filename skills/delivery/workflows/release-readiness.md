@@ -21,9 +21,10 @@ Check these in order. The first one that fails is a terminal stop.
 
 1. **Ledger.** Find it by key or iid (`delivery-ledger.md`). If none exists,
    create one for the key and record that readiness started without one.
-2. **Change is open.** Write `{ "ref": "<ref>" }` (CLI alias: the MR iid) and
-   read it with the exact forge command:
-   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <read-input.json> > <read.json>`.
+2. **Change is open.** Write `<read-input.json>` for `<ref>` (CLI alias: the MR
+   iid; see `forge-provider.ts --help read`) and read it with the exact forge
+   command:
+   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read <read-input.json> > <read.json>`.
    Use only the normalized `state`, `draft`, `branches`, `revisions`,
    `pipeline`, and `mergeability` fields.
    - `merged` → stop: "already merged; run `/delivery verify <iid>` after
@@ -58,11 +59,11 @@ Check these in order. The first one that fails is a terminal stop.
    conflicts become a blocker in step 6.
 6. **Comments on the change are answered.** Once the MR is open, others
    (people or automated reviewers) may comment on it. Write
-   `{ "ref": "<ref>", "headRevision": "<full-head-sha>" }` to
-   `<discussions-input.json>`, then read the comments with the same scoping
-   `/address-comments` uses:
+   `<discussions-input.json>` bound to `<ref>` and the full head revision (see
+   `forge-provider.ts --help discussions`), then read the comments with the same
+   scoping `/address-comments` uses:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <discussions-input.json> \
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions <discussions-input.json> \
      | bun "${FACTORY_ROOT}/scripts/forge-comments.ts" --change <read.json>
    ```
    Non-zero exit is a terminal stop. Every returned comment that this run did

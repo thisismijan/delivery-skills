@@ -23,7 +23,7 @@ will run.
 
 - `scripts/forge-provider.ts` can `read` the change against the runtime manifest
 - Change is open and fetchable:
-  `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <read-input.json>`
+  `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read <read-input.json>`
   succeeds
 - For the address-comments path: this delivery pack loaded, open MR on the spec branch,
   work-item key known

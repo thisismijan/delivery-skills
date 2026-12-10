@@ -1,0 +1,13 @@
+{
+  "workItemKey": "LOCAL-4",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/safe-git.ts",
+    "factory/scripts/runtime-manifest.ts",
+    "factory/scripts/forge-provider.ts",
+    "factory/scripts/work-item-provider.ts",
+    "skills/",
+    "docs/reference.md",
+    "factory/skill-size-ceilings.json"
+  ]
+}
