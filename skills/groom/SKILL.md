@@ -9,8 +9,9 @@ Resolve this SKILL.md to its real path, then load the first existing runtime:
 Export `FACTORY_ROOT` as that file describes. When a step names a subagent, read
 `$FACTORY_ROOT/agents/<name>.md` and follow it. Do not invent a cheaper substitute prompt.
 Load the SDLC constitution (`SDLC-CONSTITUTION.md` beside the delivery skill).
-It outranks this skill. Verify with
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" preflight`.
+It outranks this skill. First run
+`bun "${FACTORY_ROOT}/scripts/stage-preflight.ts" groom "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json"`;
+non-zero exit is a terminal stop.
 
 You are running **/groom**, the grooming stage.
 
@@ -18,7 +19,7 @@ It turns the operator's input (a file path, inline text, or conversation context
 
 ## Hard rules for this stage
 
-- **No MCP, git, or work-item provider tools.** Neither this command nor its subagents (`groom-explorer`, `groom-writer`) carry them. `Bash` is here ONLY to run the local deterministic Bun scripts (`groom-paths.ts`, `verify-ticket.ts`, `human-text.ts`, `groom-decisions.ts`, `explorer-context.ts head`, which only reads the current commit) and to make the idempotent `.gitignore` edit. Never invoke `git`, a forge CLI, or any remote work-item call. A run makes zero commits and zero remote work-item activity. All writes, including the PRD and ticket drafts, land only under the grooming output directory, plus the single `.gitignore` line from Step 9.
+- **No MCP, git, or work-item provider tools.** Neither this command nor its subagents (`groom-explorer`, `groom-writer`) carry them. `Bash` is here ONLY to run the local deterministic Bun scripts (`stage-preflight.ts`, `record-skip.ts`, `groom-paths.ts`, `verify-ticket.ts`, `human-text.ts`, `groom-decisions.ts`, `explorer-context.ts head`, which only reads the current commit) and to make the idempotent `.gitignore` edit. Never invoke `git`, a forge CLI, or any remote work-item call. A run makes zero commits and zero remote work-item activity. All writes, including the PRD and ticket drafts, land only under the grooming output directory, plus the single `.gitignore` line from Step 9.
 - **Escalate only operator-owned decisions.** The factory decides facts, single viable paths, and local cheap reversible defaults itself, records them, and continues. It asks only when product intent or a hard-to-reverse trade-off cannot be discovered. Each such question is one turn and uses the delivery conductor's **Human decision brief**: options and trade-offs first, then the withheld recommendation after they answer. Never batch two or more questions into a single turn.
 - **Atomic and complete.** Every ticket is one useful vertical outcome that can be understood, tested, implemented, and reviewed in one fresh small-context session. Prefer another ticket over another independent outcome.
 - **Write nothing before approval.** No ticket draft or PRD file is written until the operator explicitly approves the ticket or the slice breakdown. The conductor freezes that approved plan as the run contract; this skill invents no extra tickets after that yes. `decisions.md` and `explorer-report.md` are run logs, not drafts (steps 3 and 5).
@@ -70,9 +71,8 @@ grilling loop or synthesize a PRD. Write `<output-dir>/skipped-workers.json`
 naming `groom-explorer` and persist it even when `routingProfiling` is `off`:
 ```
 bun "${FACTORY_ROOT}/scripts/record-skip.ts" persist "<repo>/.delivery/routing" "groom-<slug>" "<output-dir>/skipped-workers.json"
-bun "${FACTORY_ROOT}/scripts/routing-scorecard.ts" "<repo>/.delivery/routing" "groom-<slug>"
 ```
-The scorecard counts avoided workers. It never estimates tokens saved.
+It never estimates tokens saved.
 Record `Agent decided:` in `decisions.md` that the input passed structural
 verification. Classify it as a single ticket and continue at Step 7 with that
 content. Operator approval is still required before any draft is written.
@@ -177,8 +177,8 @@ A non-zero exit stops the run. Read the problems, correct this session's entries
 
 0. When Step 2a passed and the operator approved that same content
    without requesting a rewrite, do not dispatch the `groom-writer`.
-   Persist that skip with `record-skip.ts` naming `groom-writer`, then
-   refresh `routing-scorecard.ts`, even when `routingProfiling` is `off`.
+   Persist that skip with `record-skip.ts` naming `groom-writer`, even when
+   `routingProfiling` is `off`.
    Re-run `verify-ticket.ts` on `<output-dir>/source.md`. Non-zero exit
    is a stop; never write it as the final artifact. Zero exit: require
    `bun "${FACTORY_ROOT}/scripts/groom-paths.ts" verify "<repoRoot>"

@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { sanitizeHumanText } from "./human-text";
-import { loadObservations } from "./record-routing";
-import { type SkippedDispatch, loadSkips } from "./record-skip";
+import { loadRunObservations } from "./record-routing";
+import type { SkippedDispatch } from "./record-skip";
 import type { RoutingObservation } from "./routing-observation";
 import { tierRelation } from "./routing-report";
 import { SafePathSegment } from "./task-profile";
@@ -131,6 +133,50 @@ export function formatRunRoutingScorecard(
 	);
 }
 
+// The temp name must not end in .json so run-observation loaders skip it.
+async function writeFileAtomic(
+	dir: string,
+	targetPath: string,
+	contents: string,
+): Promise<void> {
+	const tempPath = join(dir, `.scorecard.${process.pid}.${randomUUID()}.tmp`);
+	try {
+		await writeFile(tempPath, contents, { encoding: "utf8", flag: "wx" });
+		await rename(tempPath, targetPath);
+	} catch (error) {
+		await unlink(tempPath).catch(() => {});
+		throw error;
+	}
+}
+
+export async function writeRunRoutingScorecard(
+	root: string,
+	runId: string,
+	observations: RoutingObservation[],
+	skips: SkippedDispatch[],
+): Promise<{
+	scorecard: RunRoutingScorecard;
+	jsonPath: string;
+	markdownPath: string;
+}> {
+	const scorecard = buildRunRoutingScorecard(observations, runId, skips);
+	const runRoot = join(root, scorecard.runId);
+	const jsonPath = join(runRoot, "scorecard.json");
+	const markdownPath = join(runRoot, "scorecard.md");
+	await mkdir(runRoot, { recursive: true });
+	await writeFileAtomic(
+		runRoot,
+		jsonPath,
+		`${JSON.stringify(scorecard, null, 2)}\n`,
+	);
+	await writeFileAtomic(
+		runRoot,
+		markdownPath,
+		`${formatRunRoutingScorecard(scorecard)}\n`,
+	);
+	return { scorecard, jsonPath, markdownPath };
+}
+
 if (import.meta.main) {
 	const [root, runId] = process.argv.slice(2);
 	if (!root || !runId) {
@@ -138,19 +184,14 @@ if (import.meta.main) {
 		process.exit(2);
 	}
 	try {
-		const scorecard = buildRunRoutingScorecard(
-			await loadObservations(root),
+		const { loadRunSkips } = await import("./record-skip");
+		const { markdownPath } = await writeRunRoutingScorecard(
+			root,
 			runId,
-			await loadSkips(root),
+			await loadRunObservations(root, runId),
+			await loadRunSkips(root, runId),
 		);
-		const text = formatRunRoutingScorecard(scorecard);
-		const runRoot = join(root, scorecard.runId);
-		await Bun.write(
-			join(runRoot, "scorecard.json"),
-			`${JSON.stringify(scorecard, null, 2)}\n`,
-		);
-		await Bun.write(join(runRoot, "scorecard.md"), `${text}\n`);
-		console.log(JSON.stringify({ scorecard: join(runRoot, "scorecard.md") }));
+		console.log(JSON.stringify({ scorecard: markdownPath }));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);

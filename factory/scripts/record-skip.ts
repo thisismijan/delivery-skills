@@ -1,7 +1,13 @@
-import { mkdir, readFile, readdir } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { sanitizeHumanText } from "./human-text";
+import { loadRunObservations } from "./record-routing";
+import {
+	type RunRoutingScorecard,
+	writeRunRoutingScorecard,
+} from "./routing-scorecard";
 import { SAFE_PATH_SEGMENT, SafePathSegment } from "./task-profile";
 
 export const SKIPPED_WORKERS = [
@@ -85,12 +91,18 @@ export async function persistSkippedDispatch(
 ): Promise<string> {
 	const parsed = SkippedDispatch.parse(record);
 	const path = skipPath(root, parsed.runId, parsed.skipId);
-	const existing = await Bun.file(path).exists();
-	if (existing) {
-		throw new Error(`skip id already recorded: ${parsed.skipId}`);
-	}
 	await mkdir(skipDir(root, parsed.runId), { recursive: true });
-	await Bun.write(path, `${JSON.stringify(parsed, null, 2)}\n`);
+	try {
+		await writeFile(path, `${JSON.stringify(parsed, null, 2)}\n`, {
+			encoding: "utf8",
+			flag: "wx",
+		});
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+			throw new Error(`skip id already recorded: ${parsed.skipId}`);
+		}
+		throw error;
+	}
 	return path;
 }
 
@@ -100,13 +112,58 @@ export async function persistSkipBatch(
 	input: unknown,
 	recordedAt?: string,
 ): Promise<string[]> {
-	const skips = parseSkipInput(input);
+	const records = parseSkipInput(input).map((skip) =>
+		buildSkippedDispatch({ runId, skip, recordedAt }),
+	);
+	const seen = new Set<string>();
+	for (const record of records) {
+		if (seen.has(record.skipId)) {
+			throw new Error(`duplicate skip id in batch: ${record.skipId}`);
+		}
+		seen.add(record.skipId);
+	}
+	for (const record of records) {
+		if (await Bun.file(skipPath(root, record.runId, record.skipId)).exists()) {
+			throw new Error(`skip id already recorded: ${record.skipId}`);
+		}
+	}
 	const paths: string[] = [];
-	for (const skip of skips) {
-		const record = buildSkippedDispatch({ runId, skip, recordedAt });
+	for (const record of records) {
 		paths.push(await persistSkippedDispatch(root, record));
 	}
 	return paths;
+}
+
+export async function loadRunSkips(
+	root: string,
+	runId: string,
+): Promise<SkippedDispatch[]> {
+	const safeRunId = SafePathSegment.parse(runId);
+	const dir = skipDir(root, safeRunId);
+	let files: Dirent[];
+	try {
+		files = await readdir(dir, { withFileTypes: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const found: SkippedDispatch[] = [];
+	for (const file of files) {
+		if (!file.isFile() || !file.name.endsWith(".json")) continue;
+		const skipId = file.name.slice(0, -".json".length);
+		if (!SAFE_PATH_SEGMENT.test(skipId)) {
+			throw new Error(`unsafe skip file: ${file.name}`);
+		}
+		const raw = JSON.parse(
+			await readFile(join(dir, file.name), "utf8"),
+		) as unknown;
+		const parsed = SkippedDispatch.parse(raw);
+		if (parsed.runId !== safeRunId || parsed.skipId !== skipId) {
+			throw new Error(`skip identity does not match its path: ${file.name}`);
+		}
+		found.push(parsed);
+	}
+	return found;
 }
 
 export async function loadSkips(root: string): Promise<SkippedDispatch[]> {
@@ -117,25 +174,38 @@ export async function loadSkips(root: string): Promise<SkippedDispatch[]> {
 		if (!SAFE_PATH_SEGMENT.test(run.name)) {
 			throw new Error(`unsafe routing run directory: ${run.name}`);
 		}
-		const dir = skipDir(root, run.name);
-		const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
-		for (const file of files) {
-			if (!file.isFile() || !file.name.endsWith(".json")) continue;
-			const skipId = file.name.slice(0, -".json".length);
-			if (!SAFE_PATH_SEGMENT.test(skipId)) {
-				throw new Error(`unsafe skip file: ${file.name}`);
-			}
-			const raw = JSON.parse(
-				await readFile(join(dir, file.name), "utf8"),
-			) as unknown;
-			const parsed = SkippedDispatch.parse(raw);
-			if (parsed.runId !== run.name || parsed.skipId !== skipId) {
-				throw new Error(`skip identity does not match its path: ${file.name}`);
-			}
-			found.push(parsed);
-		}
+		found.push(...(await loadRunSkips(root, run.name)));
 	}
 	return found.sort((a, b) => a.recordedAt.localeCompare(b.recordedAt));
+}
+
+export const RECORD_SKIP_PERSIST_INVOCATION =
+	"scripts/record-skip.ts persist <routing-root> <run-id> <skips.json>";
+
+export async function persistSkipWithScorecard(
+	root: string,
+	runId: string,
+	input: unknown,
+	recordedAt?: string,
+): Promise<{
+	paths: string[];
+	scorecard: string;
+	scorecardJson: string;
+	workersAvoided: RunRoutingScorecard["workersAvoided"];
+}> {
+	const paths = await persistSkipBatch(root, runId, input, recordedAt);
+	const { scorecard, jsonPath, markdownPath } = await writeRunRoutingScorecard(
+		root,
+		runId,
+		await loadRunObservations(root, runId),
+		await loadRunSkips(root, runId),
+	);
+	return {
+		paths,
+		scorecard: markdownPath,
+		scorecardJson: jsonPath,
+		workersAvoided: scorecard.workersAvoided,
+	};
 }
 
 if (import.meta.main) {
@@ -148,8 +218,10 @@ if (import.meta.main) {
 	}
 	try {
 		const input = await Bun.file(inputFile).json();
-		const paths = await persistSkipBatch(root, runId, input);
-		console.log(JSON.stringify({ paths }));
+		const result = await persistSkipWithScorecard(root, runId, input);
+		console.log(
+			JSON.stringify({ paths: result.paths, scorecard: result.scorecard }),
+		);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);

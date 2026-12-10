@@ -441,7 +441,8 @@ describe("readiness low complexity skip", () => {
 		expect(step).toContain(SKIP_ID);
 		expect(step).toContain("skipped-workers.json");
 		expect(step).toContain("record-skip.ts");
-		expect(step).toContain("routing-scorecard.ts");
+		expect(step).not.toContain("routing-scorecard.ts");
+		expect(step).not.toMatch(/\b(then|and)\s+refresh\b[^.]{0,40}scorecard/i);
 		expect(step).toMatch(/continue to step 8/i);
 	});
 

@@ -8,28 +8,19 @@ Resolve this SKILL.md to its real path and load the first existing runtime,
 `$DELIVERY_FACTORY_ROOT/RUNTIME.md`; export `FACTORY_ROOT` as it describes.
 For a named subagent, read and follow `$FACTORY_ROOT/agents/<name>.md`, never
 a cheaper substitute prompt. The SDLC constitution (`SDLC-CONSTITUTION.md`
-beside the delivery skill) outranks this skill; verify it with
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" preflight`.
-If `.delivery/runs/<id>.run-contract.json` exists or the ledger records
-`continuous-delivery: yes`, check it before mutating:
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" check <run-contract.json> draft <work-item-key>`.
-Non-zero exit is a terminal stop. Add no scope the frozen plan does not name.
+beside the delivery skill) outranks this skill. Before any write, run the
+stage preflight (constitution, run contract, mutation gate, work-item provider):
+`bun "${FACTORY_ROOT}/scripts/stage-preflight.ts" draft "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json" [--contract <run-contract.json>] --ticket <work-item-key>`.
+Pass `--contract` when `.delivery/runs/<id>.run-contract.json` exists or the
+ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
+a terminal stop; a missing work-item configuration stops with `/delivery init`.
+Add no scope the frozen plan does not name.
 
 You are running **/draft** for `<work-item-key>` from the skill arguments: assess it, check feasibility, author and link the spec, then **stop** for approval. Take the steps in order. Routing belongs to the scripts; your judgement never replaces their answer.
 
 ## Hard rules for this stage
 
-- **Mutation boundary.** Before any write, run `canStartStage` (the runtime's mutation-guard identifier):
-  ```
-  bun "${FACTORY_ROOT}/scripts/stage-gating.ts" draft "${FACTORY_ROOT}/runtime-manifest.json"
-  ```
-  Non-zero exit → **stop**. A runtime without an enforceable mutation boundary cannot start this mutating stage.
-- **Confirmed provider.** Before reading the work item, run:
-  ```
-  bun "${FACTORY_ROOT}/scripts/work-item-config.ts" check "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json"
-  ```
-  A missing or unavailable selection stops with `/delivery init`; never infer
-  one from the reference, remote, credentials, or environment.
+- **Confirmed provider.** Never infer one from the reference, remote, credentials, or environment.
 - The confirmed work-item provider is **read-only** here. The writes are one provider note on clarify/reject/escalate and the `ready` board sync after the spec-ready note. For `local-files`, update the item's Notes section atomically; for a remote provider, use its normalized note operation. Move the ticket only through `board-status.ts sync`; humans own closing, reopening, and backwards moves.
 - **A weak or infeasible ticket never gets a spec.**
 - **No spec is authored for an oversized ticket.** One ticket must be a complete vertical outcome that can be understood, tested, implemented, and reviewed in one fresh small-context session. The assessor's `scopeFit` verdict is deterministic routing input, not advice.
@@ -67,9 +58,8 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
    and go to step 3:
    ```
    bun "${FACTORY_ROOT}/scripts/record-skip.ts" persist "<repo>/.delivery/routing" "<work-item-key>" "<reviewDir>/skipped-workers.json"
-   bun "${FACTORY_ROOT}/scripts/routing-scorecard.ts" "<repo>/.delivery/routing" "<work-item-key>"
    ```
-   The scorecard counts avoided workers. It never estimates tokens saved. When
+   One call saves the skip and refreshes the scorecard, which counts avoided workers. It never estimates tokens saved. When
    `skipAssessor` is false, resolve `standard` against the runtime model
    inventory, dispatch the `ticket-assessor` with that exact available model
    and the ticket, and persist its single JSON `AssessmentVerdict` (with
@@ -91,9 +81,8 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
    its brief names (`reference/bounced-tickets.md`). Non-zero exit → **stop and escalate**. When `skipAnalyst` is true, do not
    dispatch the `feasibility-analyst`: copy `verdict` to
    `<reviewDir>/feasibility.json`, write `<reviewDir>/skipped-workers.json`
-   naming `feasibility-analyst`, persist it with `record-skip.ts`, refresh
-   `routing-scorecard.ts` even when `routingProfiling` is `off`, and go to
-   step 5. When `skipAnalyst` is false, find the grooming explorer report and
+   naming `feasibility-analyst`, persist it with `record-skip.ts` as in step 2
+   even when `routingProfiling` is `off`, and go to step 5. When `skipAnalyst` is false, find the grooming explorer report and
    dispatch the `feasibility-analyst` as `reference/feasibility-analyst.md`
    describes; a failed lookup stops and escalates. Never give the report to the explain-back reader or the readiness reviewer.
 
@@ -168,13 +157,13 @@ is `medium` or `high`.
    `routingProfiling` is exactly `always`, read `reference/routing-profiling.md`
    before authoring and follow it. When `routingProfiling` is `off`, skip that
    profiling and usage-capture block, but still persist scripted skips with
-   `record-skip.ts` and refresh the scorecard. The setting never changes
+   `record-skip.ts`. The setting never changes
    authoring dispatch or weakens a quality gate.
 
 7a. **Challenge the approach before anyone builds it.** When the feasibility
    `complexitySignal` is `low`, skip this step: write
    `<reviewDir>/skipped-workers.json` naming `approach-challenger`, persist it
-   with `record-skip.ts`, and refresh `routing-scorecard.ts`. Otherwise
+   with `record-skip.ts` as in step 2. Otherwise
    dispatch one `approach-challenger` as `reference/approach-challenge.md`
    describes and route its verdict:
    ```
@@ -209,8 +198,7 @@ is `medium` or `high`.
    dispatch a reviewer and run no route: write
    `<reviewDir>/skipped-workers.json` naming `first-pass-reviewer` with the
    skip id `first-pass-reviewer-<work-item-key>`, persist it with
-   `record-skip.ts`, refresh `routing-scorecard.ts` as in step 2, and continue
-   to step 8. If persisting fails, read `reference/readiness-skip.md`: only an
+   `record-skip.ts` as in step 2, and continue to step 8. If persisting fails, read `reference/readiness-skip.md`: only an
    already recorded skip id continues, and any other failure stops the draft.
    Only a low `complexitySignal` skips this step, and no other condition does.
 

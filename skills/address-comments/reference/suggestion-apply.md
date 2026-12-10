@@ -10,8 +10,7 @@ bun "${FACTORY_ROOT}/scripts/forge-comments.ts" apply-suggestion "<reviewDir>/co
 ```
 Non-zero exit → **stop + escalate**. When `apply` is `script`, the helper
 already replaced that line, so do not dispatch the `implementer` for it.
-Persist that skip with `record-skip.ts` naming `implementer`, then refresh
-`routing-scorecard.ts`, even when `routingProfiling` is `off`. The scorecard
-counts avoided workers. It never estimates tokens saved. When `apply` is
+Persist that skip with `record-skip.ts` naming `implementer`, even when
+`routingProfiling` is `off`. It never estimates tokens saved. When `apply` is
 `model`, continue with the comment's route in step 6. A bug still needs its
 red test first, and the green gate, lint, and typecheck still run.

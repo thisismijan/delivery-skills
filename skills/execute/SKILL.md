@@ -8,12 +8,13 @@ Resolve this SKILL.md to its real path and load the first existing runtime:
 `$DELIVERY_FACTORY_ROOT/RUNTIME.md`; export `FACTORY_ROOT` as it describes.
 When a step names a subagent, follow `$FACTORY_ROOT/agents/<name>.md`, never a
 cheaper substitute prompt. The SDLC constitution (`SDLC-CONSTITUTION.md` beside
-the delivery skill) outranks this skill; verify it with
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" preflight`.
-If `.delivery/runs/<id>.run-contract.json` exists or the ledger records
-`continuous-delivery: yes`, run
-`bun "${FACTORY_ROOT}/scripts/sdlc-constitution.ts" check <run-contract.json> execute <work-item-key>`
-before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan does not name.
+the delivery skill) outranks this skill. Before any write, run the stage
+preflight (constitution, run contract, mutation gate, work-item provider):
+`bun "${FACTORY_ROOT}/scripts/stage-preflight.ts" execute "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json" [--contract <run-contract.json>] --ticket <work-item-key>`.
+Pass `--contract` when `.delivery/runs/<id>.run-contract.json` exists or the
+ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
+a terminal stop; a missing work-item configuration stops with `/delivery init`.
+Add no scope the frozen plan does not name.
 
 **/execute** builds the approved change for the work item in the skill arguments (`<work-item-key>`). Take the steps in sequence. A gate's exit code decides; your own reading never overrides it.
 
@@ -24,14 +25,7 @@ before mutating; non-zero exit is a terminal stop. Add no scope the frozen plan 
 - **Review comes first, then the MR.** The holdout reviewer judges the **committed branch diff and the gate results**; **the MR opens only after it says `approve`**, and unreviewed, sent-back, rejected, or escalated work never gets one. **Open the change as soon as the first holdout review is satisfied, then check back on it**: the first `approve` opens the draft in the same step; never hold it back for extra local review rounds. Reviewers, people or automated, often comment only once a change is posted, and release readiness answers them in one `/address-comments` round before reporting it ready.
 - **Gated writes only:** the branch commit and push, the post-approval change, and notes on it and the selected work item. **The factory NEVER merges, closes, or resolves threads.** It moves the ticket only forward, only through `board-status.ts sync`; humans own those and every other status change.
 - **Fail closed:** a missing spec, several matching specs, a gate that never ran, or a gate still red once attempts run out means stop + escalate. Code that is not green never gets an MR.
-- **Mutation boundary.** Run `canStartStage` before any write:
-  ```
-  bun "${FACTORY_ROOT}/scripts/stage-gating.ts" execute "${FACTORY_ROOT}/runtime-manifest.json"
-  ```
-  Non-zero exit, or a runtime whose mutation boundary is unenforced or unknown → **stop**.
-- **Confirmed provider.** Before reading or writing a work-item note, run
-  `bun "${FACTORY_ROOT}/scripts/work-item-config.ts" check "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json"`.
-  Missing or stale selection stops with `/delivery init`; never infer one.
+- **Confirmed provider.** Never infer one.
 
 ## Steps, in order
 
