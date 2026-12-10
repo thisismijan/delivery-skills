@@ -1,0 +1,11 @@
+{
+  "workItemKey": "LOCAL-5",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/agents/implementer.md",
+    "factory/agents/implementer-opus.md",
+    "factory/agents/test-writer.md",
+    "factory/CONVENTIONS.md",
+    "factory/scripts/implementer-parity.test.ts"
+  ]
+}
