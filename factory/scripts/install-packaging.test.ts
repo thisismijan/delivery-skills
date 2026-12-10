@@ -324,7 +324,7 @@ test("unwritable destination fails without replacing an existing install", async
 		expect(exitCode).not.toBe(0);
 		expect(`${stdout}\n${stderr}`).toMatch(/not writable|cannot be written/i);
 		expect(`${stdout}\n${stderr}`).not.toMatch(
-			/--cursor|--claude|--store|--all/,
+			/--cursor|--claude|--codex|--store|--all/,
 		);
 		expect(await readFile(join(dest, "operator-notes.md"), "utf8")).toBe(
 			"keep-existing",
@@ -515,6 +515,41 @@ test("a direct cursor adapter install does not infer a forge provider", async ()
 	});
 });
 
+test("a direct codex adapter install does not infer a forge provider", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		const bin = join(root, "bin");
+		const { stdout, exitCode } = await runInstaller(
+			["--skills-dir", dest, "--adapter", "codex"],
+			{
+				DELIVERY_BIN_DIR: bin,
+				CODEX_HOOKS_FILE: join(root, "codex-hooks.json"),
+				CODEX_AGENTS_DIR: join(root, "codex-agents"),
+			},
+		);
+		expect(exitCode).toBe(0);
+		expect(stdout).toContain("Adapter codex");
+		expect(stdout).toContain("Codex mutation hook");
+		expect(await pathExists(join(bin, "gl-mr"))).toBe(false);
+		expect(await pathExists(join(bin, "gl-note"))).toBe(false);
+		expect(
+			JSON.parse(
+				await readFile(join(dest, "_factory", "runtime-manifest.json"), "utf8"),
+			),
+		).toMatchObject({
+			adapter: "codex",
+			capabilities: {
+				"forge.change": { available: false },
+				"review.publish": { available: false },
+				"mutation.guard": {
+					available: true,
+					enforcement: "enforced",
+				},
+			},
+		});
+	});
+});
+
 test("explicit --provider installs that provider and generic install includes none", async () => {
 	await withInstallRoot(async (root) => {
 		const dest = join(root, "skills");
@@ -692,6 +727,7 @@ test("README documents --skills-dir and optional --adapter without named hosts",
 	expect(readme).toContain("docs/README.md");
 	expect(readme).not.toMatch(/\bCursor\b/);
 	expect(readme).not.toMatch(/\bClaude\b/);
+	expect(readme).not.toMatch(/\bCodex\b/);
 });
 
 test("installer help lists adapters and repeatable providers", async () => {
@@ -703,6 +739,7 @@ test("installer help lists adapters and repeatable providers", async () => {
 	expect(stdout).toContain("--skills-dir");
 	expect(stdout).toContain("--provider may be repeated");
 	expect(stdout).toMatch(/adapters:.*cursor/);
+	expect(stdout).toMatch(/adapters:.*codex/);
 	expect(stdout).toMatch(/providers:.*github/);
 	expect(stdout).toMatch(/providers:.*gitlab/);
 	expect(stdout).toMatch(/providers:.*jira/);
@@ -873,11 +910,13 @@ test("installer records the selected adapter name and omits it otherwise", async
 			CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
 			CLAUDE_SETTINGS_FILE: join(root, "claude-settings.json"),
 			CLAUDE_AGENTS_DIR: join(root, "claude-agents"),
+			CODEX_HOOKS_FILE: join(root, "codex-hooks.json"),
+			CODEX_AGENTS_DIR: join(root, "codex-agents"),
 		};
 		const plain = join(root, "plain");
 		expect((await runInstaller(["--skills-dir", plain], env)).exitCode).toBe(0);
 		expect("adapter" in (await read(plain))).toBe(false);
-		for (const name of ["cursor", "claude-code"]) {
+		for (const name of ["cursor", "claude-code", "codex"]) {
 			const dest = join(root, name);
 			const result = await runInstaller(
 				["--skills-dir", dest, "--adapter", name],

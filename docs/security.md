@@ -16,7 +16,9 @@ approval) create or link work items and attach audit notes. It must never:
 Claude Code enforces those denials with a PreToolUse hook after adapter
 setup. Cursor enforces them with `hooks.json` (`beforeShellExecution`,
 `beforeMCPExecution`, and `preToolUse`, all `failClosed`) after adapter
-setup. Reload the host so the hook is loaded. Until doctor shows Mutation
+setup. Codex enforces them with `hooks.json` (`PreToolUse` on `Bash` and
+`mcp__.*`) after adapter setup and operator hook trust in `/hooks`. Reload the
+host so the hook is loaded. Until doctor shows Mutation
 guard as ready, treat the agent shell as unconstrained and do not ask it to
 merge, close tickets, or move tickets outside `board-status.ts sync`.
 
@@ -69,9 +71,12 @@ Judging agents declare read-only tools. The Claude Code adapter installs the
 agents as native subagents whose tool lists the host enforces. The Cursor
 plugin install declares them `readonly: true`; Cursor documents that setting
 for subagents but not yet for plugin agents, and not for MCP tools, so treat it
-as declared until a live session confirms it. Elsewhere the pack relies on the
-host honouring the declared tools. The mutation guard blocks merge, close,
-force-push, and tracker writes for every caller regardless.
+as declared until a live session confirms it. The Codex adapter installs them as
+custom agent TOML files under `~/.codex/agents/`; Codex subagents inherit the
+parent session's sandbox and permissions rather than overriding them per file,
+so read-only guidance remains advisory in `developer_instructions`. Elsewhere
+the pack relies on the host honouring the declared tools. The mutation guard
+blocks merge, close, force-push, and tracker writes for every caller regardless.
 
 ## Credentials
 

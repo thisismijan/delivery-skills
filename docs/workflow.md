@@ -350,6 +350,8 @@ never a gate: it changes no verdict, ticket, or ledger entry.
 
 - **Claude Code:** mutating stages run after the adapter verifies its
   PreToolUse hook and you reload the session.
+- **Codex:** mutating stages run after the adapter verifies its `hooks.json`
+  `PreToolUse` hook, you reload Codex, and you trust the hook in `/hooks`.
 - **Cursor:** mutating stages run after the adapter verifies `hooks.json` and
   you reload Cursor. The optional plugin install
   (`adapters/cursor/install-plugin.sh`) also declares the judging agents

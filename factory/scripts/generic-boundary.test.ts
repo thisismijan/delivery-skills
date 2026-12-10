@@ -42,6 +42,7 @@ describe("generic boundary", () => {
 		expect(isInGenericBoundary("adapters/claude-code/settings.json")).toBe(
 			false,
 		);
+		expect(isInGenericBoundary("adapters/codex/hooks.json")).toBe(false);
 		expect(
 			isInGenericBoundary("openspec/changes/archive/example/proposal.md"),
 		).toBe(false);
@@ -76,6 +77,7 @@ describe("generic boundary", () => {
 		const ids = FORBIDDEN_TOKENS.map((token) => token.id);
 		expect(ids).toContain("claude");
 		expect(ids).toContain("cursor");
+		expect(ids).toContain("codex");
 		expect(ids).toContain("gitlab");
 		expect(ids).toContain("jira");
 		const categories = new Set(FORBIDDEN_TOKENS.map((token) => token.category));
@@ -87,7 +89,7 @@ describe("generic boundary", () => {
 	test("scanText reports every forbidden product class", () => {
 		const hits = scanText(
 			[
-				"This pack runs on Cursor and Claude Code.",
+				"This pack runs on Cursor, Claude Code, and Codex.",
 				"Reconnect Atlassian under Anthropic's console.",
 				"GitLab via glab, or GitHub.",
 				"Never transition Jira status.",
@@ -98,6 +100,7 @@ describe("generic boundary", () => {
 			"anthropic",
 			"atlassian",
 			"claude",
+			"codex",
 			"cursor",
 			"github",
 			"gitlab",
