@@ -1,7 +1,7 @@
 // The host runs this before every shell or tool call (a PreToolUse hook for
-// Claude Code, a hooks.json entry for Cursor) in any repository that installs
-// the pack. Instructions in prose can be ignored; this check cannot, so the
-// attribution rule and the human-owned actions are enforced here.
+// Claude Code or Codex, a hooks.json entry for Cursor) in any repository that
+// installs the pack. Instructions in prose can be ignored; this check cannot,
+// so the attribution rule and the human-owned actions are enforced here.
 
 export interface GuardResult {
 	blocked: boolean;
@@ -640,11 +640,14 @@ export function evaluateCommand(command: string): GuardResult {
 	return attributionIn(command, shell);
 }
 
-export type GuardProtocol = "claude" | "cursor";
+export type GuardProtocol = "claude" | "cursor" | "codex";
 
 export function parseGuardProtocol(argv: string[]): GuardProtocol {
 	const at = argv.indexOf("--protocol");
-	return at >= 0 && argv[at + 1] === "cursor" ? "cursor" : "claude";
+	const value = at >= 0 ? argv[at + 1] : undefined;
+	if (value === "cursor") return "cursor";
+	if (value === "codex") return "codex";
+	return "claude";
 }
 
 function shellCommandIn(toolInput: unknown): string | undefined {

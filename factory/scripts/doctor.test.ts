@@ -463,3 +463,51 @@ test("the Claude mutation guard is setup until both Bash and MCP entries are liv
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("the Codex mutation guard is setup until both Bash and MCP entries are live", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-codex-guard-"));
+	try {
+		const factory = join(root, "factory");
+		const codexHome = join(root, ".codex");
+		const hooks = join(codexHome, "hooks.json");
+		await mkdir(factory, { recursive: true });
+		await mkdir(codexHome, { recursive: true });
+		await writeFile(join(factory, ".mutation-guard-enforced"), "verified\n");
+		const runtime = overlayRuntimeManifest(defaultRuntimeManifest(true), {
+			version: 1,
+			capabilities: {
+				...defaultRuntimeManifest(true).capabilities,
+				"mutation.guard": {
+					available: true,
+					mode: "native",
+					enforcement: "enforced",
+					invocation: "adapters/codex/hooks.json",
+				},
+			},
+		});
+		const env = { CODEX_HOME: codexHome };
+		const command = `bun ${JSON.stringify(join(factory, "scripts", "commit-guard.ts"))} --protocol codex`;
+		const entry = (matcher: string) => ({
+			matcher,
+			hooks: [{ type: "command", command }],
+		});
+		await writeFile(
+			hooks,
+			JSON.stringify({ hooks: { PreToolUse: [entry("Bash")] } }),
+		);
+		expect(
+			await mutationGuardDoctorCheck({ factoryRoot: factory, runtime, env }),
+		).toMatchObject({ category: "Needs setup", ok: false });
+		await writeFile(
+			hooks,
+			JSON.stringify({
+				hooks: { PreToolUse: [entry("Bash"), entry("mcp__.*")] },
+			}),
+		);
+		expect(
+			await mutationGuardDoctorCheck({ factoryRoot: factory, runtime, env }),
+		).toMatchObject({ category: "Ready now", ok: true });
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

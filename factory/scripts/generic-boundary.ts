@@ -48,6 +48,11 @@ export const FORBIDDEN_TOKENS: readonly ForbiddenToken[] = [
 		pattern: /\bcursor\b/i,
 	},
 	{
+		category: "agent-host",
+		id: "codex",
+		pattern: /\bcodex\b/i,
+	},
+	{
 		category: "llm-vendor",
 		id: "anthropic",
 		pattern: /\banthropic\b/i,

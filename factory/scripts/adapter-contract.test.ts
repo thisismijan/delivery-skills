@@ -152,6 +152,20 @@ test("the shipped cursor adapter keeps mutating stages blocked until the hook is
 	);
 });
 
+test("the shipped codex adapter keeps mutating stages blocked until the hook is verified", () => {
+	const raw = JSON.parse(
+		readFileSync(join(adaptersRoot, "codex", "adapter.json"), "utf8"),
+	) as unknown;
+	const runtime = parseRuntimeManifest(adapterRuntimeManifest(raw, "codex"));
+	expect(canStartStage({ stage: "execute", runtime }).allowed).toBe(false);
+	const verified = parseRuntimeManifest(
+		adapterRuntimeManifest(raw, "codex", { mutationGuardVerified: true }),
+	);
+	expect(canStartStage({ stage: "execute", runtime: verified }).allowed).toBe(
+		true,
+	);
+});
+
 test("adapter capability identifiers match the portable runtime contract", () => {
 	expect(ADAPTER_CAPABILITY_IDS).toEqual([
 		"process.run",
@@ -184,7 +198,10 @@ test("named-host compatibility wrappers live with their adapters", () => {
 	expect(
 		readFileSync(join(adaptersRoot, "claude-code", "install.sh"), "utf8"),
 	).toContain("--adapter claude-code");
+	expect(
+		readFileSync(join(adaptersRoot, "codex", "install.sh"), "utf8"),
+	).toContain("--adapter codex");
 	expect(readFileSync(join(adaptersRoot, "compat.sh"), "utf8")).toMatch(
-		/--cursor|--claude|--store|--all/,
+		/--cursor|--claude|--codex|--store|--all/,
 	);
 });
