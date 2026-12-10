@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, "/tmp/dbench")
 import hidden_run
 import orch
+import scrub
 
 KEY = "/tmp/.dbench-key"
 COUNTS = json.load(open(f"{KEY}/counts.json"))
@@ -23,7 +24,7 @@ EXPECTED_TEST_EDITS = {("typescript", "very-hard")}
 def sh(argv, cwd, timeout=900):
     try:
         p = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-        return p.returncode, (p.stdout + p.stderr)[-800:]
+        return p.returncode, scrub.scrub_output(p.stdout + p.stderr)[-800:]
     except subprocess.TimeoutExpired:
         return -1, "timeout"
 
