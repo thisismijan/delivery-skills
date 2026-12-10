@@ -10,8 +10,9 @@ Trigger: `/delivery walkthrough <iid>`.
 
 ## Steps
 
-1. **Pin the change.** Write `{ "ref": "<ref>" }` and run
-   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <read-input.json>`.
+1. **Pin the change.** Write `<read-input.json>` for `<ref>` (see
+   `forge-provider.ts --help read`) and run
+   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read <read-input.json>`.
    Take the head and base revisions and the source branch from it, and fetch
    both revisions without checking either out. A failed read stops with its
    message. The walkthrough holds for that head only.

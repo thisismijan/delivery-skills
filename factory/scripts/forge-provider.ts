@@ -19,10 +19,12 @@ import { decideRetry } from "./retry-gate";
 import { decideSettle, parseQuietHours } from "./reviewer-settle";
 import {
 	type RuntimeManifest,
+	defaultRuntimeManifestPath,
 	loadRuntimeManifest,
 	lookupCapability,
 	missingCapability,
 } from "./runtime-manifest";
+import { resolveGitRepositoryRoot } from "./safe-git";
 import {
 	type FrozenRunContract,
 	checkRunContract,
@@ -1311,11 +1313,109 @@ export async function runForgeOperation(options: {
 	});
 }
 
+export type ForgeCliCommand =
+	| { kind: "help"; operation?: string }
+	| { kind: "usage"; message: string }
+	| {
+			kind: "plan";
+			operation: string;
+			repositoryRoot?: string;
+			manifestPath?: string;
+			inputPath: string;
+	  }
+	| {
+			kind: "normalize";
+			operation: string;
+			provider: string;
+			rawPath: string;
+			inputPath?: string;
+	  }
+	| {
+			kind: "run";
+			operation: string;
+			repositoryRoot?: string;
+			manifestPath?: string;
+			inputPath: string;
+	  };
+
+const FORGE_DIRECT_USAGE = `usage: forge-provider.ts <${FORGE_OPERATIONS.join("|")}> [<repository-root> <runtime-manifest>] <input.json>`;
+const FORGE_PLAN_USAGE =
+	"usage: forge-provider.ts plan <operation> [<repository-root> <runtime-manifest>] <input.json>";
+const FORGE_NORMALIZE_USAGE =
+	"usage: forge-provider.ts normalize <operation> <provider> <raw.json> [input.json]";
+
+export function parseForgeCliArgs(argv: readonly string[]): ForgeCliCommand {
+	if (isHelpRequest(argv)) {
+		return { kind: "help", operation: argv[1] };
+	}
+	const [first, ...rest] = argv;
+	if (!first || rest.some((arg) => arg === "")) {
+		return { kind: "usage", message: FORGE_DIRECT_USAGE };
+	}
+	if (first === "plan") {
+		if (rest.length === 2) {
+			const [operation, inputPath] = rest as [string, string];
+			return { kind: "plan", operation, inputPath };
+		}
+		if (rest.length === 4) {
+			const [operation, repositoryRoot, manifestPath, inputPath] = rest as [
+				string,
+				string,
+				string,
+				string,
+			];
+			return {
+				kind: "plan",
+				operation,
+				repositoryRoot,
+				manifestPath,
+				inputPath,
+			};
+		}
+		return { kind: "usage", message: FORGE_PLAN_USAGE };
+	}
+	if (first === "normalize") {
+		if (rest.length === 3) {
+			const [operation, provider, rawPath] = rest as [string, string, string];
+			return { kind: "normalize", operation, provider, rawPath };
+		}
+		if (rest.length === 4) {
+			const [operation, provider, rawPath, inputPath] = rest as [
+				string,
+				string,
+				string,
+				string,
+			];
+			return { kind: "normalize", operation, provider, rawPath, inputPath };
+		}
+		return { kind: "usage", message: FORGE_NORMALIZE_USAGE };
+	}
+	if (rest.length === 1) {
+		const [inputPath] = rest as [string];
+		return { kind: "run", operation: first, inputPath };
+	}
+	if (rest.length === 3) {
+		const [repositoryRoot, manifestPath, inputPath] = rest as [
+			string,
+			string,
+			string,
+		];
+		return {
+			kind: "run",
+			operation: first,
+			repositoryRoot,
+			manifestPath,
+			inputPath,
+		};
+	}
+	return { kind: "usage", message: FORGE_DIRECT_USAGE };
+}
+
 export function forgeProviderHelp(operation?: string): string {
 	return helpText({
 		usage: [
-			"forge-provider.ts <operation> <repository-root> <runtime-manifest> <input.json>",
-			"forge-provider.ts plan <operation> <repository-root> <runtime-manifest> <input.json>",
+			"forge-provider.ts <operation> [<repository-root> <runtime-manifest>] <input.json>",
+			"forge-provider.ts plan <operation> [<repository-root> <runtime-manifest>] <input.json>",
 			"forge-provider.ts normalize <operation> <provider> <raw.json> [input.json]",
 			"forge-provider.ts --help [operation]",
 		],
@@ -1323,6 +1423,7 @@ export function forgeProviderHelp(operation?: string): string {
 			FORGE_OPERATIONS.map((name) => [name, operationSchema(name)]),
 		),
 		notes: [
+			"Omit <repository-root> and <runtime-manifest> to resolve the current git repository and FACTORY_ROOT/runtime-manifest.json (falling back to DELIVERY_FACTORY_ROOT or the script root).",
 			"A field marked ? is optional. Mutations also need approved: true; a dry run sets dryRun: true instead.",
 		],
 		operation,
@@ -1330,59 +1431,46 @@ export function forgeProviderHelp(operation?: string): string {
 }
 
 if (import.meta.main) {
-	const [operation, repositoryRoot, manifestPath, inputPath] =
-		process.argv.slice(2);
+	const command = parseForgeCliArgs(process.argv.slice(2));
 	try {
-		if (isHelpRequest(process.argv.slice(2))) {
-			console.log(forgeProviderHelp(repositoryRoot));
+		if (command.kind === "help") {
+			console.log(forgeProviderHelp(command.operation));
 			process.exit(0);
 		}
-		if (operation === "plan") {
-			const plannedOp = repositoryRoot;
-			const repo = manifestPath;
-			const runtimePath = inputPath;
-			const planInput = process.argv[6];
-			if (!plannedOp || !repo || !runtimePath || !planInput) {
-				throw new Error(
-					"usage: forge-provider.ts plan <operation> <repository-root> <runtime-manifest> <input.json>",
-				);
-			}
+		if (command.kind === "usage") {
+			console.error(command.message);
+			process.exit(2);
+		}
+		if (command.kind === "plan") {
+			const repositoryRoot =
+				command.repositoryRoot ?? resolveGitRepositoryRoot();
+			const manifestPath = command.manifestPath ?? defaultRuntimeManifestPath();
 			const result = await planForgeOperation({
-				operation: plannedOp,
-				repositoryRoot: repo,
-				runtime: await loadRuntimeManifest(runtimePath),
-				input: await Bun.file(planInput).json(),
+				operation: command.operation,
+				repositoryRoot,
+				runtime: await loadRuntimeManifest(manifestPath),
+				input: await Bun.file(command.inputPath).json(),
 			});
 			console.log(JSON.stringify(result, null, 2));
-		} else if (operation === "normalize") {
-			const normalizedOp = repositoryRoot;
-			const provider = manifestPath;
-			const rawPath = inputPath;
-			const originalInput = process.argv[6];
-			if (!normalizedOp || !provider || !rawPath) {
-				throw new Error(
-					"usage: forge-provider.ts normalize <operation> <provider> <raw.json> [input.json]",
-				);
-			}
+		} else if (command.kind === "normalize") {
 			const result = normalizeForgeSessionResult({
-				operation: normalizedOp,
-				provider,
-				raw: await Bun.file(rawPath).json(),
-				input: originalInput ? await Bun.file(originalInput).json() : undefined,
+				operation: command.operation,
+				provider: command.provider,
+				raw: await Bun.file(command.rawPath).json(),
+				input: command.inputPath
+					? await Bun.file(command.inputPath).json()
+					: undefined,
 			});
 			console.log(JSON.stringify(result, null, 2));
 		} else {
-			if (!operation || !repositoryRoot || !manifestPath || !inputPath) {
-				console.error(
-					`usage: forge-provider.ts <${FORGE_OPERATIONS.join("|")}> <repository-root> <runtime-manifest> <input.json>`,
-				);
-				process.exit(2);
-			}
+			const repositoryRoot =
+				command.repositoryRoot ?? resolveGitRepositoryRoot();
+			const manifestPath = command.manifestPath ?? defaultRuntimeManifestPath();
 			const result = await runForgeOperation({
-				operation,
+				operation: command.operation,
 				repositoryRoot,
 				runtime: await loadRuntimeManifest(manifestPath),
-				input: await Bun.file(inputPath).json(),
+				input: await Bun.file(command.inputPath).json(),
 			});
 			console.log(JSON.stringify(result, null, 2));
 			if ("decision" in result && result.operation === "land") {

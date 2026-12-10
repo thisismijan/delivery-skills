@@ -193,17 +193,17 @@ Add no scope the frozen plan does not name.
       - `### Decisions made for you`: every choice the approved spec did not make, from both handoffs' **Decisions**, each with why in plain words (a default, an edge case's behaviour, a clash between requirements, a scope cut). `None.` only when both handoffs report none.
       - `### What the checks do not prove`: what the tests fake or stub (a service, the network, the clock), behaviour no test exercises (every **Not checked** item and skipped scenario), and any rule tested only against the sample data it was written from. Never `None`.
 
-      Write `{ "approved": true, "draft": true, "sourceBranch": "<changeName>", "targetBranch": "<default-branch>", "title": "<title>", "description": "<description>" }` to `<reviewDir>/create-input.json` and check it:
+      Write `<reviewDir>/create-input.json` for a draft change from `<changeName>` to `<default-branch>` (see `forge-provider.ts --help create` for input shape) and check it:
       ```
       bun "${FACTORY_ROOT}/scripts/change-description.ts" check "<reviewDir>/create-input.json"
       ```
       Non-zero exit → rewrite the description to answer each problem it prints, then check again. Never create the change without a passing check. Then create the draft change, which always squashes its commits on merge:
       ```
-      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" create "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/create-input.json"
+      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" create "<reviewDir>/create-input.json"
       ```
-      Non-zero exit → **stop + escalate**. Record the returned change `ref`. Move the ticket with `bun "${FACTORY_ROOT}/scripts/board-status.ts" sync "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key> in-review` under the same skip and failure rule; Stage 3 review, not execute, marks it ready. Render the holdout outcome with `bun "${FACTORY_ROOT}/scripts/review-summary.ts" '<verdict-json>'` (Rule 2: never paste raw verdict fields). Post it, with the change URL, saying the review passed and a human merges, as a change note **and** one selected-provider note (via `scripts/audit.ts`), the latter only through `work-item-provider.ts note <repoRoot> "${FACTORY_ROOT}/runtime-manifest.json" <note.json>`. For the change note, write its body under `.review/` and `{ "approved": true, "ref": "<change-ref>", "bodyPath": "<file>" }` to `<reviewDir>/note-input.json`, then:
+      Non-zero exit → **stop + escalate**. Record the returned change `ref`. Move the ticket with `bun "${FACTORY_ROOT}/scripts/board-status.ts" sync "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key> in-review` under the same skip and failure rule; Stage 3 review, not execute, marks it ready. Render the holdout outcome with `bun "${FACTORY_ROOT}/scripts/review-summary.ts" '<verdict-json>'` (Rule 2: never paste raw verdict fields). Post it, with the change URL, saying the review passed and a human merges, as a change note **and** one selected-provider note (via `scripts/audit.ts`), the latter only through `work-item-provider.ts note <note.json>`. For the change note, write its body under `.review/` and `<reviewDir>/note-input.json` (see `forge-provider.ts --help note`), then:
       ```
-      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/note-input.json"
+      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<reviewDir>/note-input.json"
       ```
       Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at APPROVED.** Never run `/openspec-archive`; it belongs after the human's merge.
     - **`fix`** or **`escalate`** → read `reference/verdict-routes.md`. Neither opens an MR; `escalate` pushes the branch, posts the reason, and stops (NEEDS_HUMAN).

@@ -18,8 +18,9 @@ or changes a flag.
 1. **Ledger.** Find it (`delivery-ledger.md`). If the ledger has no readiness
    brief for this iid, continue and say in the result that there was no watch
    list to check against.
-2. **Change is merged.** Write `{ "ref": "<ref>" }` and run
-   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <read-input.json>`.
+2. **Change is merged.** Write `<read-input.json>` for `<ref>` (see
+   `forge-provider.ts --help read`) and run
+   `bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read <read-input.json>`.
    Require normalized `state: "merged"`. Otherwise stop: "!<iid> is not
    merged".
 3. **Default-branch pipeline passed.** Use normalized `revisions.merged`; if it

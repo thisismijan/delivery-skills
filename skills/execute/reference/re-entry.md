@@ -18,11 +18,10 @@ bun "${FACTORY_ROOT}/scripts/test-gate.ts" verify "<reviewDir>/green-gate-<sourc
 Non-zero exit means the evidence is stale or the command or tests changed.
 Re-run the gate. Do not reuse it.
 
-- Find any open change for this source branch with the exact forge command.
-  Write `{ "sourceBranch": "<changeName>" }` to `<reviewDir>/find-input.json`,
-  then:
+- Find any open change for this source branch with the exact forge command
+  (see `forge-provider.ts --help find` for input shape):
   ```
-  bun "${FACTORY_ROOT}/scripts/forge-provider.ts" find "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<reviewDir>/find-input.json"
+  bun "${FACTORY_ROOT}/scripts/forge-provider.ts" find "<reviewDir>/find-input.json"
   ```
   Non-zero exit → **stop + escalate** (fail closed). If an open change already
   points at the current branch head, report that change ref and stop

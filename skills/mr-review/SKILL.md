@@ -21,9 +21,10 @@ This skill runs inline, not in a forked subagent, because it has to read the
 correctness findings out of this conversation. Note publication is not a
 default tool: every publish must raise its own permission prompt.
 
-Write `{ "ref": "<ref>" }` once to `.review/mr-<ref>/read-input.json`. Every
-evidence and publication call below uses that same ref. Never invent a helper
-name and never call a provider-native wrapper.
+Write `.review/mr-<ref>/read-input.json` for `<ref>` once (see
+`forge-provider.ts --help` for input shapes). Every evidence and publication
+call below uses that same ref. Never invent a helper name and never call a
+provider-native wrapper.
 
 ## Phase 0 — Preconditions
 
@@ -32,7 +33,7 @@ Stop and say so, without doing any of the work below, if any of these fail:
 - The skill arguments are empty or not a number. Ask for the MR iid.
 - This exact `read` fails. Report the error verbatim and stop.
   ```
-  bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+  bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read ".review/mr-<ref>/read-input.json"
   ```
 - No accepted correctness pass for this same change and current head SHA is in this
   conversation or at `.review/mr-<iid>/<full-head-sha>/max.md`. Accept
@@ -60,16 +61,15 @@ the changes since that commit.
 Run, in this exact order:
 
 ```
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read ".review/mr-<ref>/read-input.json"
 ```
 
-Replace `read-input.json` with
-`{ "ref": "<ref>", "headRevision": "<full-head-sha-from-read>" }`, then run:
+Add the full `headRevision` from `read` to `read-input.json`, then run:
 
 ```
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" commits "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" files "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" commits ".review/mr-<ref>/read-input.json"
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" discussions ".review/mr-<ref>/read-input.json"
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" files ".review/mr-<ref>/read-input.json"
 ```
 
 The `read` result already includes the description. Non-zero exit → report
@@ -97,7 +97,7 @@ what stops you rationalising whatever the author happened to do.
 ## Phase 3 — Read the diff
 
 ```
-bun "${FACTORY_ROOT}/scripts/forge-provider.ts" diff "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+bun "${FACTORY_ROOT}/scripts/forge-provider.ts" diff ".review/mr-<ref>/read-input.json"
 ```
 
 Identify which of your approaches the change took, or
@@ -167,7 +167,7 @@ Build one list. Rules:
    the SHA from the live `read` result.
 2. Get the valid anchors with:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" anchors "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" ".review/mr-<ref>/read-input.json"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" anchors ".review/mr-<ref>/read-input.json"
    ```
    A finding may be posted inline only if its `path:line` appears in that output. Anything else —
    context lines, removed lines, whole-file or cross-file observations — goes in
@@ -178,14 +178,14 @@ Build one list. Rules:
 4. Print the full text of every file in the conversation. The permission prompt
    for `forge-provider.ts` `note` shows only a filename, so this printout is the user's only real
    chance to read what would be published.
-5. Dry run everything, one call per note, before any live publish. For the
-   summary, write `{ "dryRun": true, "ref": "<ref>", "bodyPath": ".review/mr-<iid>/<full-head-sha>/summary.md" }`
-   to a dry-run input and run:
+5. Dry run everything, one call per note, before any live publish (see
+   `forge-provider.ts --help note` for input shape). Set `"dryRun": true` on
+   each dry-run input (`summary.md` first, then each anchored finding with its
+   `anchor`), and run:
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<dry-run-input.json>"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<dry-run-input.json>"
    ```
-   Repeat for each anchored finding, adding `"anchor": { "path": "<path>", "line": <line> }`
-   to that finding's dry-run input. A dry-run must not set `"approved": true`.
+   A dry-run must not set `"approved": true`.
    Non-zero exit → stop; do not ask to publish.
 6. If the delivery ledger for this change records `continuous-delivery: yes`, the
    approved run plan is standing publication authorization: post everything
@@ -197,13 +197,12 @@ Build one list. Rules:
    review usefulness, and reversibility. Wait for an answer. Never infer
    authorization from prose or from a different run.
 7. On standing or explicit approval, post `summary.md` first, then the anchored
-   findings in order. For the summary, write `{ "approved": true, "ref": "<ref>", "bodyPath": ".review/mr-<iid>/<full-head-sha>/summary.md" }`
-   and run:
+   findings in order, with `"approved": true` on each note input (and `anchor`
+   on anchored findings):
    ```
-   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" "<note-input.json>"
+   bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<note-input.json>"
    ```
-   For each anchored finding, add `"anchor": { "path": "<path>", "line": <line> }`
-   and use that finding's body path. Each `note` call raises its own prompt; that is intended, do not try to
+   Each `note` call raises its own prompt; that is intended, do not try to
    batch around it. If one fails, report the failure and stop rather than
    continuing down the list. Never merge, close, or resolve threads.
 8. Report what was posted, what was skipped, and why.

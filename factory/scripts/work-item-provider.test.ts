@@ -6,11 +6,13 @@ import {
 	defaultRuntimeManifest,
 	parseRuntimeManifest,
 } from "./runtime-manifest";
+import { safeGit } from "./safe-git";
 import { configureWorkItemProvider } from "./work-item-config";
 import {
 	createLocalWorkItem,
 	listLocalWorkItems,
 	noteLocalWorkItem,
+	parseWorkItemCliArgs,
 	planWorkItemOperation,
 	readLocalWorkItem,
 	runWorkItemOperation,
@@ -478,5 +480,255 @@ test("work-item planning isolates MCP session tools by runtime adapter", async (
 				input: { ref: "DEL-7" },
 			}),
 		).rejects.toThrow(/configure jira/);
+	});
+});
+
+async function runWorkItemCli(options: {
+	args: string[];
+	cwd: string;
+	env?: Record<string, string | undefined>;
+}): Promise<{ code: number; stdout: string; stderr: string }> {
+	const cleanEnv: Record<string, string> = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (
+			value !== undefined &&
+			key !== "FACTORY_ROOT" &&
+			key !== "DELIVERY_FACTORY_ROOT" &&
+			key !== "DELIVERY_STATE_ROOT"
+		) {
+			cleanEnv[key] = value;
+		}
+	}
+	for (const [key, value] of Object.entries(options.env ?? {})) {
+		if (value === undefined) delete cleanEnv[key];
+		else cleanEnv[key] = value;
+	}
+	const proc = Bun.spawn(
+		["bun", join(import.meta.dir, "work-item-provider.ts"), ...options.args],
+		{
+			cwd: options.cwd,
+			stdout: "pipe",
+			stderr: "pipe",
+			env: cleanEnv,
+		},
+	);
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	return { code, stdout, stderr };
+}
+
+test("parseWorkItemCliArgs distinguishes list and non-list short, explicit, plan, normalize, help, and usage errors", () => {
+	expect(parseWorkItemCliArgs(["--help"])).toEqual({
+		kind: "help",
+		operation: undefined,
+	});
+	expect(parseWorkItemCliArgs(["list"])).toEqual({
+		kind: "run",
+		operation: "list",
+	});
+	expect(parseWorkItemCliArgs(["list", "in.json"])).toEqual({
+		kind: "run",
+		operation: "list",
+		inputPath: "in.json",
+	});
+	expect(parseWorkItemCliArgs(["list", "/repo", "/manifest.json"])).toEqual({
+		kind: "run",
+		operation: "list",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+	});
+	expect(
+		parseWorkItemCliArgs(["list", "/repo", "/manifest.json", "in.json"]),
+	).toEqual({
+		kind: "run",
+		operation: "list",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+		inputPath: "in.json",
+	});
+	expect(parseWorkItemCliArgs(["read", "in.json"])).toEqual({
+		kind: "run",
+		operation: "read",
+		inputPath: "in.json",
+	});
+	expect(
+		parseWorkItemCliArgs(["read", "/repo", "/manifest.json", "in.json"]),
+	).toEqual({
+		kind: "run",
+		operation: "read",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+		inputPath: "in.json",
+	});
+	expect(parseWorkItemCliArgs(["plan", "list"])).toEqual({
+		kind: "plan",
+		operation: "list",
+	});
+	expect(parseWorkItemCliArgs(["plan", "read", "in.json"])).toEqual({
+		kind: "plan",
+		operation: "read",
+		inputPath: "in.json",
+	});
+	expect(
+		parseWorkItemCliArgs(["plan", "read", "/repo", "/manifest.json"]),
+	).toEqual({
+		kind: "plan",
+		operation: "read",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+	});
+	expect(
+		parseWorkItemCliArgs([
+			"plan",
+			"read",
+			"/repo",
+			"/manifest.json",
+			"in.json",
+		]),
+	).toEqual({
+		kind: "plan",
+		operation: "read",
+		repositoryRoot: "/repo",
+		manifestPath: "/manifest.json",
+		inputPath: "in.json",
+	});
+	expect(
+		parseWorkItemCliArgs(["normalize", "read", "jira", "raw.json"]),
+	).toEqual({
+		kind: "normalize",
+		operation: "read",
+		provider: "jira",
+		rawPath: "raw.json",
+	});
+	for (const bad of [
+		[],
+		["unknown", "in.json"],
+		["read"],
+		["read", "/repo", "in.json"],
+		["list", "/repo", "/manifest.json", "in.json", "extra"],
+		["plan", "unknown", "in.json"],
+		["plan", "read"],
+		["normalize", "read", "jira"],
+	]) {
+		expect(parseWorkItemCliArgs(bad).kind, JSON.stringify(bad)).toBe("usage");
+	}
+});
+
+test("work-item-provider CLI defaults repoRoot and manifest in short form and preserves explicit positional args", async () => {
+	await withRoot(async (root) => {
+		const repo = join(root, "repo");
+		const nested = join(repo, "sub");
+		const factoryDir = join(root, "factory");
+		const nonGit = join(root, "outside");
+		await mkdir(nested, { recursive: true });
+		await mkdir(factoryDir, { recursive: true });
+		await mkdir(nonGit, { recursive: true });
+		expect(safeGit(repo, ["init"]).code).toBe(0);
+
+		const runtime = defaultRuntimeManifest(true);
+		const manifestPath = join(factoryDir, "runtime-manifest.json");
+		await writeFile(manifestPath, `${JSON.stringify(runtime)}\n`);
+		await configureWorkItemProvider({
+			repositoryRoot: repo,
+			providerId: "local-files",
+			runtime,
+		});
+
+		const createInput = join(repo, "create.json");
+		await writeFile(
+			createInput,
+			`${JSON.stringify({
+				approved: true,
+				auditId: "cli-default:1",
+				type: "story",
+				title: "Short form story",
+				body: "Created through the short CLI form.",
+			})}\n`,
+		);
+		const created = await runWorkItemCli({
+			args: ["create", createInput],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(created.code).toBe(0);
+		expect(JSON.parse(created.stdout)).toMatchObject({
+			ref: "LOCAL-1",
+			title: "Short form story",
+		});
+
+		const readInput = join(repo, "read.json");
+		await writeFile(readInput, `${JSON.stringify({ ref: "LOCAL-1" })}\n`);
+		const explicitRead = await runWorkItemCli({
+			args: ["read", repo, manifestPath, readInput],
+			cwd: nonGit,
+		});
+		expect(explicitRead.code).toBe(0);
+		const shortRead = await runWorkItemCli({
+			args: ["read", readInput],
+			cwd: nested,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(shortRead.code).toBe(0);
+		expect(JSON.parse(shortRead.stdout)).toEqual(
+			JSON.parse(explicitRead.stdout),
+		);
+
+		const explicitList = await runWorkItemCli({
+			args: ["list", repo, manifestPath],
+			cwd: nonGit,
+		});
+		expect(explicitList.code).toBe(0);
+		const shortList = await runWorkItemCli({
+			args: ["list"],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(shortList.code).toBe(0);
+		expect(JSON.parse(shortList.stdout)).toEqual(
+			JSON.parse(explicitList.stdout),
+		);
+
+		const explicitPlan = await runWorkItemCli({
+			args: ["plan", "read", repo, manifestPath, readInput],
+			cwd: nonGit,
+		});
+		expect(explicitPlan.code).toBe(0);
+		const shortPlan = await runWorkItemCli({
+			args: ["plan", "read", readInput],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(shortPlan.code).toBe(0);
+		expect(JSON.parse(shortPlan.stdout)).toEqual(
+			JSON.parse(explicitPlan.stdout),
+		);
+
+		const outsideGit = await runWorkItemCli({
+			args: ["list"],
+			cwd: nonGit,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(outsideGit.code).toBe(1);
+		expect(outsideGit.stderr).toMatch(/git repository/i);
+
+		const missingManifest = await runWorkItemCli({
+			args: ["read", readInput],
+			cwd: repo,
+			env: {
+				FACTORY_ROOT: join(root, "missing-factory"),
+				DELIVERY_FACTORY_ROOT: factoryDir,
+			},
+		});
+		expect(missingManifest.code).toBe(1);
+
+		const partialRead = await runWorkItemCli({
+			args: ["read", repo, readInput],
+			cwd: repo,
+			env: { FACTORY_ROOT: factoryDir },
+		});
+		expect(partialRead.code).toBe(2);
 	});
 });
