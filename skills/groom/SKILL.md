@@ -1,6 +1,6 @@
 ---
 name: groom
-description: Grooming — turn raw input (idea, HLD, or PRD) into small, individually deployable ticket drafts ready for /draft. Writes only to the grooming output directory. No MCP, no git, no tracker. Use when the operator asks to groom an idea, HLD, or PRD into ticket drafts, or types /groom. Not for a question about what a ticket means, or any other one-off question that needs only an answer.
+description: Turn an idea, HLD, or PRD into small ticket drafts ready for /draft. Use when the operator asks to groom work into ticket drafts, or types /groom. Not for a question about what a ticket means.
 ---
 
 Resolve this SKILL.md to its real path, then load the first existing runtime:

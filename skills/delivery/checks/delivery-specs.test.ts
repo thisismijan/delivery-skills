@@ -71,7 +71,7 @@ const codeReviewMaxReference = (name: string) =>
 	readFileSync(join(SKILLS_ROOT, "code-review-max", "reference", name), "utf8");
 const CODE_REVIEW_MAX_LENSES = codeReviewMaxReference("lenses.md");
 const CODE_REVIEW_MAX_FOCUSED_PASS = codeReviewMaxReference("focused-pass.md");
-const CODE_REVIEW_MAX_NO_LENSES = codeReviewMaxReference("no-lenses.md");
+const CODE_REVIEW_MAX_EDGE_CASES = codeReviewMaxReference("edge-cases.md");
 const CODE_REVIEW_MAX_MEMORY = codeReviewMaxReference("review-memory.md");
 const CODE_REVIEW_MAX_STANDARD = codeReviewMaxReference(
 	"standard-adjudication.md",
@@ -1692,8 +1692,10 @@ describe("max review contract", () => {
 			expect(parallel).toMatch(
 				/lenses. is empty[\s\S]{0,600}coverage command[^.]{0,80}no reports/i,
 			);
-			expect(coverage()).toContain("reference/no-lenses.md");
-			const text = flat(CODE_REVIEW_MAX_NO_LENSES);
+			expect(coverage()).toContain(
+				"**No lenses** in `reference/edge-cases.md`",
+			);
+			const text = flat(section(CODE_REVIEW_MAX_EDGE_CASES, "## No lenses"));
 			expect(text).toMatch(/skipped/i);
 			expect(text).toMatch(/no lens ran/i);
 			expect(text).toMatch(

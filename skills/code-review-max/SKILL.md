@@ -1,6 +1,6 @@
 ---
 name: code-review-max
-description: Deep first-pass correctness review of a change. Pins the change head, fans out independent read-only review lenses, verifies every candidate against the code, and leaves stamped findings for mr-review. Use when the user types /code-review-max, asks for the maximum review pass, or /delivery review needs its correctness pass.
+description: First-pass correctness review at a pinned head using read-only lenses. Use when the user types /code-review-max or /delivery review runs.
 ---
 
 # Code review max
@@ -112,7 +112,7 @@ bun "${FACTORY_ROOT}/scripts/model-catalogue.ts" resolve standard .delivery/rout
 bun "${FACTORY_ROOT}/scripts/model-catalogue.ts" second-family standard .delivery/routing/model-inventory.json
 ```
 Pass that exact model identifier to every review-lens subagent. When
-`otherFamily` names a model, read `reference/second-family.md`. When
+`otherFamily` names a model, read **Second family** in `reference/edge-cases.md`. When
 `otherFamily` is null, every lens uses the standard model. Either way, write
 the printed `reason` and each lens's model under `### Lens models`.
 
@@ -134,8 +134,9 @@ which leaves out and reports the change's own OpenSpec, `.delivery/` and
 `bun "${FACTORY_ROOT}/scripts/diff-scan.ts" <base-sha> <head-sha>`, which
 applies the same exclusions. Its `surfaces` are a floor: add a surface you can
 prove, never remove a scanned one. Any `oneWay` signal makes the change
-one-way. A non-zero exit stops the review. When the scan reports `zones`, read
-`reference/risk-zones.md`.
+one-way. A non-zero exit stops the review. When the scan reports `zones`, copy
+each `zones.red` path into the fan-out input as `redZones` (runs all lenses)
+and note `zones.yellow` in the summary.
 
 Write the counts, reversibility decision, whether every classification field
 was proved, and the normalized surfaces to `<dir>/review-fanout-input.json`
@@ -150,7 +151,7 @@ guess a reduced fan-out.
 
 When `lenses` is empty, do not dispatch review-lens subagents: run the same
 coverage command with no reports so the skip is recorded, then follow
-`reference/no-lenses.md`.
+**No lenses** in `reference/edge-cases.md`.
 
 Otherwise start one fresh read-only subagent per named lens, in one parallel
 batch, with the brief and the pinned diff. For a small reversible
@@ -185,11 +186,11 @@ bun "${FACTORY_ROOT}/scripts/review-fanout.ts" coverage "<base-or-since>" "<full
 Use the brief's `<base-or-since>`; a delta review adds the same `--earlier`
 argument. A non-zero exit stops the review; a refusal names the lens or file at
 fault and writes nothing. When it refuses a lens report, or a lens's candidates
-cannot be read, read `reference/coverage-repair.md`: that lens gets one repair
+cannot be read, read **Coverage repair** in `reference/edge-cases.md`: that lens gets one repair
 turn. A second refusal stops the review. Adjudication output is gating and is
 never repaired.
 
-A `skipped` result is handled as `reference/no-lenses.md` says. Otherwise
+A `skipped` result follows **No lenses** in `reference/edge-cases.md`. Otherwise
 state how many files `needsFocusedPass` holds. When it holds any, or when
 resuming a review that had focused passes, read
 `reference/focused-pass.md`: it starts one fresh read-only subagent per
@@ -266,7 +267,7 @@ No candidate is a finding merely because several reviewers repeated it.
 
 ### Search for variants
 
-When you confirm a Medium-or-higher finding, read `reference/variant-search.md`
+When you confirm a Medium-or-higher finding, read **Variant search** in `reference/edge-cases.md`
 before writing the output. Low findings get no variant search.
 
 ### What to remember
