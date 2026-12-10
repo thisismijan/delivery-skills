@@ -217,11 +217,3 @@ The closing summary goes through `sanitizeHumanText` and lists:
    - Materialize each approved draft through the repository's confirmed
      work-item provider (`local-files` or an advertised remote provider).
    - Run `/draft <WORK-ITEM-REF>` for each item to begin the build phase.
-
-### Step 11 - Invariants this command holds
-
-Every hard rule above holds for the whole run. In addition:
-
-- Every approved ticket passes the small-context budget in Step 7.
-- The input shape is classified with the operator before the first grilling question (Step 4), and PRD synthesis and the vertical-slice breakdown (Steps 6 and 7) are conditional on that settled classification, not a default path.
-- Neither the PRD nor any ticket draft holds an `Implementation decisions` or `Test seams` section, or any prose on how the change will be built or tested.

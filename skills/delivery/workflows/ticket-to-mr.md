@@ -4,19 +4,17 @@ Take one work item through OpenSpec draft, human spec approval, and execute
 until a ready merge request exists. Compose `/draft` and `/execute`;
 do not reimplement assessors, gates, or holdout.
 
-Terms in [`NOTES.md`](NOTES.md) are historical reference only.
-
 ## Loop
 
-Recurring: a draft-ready the tracker story needs a reviewed, ready-to-merge MR without
+Recurring: a draft-ready tracker story needs a reviewed, ready-to-merge MR without
 the factory merging it.
 
 ## Trigger
 
 **Event:** operator (or conductor) supplies a single work-item key `PROJ-123` in a
-the runtime or the runtime session with cwd = **target repo** and this pack installed.
+runtime session with cwd = **target repo** and this pack installed.
 
-One ticket per run (one cwd / worktree / the runtime session). For an epic's
+One ticket per run (one cwd / worktree / runtime session). For an epic's
 children, see [`epic-to-backlog`](epic-to-backlog.md) and
 [`auto`](auto.md): every ready-now key gets its own worktree run; true
 blockers merge before their dependents start. Do not share one dirty
@@ -126,11 +124,7 @@ Workflow is done when either:
 
 ## Papercut after one failed recovery
 
-Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action:
-
-`bun "${FACTORY_ROOT}/scripts/papercut.ts" file <repoRoot> <run-id> --stage <stage> --script <script-or-skill> --tried <text> --expected <text> --actual <text> --fix <text> --severity <friction|bug|docs>`
-
-The report lands under `<state-root>/runs/<run-id>/papercuts/`. Filing is local only: it creates no work item, merge request, or forge note, and a recovery that works on the first try needs no papercut. Then follow the table's escalation for execute; do not retry the same action again.
+Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action, as described in [`../reference/papercut.md`](../reference/papercut.md). Then follow the table's escalation for execute; do not retry the same action again.
 
 ## Out of scope
 
