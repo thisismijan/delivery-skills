@@ -62,6 +62,7 @@ const WORKFLOWS = join(ROOT, "workflows");
 const LEDGER = readFileSync(join(WORKFLOWS, "delivery-ledger.md"), "utf8");
 const CONDUCTOR_WRITES = section(LEDGER, "## Writes the conductor owns");
 const AUTO = readFileSync(join(WORKFLOWS, "auto.md"), "utf8");
+const NEXT_STEP_TABLE_PATH = join(ROOT, "reference", "next-step-table.md");
 const CODE_REVIEW_MAX = readFileSync(
 	join(SKILLS_ROOT, "code-review-max", "SKILL.md"),
 	"utf8",
@@ -127,6 +128,22 @@ function section(doc: string, heading: string): string {
 
 function cells(line: string): string[] {
 	return line.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+function nextStepTable(): string {
+	expect(existsSync(NEXT_STEP_TABLE_PATH)).toBe(true);
+	return readFileSync(NEXT_STEP_TABLE_PATH, "utf8");
+}
+
+function nextStepRows(): string[] {
+	return section(nextStepTable(), "### Next step by status")
+		.split("\n")
+		.filter(
+			(l) =>
+				l.startsWith("| ") &&
+				!l.startsWith("| Status") &&
+				!l.startsWith("|---"),
+		);
 }
 
 type Route = { patterns: RegExp[]; entry: string };
@@ -627,6 +644,13 @@ describe("ledger vocabulary", () => {
 		});
 	}
 
+	test("reference/next-step-table.md uses only ledger status tags", () => {
+		const used = [...nextStepTable().matchAll(STATUS_TAG)].map((m) =>
+			normaliseTag(m[1] ?? ""),
+		);
+		expect(used.filter((t) => !vocabulary.has(t))).toEqual([]);
+	});
+
 	test("every verdict kind a spec writes is defined with its values", () => {
 		const kinds = section(LEDGER, "## Verdict kinds");
 		const defined = new Map(
@@ -659,37 +683,28 @@ describe("ledger vocabulary", () => {
 });
 
 describe("auto", () => {
-	const table = section(AUTO, "### Next step by status");
-	const rows = table
-		.split("\n")
-		.filter(
-			(l) =>
-				l.startsWith("| ") &&
-				!l.startsWith("| Status") &&
-				!l.startsWith("|---"),
-		);
-	const tagsWithANextStep = rows
-		.map((l) => cells(l)[1] ?? "")
-		.filter((c) => c.startsWith("`["))
-		.map((c) => normaliseTag(c.slice(1, -1)));
+	const tagsWithANextStep = () =>
+		nextStepRows()
+			.map((l) => cells(l)[1] ?? "")
+			.filter((c) => c.startsWith("`["))
+			.map((c) => normaliseTag(c.slice(1, -1)));
 
 	test("every status tag the ledger defines has a next step", () => {
-		expect(
-			[...vocabulary].filter((t) => !tagsWithANextStep.includes(t)),
-		).toEqual([]);
+		const tags = tagsWithANextStep();
+		expect([...vocabulary].filter((t) => !tags.includes(t))).toEqual([]);
 	});
 
 	test("every next-step row is a ledger status, or the run before a ledger exists", () => {
-		const others = rows
+		const others = nextStepRows()
 			.map((l) => cells(l)[1] ?? "")
 			.filter((c) => !c.startsWith("`["));
 		expect(others).toEqual(["no ledger yet"]);
-		expect(tagsWithANextStep.filter((t) => !vocabulary.has(t))).toEqual([]);
+		expect(tagsWithANextStep().filter((t) => !vocabulary.has(t))).toEqual([]);
 	});
 
 	test("continuous delivery asks for forge approval but not routine post-merge progression", () => {
 		const asks = (tag: string) =>
-			cells(rows.find((l) => l.startsWith(`| \`${tag}\``)) ?? "")[3];
+			cells(nextStepRows().find((l) => l.startsWith(`| \`${tag}\``)) ?? "")[3];
 		expect(asks("[go !N]")).toBe(
 			"Nothing; a person approves the change on the forge",
 		);
@@ -757,7 +772,7 @@ describe("auto", () => {
 
 	test("a failed stage is never retried", () => {
 		expect(
-			cells(rows.find((l) => l.startsWith("| `[stopped:")) ?? "")[2],
+			cells(nextStepRows().find((l) => l.startsWith("| `[stopped:")) ?? "")[2],
 		).toContain("Never retry");
 		expect(section(AUTO, "## Waiting")).toContain(
 			"**Never retry a failed stage.**",
@@ -769,6 +784,62 @@ describe("auto", () => {
 		expect(waiting).toMatch(/For a person\*\*[^\n]*: do not poll/);
 		expect(waiting).toContain("Do not sleep or poll in the same turn");
 		expect(waiting).not.toMatch(/every 60 seconds|for up to\s+30 minutes/);
+	});
+});
+
+describe("next-step table reference", () => {
+	const TABLE_REFERENCE = "`reference/next-step-table.md`";
+	const AUTO_WORKFLOW = "`workflows/auto.md`";
+	const flatten = (text: string) => text.replace(/\s+/g, " ");
+
+	test("the conductor's every-other-entry section reads the table reference, not the auto workflow", () => {
+		const entry = section(SKILL, "### Every other entry");
+		expect(entry).toContain(TABLE_REFERENCE);
+		expect(entry).not.toContain(AUTO_WORKFLOW);
+	});
+
+	for (const heading of [
+		"## Single steps",
+		"## Entry B — Resume",
+		"## Entry S — Status",
+	]) {
+		test(`entries.md ${heading} reads the table reference, not the auto workflow`, () => {
+			const body = section(ENTRIES, heading);
+			expect(body).toContain(TABLE_REFERENCE);
+			expect(body).not.toContain("workflows/auto.md");
+		});
+	}
+
+	test("the conductor's source of truth sends Next lines to the table reference and keeps the auto workflow for auto", () => {
+		const src = flatten(section(SKILL, "## Source of truth"));
+		expect(src).toMatch(
+			/`reference\/next-step-table\.md`[^.]*\bNext lines?\b|\bNext lines?\b[^.]*`reference\/next-step-table\.md`/,
+		);
+		expect(src).toMatch(/`workflows\/auto\.md`[^.]*\bfor `auto`/);
+		expect(src).not.toMatch(
+			/`workflows\/auto\.md`[^.]*\bfor (?:the |every )?Next lines?\b/,
+		);
+	});
+
+	test("every ledger status tag matches an entry in the table reference", () => {
+		const tags = nextStepRows()
+			.map((l) => cells(l)[1] ?? "")
+			.filter((c) => c.startsWith("`["))
+			.map((c) => normaliseTag(c.slice(1, -1)));
+		expect(vocabulary.size).toBeGreaterThan(10);
+		expect([...vocabulary].filter((t) => !tags.includes(t))).toEqual([]);
+	});
+
+	test("the auto workflow's loop and status section point to the table reference", () => {
+		const loop = section(AUTO, "## The loop").split(
+			"### Next step by status",
+		)[0];
+		expect(loop).toContain(TABLE_REFERENCE);
+		expect(section(AUTO, "### Next step by status")).toContain(TABLE_REFERENCE);
+	});
+
+	test("the auto workflow holds no status-table rows", () => {
+		expect(AUTO).not.toMatch(/^\| `\[/m);
 	});
 });
 
@@ -1714,10 +1785,9 @@ describe("stage 3 readiness", () => {
 
 	test("the ledger and auto table send addressed tickets to review", () => {
 		expect(vocabulary.has(normaliseTag("[addressed !N]"))).toBe(true);
-		const table = section(AUTO, "### Next step by status");
-		const row = table
-			.split("\n")
-			.find((line) => line.includes("`[addressed !N]`"));
+		const row = nextStepRows().find((line) =>
+			line.includes("`[addressed !N]`"),
+		);
 		expect(row).toBeTruthy();
 		expect(cells(row ?? "")[2]).toMatch(/Review/);
 		expect(cells(row ?? "")[2]).not.toMatch(/Address comments/i);
@@ -1768,9 +1838,9 @@ describe("stage 3 readiness", () => {
 
 describe("interrupted execute recovery", () => {
 	test("auto recovers executing instead of only waiting while the build runs", () => {
-		const executing = AUTO.split("\n").find((line) =>
-			line.startsWith("| `[executing]`"),
-		);
+		const executing = nextStepTable()
+			.split("\n")
+			.find((line) => line.startsWith("| `[executing]`"));
 		expect(executing).toBeTruthy();
 		expect(executing).toMatch(/matching.*merge request|matching open MR/i);
 		expect(executing).toMatch(/review/i);
@@ -1909,11 +1979,8 @@ describe("comments on an open change", () => {
 	});
 
 	test("auto routes ready, no-go and go through the comment check", () => {
-		const table = section(AUTO, "### Next step by status");
 		const next = (tag: string) =>
-			cells(
-				table.split("\n").find((l) => l.startsWith(`| \`${tag}\``)) ?? "",
-			)[2];
+			cells(nextStepRows().find((l) => l.startsWith(`| \`${tag}\``)) ?? "")[2];
 		expect(next("[ready !N]")).toMatch(
 			/reads the comments on the change before any GO/,
 		);
@@ -2212,9 +2279,7 @@ describe("needs-validation acknowledgement in the delivery pages", () => {
 	});
 
 	test("auto routes an open item to the operator and names the acknowledgement classification", () => {
-		const row = section(AUTO, "### Next step by status")
-			.split("\n")
-			.find((line) => line.includes("`[no-go !N]`"));
+		const row = nextStepRows().find((line) => line.includes("`[no-go !N]`"));
 		expect(row).toBeTruthy();
 		expect(row).toMatch(/needs-validation/i);
 		expect(row).toMatch(/acknowledg/i);

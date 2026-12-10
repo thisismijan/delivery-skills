@@ -120,8 +120,11 @@ function readSkill(): string {
 	return readFileSync(path, "utf8");
 }
 
-function readAuto(): string {
-	return readFileSync(join(skillRoot(), "workflows", "auto.md"), "utf8");
+function readNextStepTable(): string {
+	return readFileSync(
+		join(skillRoot(), "reference", "next-step-table.md"),
+		"utf8",
+	);
 }
 
 function section(doc: string, heading: string): string {
@@ -202,7 +205,7 @@ function nextVerbForStatus(status: string | null): string | null {
 	const actual = status.trim().startsWith("[")
 		? status.trim()
 		: `[${status.trim()}]`;
-	const table = section(readAuto(), "### Next step by status");
+	const table = section(readNextStepTable(), "### Next step by status");
 	for (const line of table.split("\n")) {
 		if (
 			!line.startsWith("| ") ||

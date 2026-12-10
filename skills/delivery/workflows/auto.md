@@ -15,7 +15,7 @@ The full-epic `/delivery <idea-or-file>` path enters this same continuous mode
 as soon as the operator approves the groomed plan. The operator does not need
 to invoke `auto` again. Explicit single-step verbs still run one stage only.
 
-The single-step verbs use the same table to tell the operator what to type next.
+The single-step verbs use the same table, in `reference/next-step-table.md`, to tell the operator what to type next.
 
 ## Inputs
 
@@ -80,37 +80,15 @@ Repeat until every key is done, stopped, or waiting on a person:
 3. Check the capabilities that stage needs with `checkCapabilities`. Re-check
    at each stage boundary so a later capability is checked when that stage
    begins. Check the frozen run contract for that stage before mutating.
-4. Look up its next step in the table and run it. Verify the step's own exit status and artifact before recording it.
+4. Look up its next step in `reference/next-step-table.md` and run it. Verify the step's own exit status and artifact before recording it.
 5. Write the ledger, then go back to 1. Verify the new ledger line is present by re-reading the ledger.
 
 Between steps, do not ask whether to continue. Continue.
 
 ### Next step by status
 
-| Status | Next step | Asks the operator |
-|--------|-----------|-------------------|
-| no ledger yet | Discovery if the idea names no destination, otherwise groom | Discovery's yes, or groom's own gates |
-| `[discovering]` | Resume discovery | The one-pager yes |
-| `[discovered]` | Groom from the approved one-pager and its source artifacts | Groom's own gates |
-| `[triage: needs-info]` | Nothing until the reporter answers | Nothing; it is waiting on the reporter |
-| `[triage: ready]` | Draft | Nothing |
-| `[triage: wont-fix]` | Nothing | Nothing; the key is done |
-| `[triage: duplicate <KEY>]` | Nothing | Nothing; the key is done |
-| `[groomed]` | Draft, once every blocker is `[merged !N]` or later | Nothing |
-| `[drafted]` | Execute | Nothing |
-| `[executing]` | Recover: review once a matching merge request exists; wait while a live owner still builds; resume execute directly after an interruption because continuous authorization is already recorded | Nothing |
-| `[reviewed-blocked !N]` | Address comments, then review the new head | Nothing |
-| `[addressed !N]` | Review the new head | Nothing |
-| `[ready !N]` | Release readiness, which reads the comments on the change before any GO | Nothing |
-| `[no-go !N]` | Classify the readiness blockers: address code/comment blockers (every unanswered comment on the change is a comment blocker, fixed in one batched round) then run ship again; wait on the pipeline; update a conflicted branch as **Land** says; ask only for operator-owned risk acceptance, or for the operator to acknowledge a needs-validation fact when it is the only blocker left | Whether to accept an operator-owned risk, or to acknowledge a needs-validation item |
-| `[go !N]` | Before landing, read the comments on the change again, then land it (see **Land**). `landed` sets `[merged !N]`; `wait` sets `[waiting: <reason>]`; `stop` sets `[no-go !N]` for a new comment or a moved head, otherwise `[stopped: <reason>]` | Nothing; a person approves the change on the forge |
-| `[merged !N]` | Follow `pipeline-monitoring.md` for the exact merged revision; after the default-branch pipeline passes, archive, wait for deploy, then verify | Nothing |
-| `[verified !N]` | The key is done. Choose the next key; when none is left, retro | Nothing |
-| `[regressed !N]` | Nothing. Show the rollback recommendation or the bug report | Nothing; the operator decides |
-| `[retro done]` | Prepare an improvement candidate for any accepted lesson targeting delivery; otherwise the run is done | Installing the exact candidate |
-| `[stopped: <reason>]` | Nothing. Never retry | Nothing; show the next command from Stops |
-| `[waiting: <what>]` | Check whether it has arrived, then carry on or keep waiting | Nothing new |
-| `[paused: budget]` | Wait for a budget Approval that raises the ceiling or confirms continuation, apply it with `scripts/run-spend.ts raise-ceiling` or `confirm`, then resume from the ledger; never treat as a terminal stop | Whether to raise the limit, continue (soft or unmeasured only), or stop |
+The status-to-next-step table lives in `reference/next-step-table.md`. Read it
+there; it is the one source of truth, and this workflow does not copy its rows.
 
 **An open needs-validation item.** Run
 `bun "${FACTORY_ROOT}/scripts/needs-validation.ts" <iid> <head> <max-pass> <ledger> <previous-max-pass>`

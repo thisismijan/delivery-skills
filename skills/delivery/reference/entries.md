@@ -37,8 +37,8 @@ cannot be attributed escalates; never discard it and never guess.
 ## Single steps
 
 Each runs one step, writes the ledger, and ends with one line:
-`Next: /delivery <verb> <arg>`, taken from the next-step table in
-`workflows/auto.md` for the key's new status.
+`Next: /delivery <verb> <arg>`, taken from `reference/next-step-table.md` for
+the key's new status.
 
 | Verb | Follow | Invoke |
 |------|--------|--------|
@@ -119,7 +119,7 @@ tree, say they need committing; do not commit them.
    cannot be attributed, stop; never discard that evidence and never guess.
 5. If it returns a step, run only that selected step as the matching Single
    steps row (or auto, when that is the selected verb). Then print Next from
-   the auto next-step table for the new status.
+   `reference/next-step-table.md` for the new status.
 6. On terminal factory stop: record it in the ledger, brief, and end. No
    same-session poll/retry.
 
@@ -175,8 +175,7 @@ Read-only. Read the ledger and the real state, then report:
 - Every key with its status tag.
 - Every decision waiting on the operator: the options, a recommendation, and
   what happens if nobody answers.
-- The next command for each open key, from the next-step table in
-  `workflows/auto.md`.
+- The next command for each open key, from `reference/next-step-table.md`.
 - Every kept worker worktree that still exists, with the reasons recorded
   when it was kept.
 - Where the run's resume packet is. Run
