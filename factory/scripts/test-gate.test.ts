@@ -233,12 +233,56 @@ describe("the red gate's verdict kind", () => {
 		expect(verdict).toMatchObject({ ok: true, kind: "satisfied" });
 	});
 
+	test("an assertion message ending in 0 followed by a FAIL line is satisfied", () => {
+		const output = [
+			"FAIL tests/a.spec.luau :: x: expected 8 species, found 0",
+			"FAIL tests/a.spec.luau :: y: expected non-empty roster",
+		].join("\n");
+		const verdict = evaluateGate(
+			result({ output, expectedTestPaths: ["tests/a.spec.luau"] }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: true, kind: "satisfied" });
+	});
+
+	test.each([
+		"FAIL tests/a.spec.luau :: x: expected 0 fail, found 2",
+		"FAIL tests/a.spec.luau :: x: expected 0 failed checks, found 3",
+		"FAIL tests/a.spec.luau :: x: expected 0 failures, found 1",
+		"FAIL tests/a.spec.luau :: x: expected 0 tests skipped, found 1",
+	])(
+		"an assertion message mentioning zero counts (%s) is still satisfied",
+		(output) => {
+			const verdict = evaluateGate(
+				result({ output, expectedTestPaths: ["tests/a.spec.luau"] }),
+				"red",
+			);
+			expect(verdict).toMatchObject({ ok: true, kind: "satisfied" });
+		},
+	);
+
+	test.each([
+		`${SAMPLE}\n0 tests`,
+		`${SAMPLE}\n  0 tests`,
+		`${SAMPLE}\n0 failed`,
+		`${SAMPLE}\n  0 failures`,
+		`${SAMPLE}:\n 0 pass\n 0 fail`,
+		`${SAMPLE}:\r\n 0 pass\r\n 0 fail\r\n`,
+		`${SAMPLE}:\nRan 0 tests across 1 file. [1.00ms]`,
+	])("nothing-ran summary output (%j) is refused as no-assertion", (output) => {
+		const verdict = evaluateGate(
+			result({ output, expectedTestPaths: [SAMPLE] }),
+			"red",
+		);
+		expect(verdict).toMatchObject({ ok: false, kind: "no-assertion" });
+	});
+
 	test.each<[string, Partial<TestGateResult>, string]>([
 		["passing tests", passing, "passed-without-implementation"],
 		["a timeout", { timedOut: true }, "timed-out"],
 		["exit 127", { exitCode: 127 }, "unexpected-exit"],
 		["an unnamed test file", { output: "assertion failed" }, "unnamed"],
-		["no assertion", { output: `${SAMPLE} 0 tests` }, "no-assertion"],
+		["no assertion", { output: `${SAMPLE}\n0 tests` }, "no-assertion"],
 		["no expected paths", { expectedTestPaths: [] }, "no-expected-tests"],
 	])("%s gets kind %s", (_label, changes, kind) => {
 		const verdict = evaluateGate(
