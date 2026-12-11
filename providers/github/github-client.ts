@@ -247,6 +247,12 @@ export function repoUrl(target: GitHubTarget, resource: string): string {
 	return `${target.apiBase}/repos/${target.repository}${resource}`;
 }
 
+export function graphqlUrl(target: GitHubTarget): string {
+	return target.apiBase.endsWith("/api/v3")
+		? `${target.apiBase.slice(0, -"/api/v3".length)}/api/graphql`
+		: `${target.apiBase}/graphql`;
+}
+
 export function withQuery(url: string, params: Record<string, string>): string {
 	const query = new URLSearchParams(params).toString();
 	return `${url}${url.includes("?") ? "&" : "?"}${query}`;
@@ -299,6 +305,39 @@ export async function githubGet(
 	url: string,
 ): Promise<unknown> {
 	return githubCall(deps, token, "GET", url);
+}
+
+export async function githubGraphql(
+	deps: GitHubDeps,
+	token: string,
+	target: GitHubTarget,
+	query: string,
+	variables?: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+	const raw = await githubCall(deps, token, "POST", graphqlUrl(target), {
+		query,
+		...(variables !== undefined ? { variables } : {}),
+	});
+	if (!isRecord(raw)) {
+		fail("GitHub GraphQL response is malformed.", token);
+	}
+	if (Array.isArray(raw.errors) && raw.errors.length > 0) {
+		const messages = raw.errors
+			.map((entry) =>
+				isRecord(entry) ? asString(entry.message)?.trim() : undefined,
+			)
+			.filter((message): message is string => Boolean(message));
+		fail(
+			messages.length > 0
+				? `GitHub GraphQL request failed: ${messages.join("; ")}`
+				: "GitHub GraphQL request failed.",
+			token,
+		);
+	}
+	if (!isRecord(raw.data)) {
+		fail("GitHub GraphQL response is missing data.", token);
+	}
+	return raw.data;
 }
 
 export async function githubPaged(
