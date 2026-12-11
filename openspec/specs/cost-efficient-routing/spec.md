@@ -240,12 +240,16 @@ When `/draft` fetches a work item whose body fails `verify-ticket.ts`, it SHALL 
 
 ### Requirement: A blocked work item does not start draft assessors
 
-When `/draft` fetches a work item whose recorded blocker list is not empty, it SHALL write a clarification assessment naming those blockers and SHALL NOT dispatch the ticket-assessor or the feasibility-analyst.
+When `/draft` fetches a work item whose recorded blocker list has one or more blockers not proven merged, it SHALL write a clarification assessment naming those unmerged blockers and SHALL NOT dispatch the ticket-assessor or the feasibility-analyst. A blocker is proven merged when a supplied reconciled ledger (or coordinator extract for an isolated worker) records it in `## Keys` as `[merged !N]`, `[verified !N]`, or `[retro done]`, or when a supplied normalized `ForgeChange` JSON records `state: "merged"` for that blocker ref. Once every recorded blocker is proven merged, `/draft` SHALL proceed through the normal structural check.
 
-#### Scenario: Recorded blockers skip the assessor
-- **WHEN** the fetched work item lists one or more blockers
+#### Scenario: Unmerged recorded blockers skip the assessor
+- **WHEN** the fetched work item lists one or more blockers without merge evidence (or whose evidence shows them unmerged or regressed)
 - **THEN** no ticket-assessor is dispatched
-- **AND** assessment quality is `needs_clarification` with those blocker references
+- **AND** assessment quality is `needs_clarification` naming only the unmerged blocker references
+
+#### Scenario: Merged recorded blockers proceed to structural checks
+- **WHEN** every blocker in the fetched work item's `blockedBy` list is proven merged by supplied ledger or forge-change evidence
+- **THEN** the blocker check does not block drafting and normal structural verification runs
 
 #### Scenario: An unblocked complete ticket skips the assessor
 - **WHEN** the blocker list is empty and the body is a complete ticket with no open questions

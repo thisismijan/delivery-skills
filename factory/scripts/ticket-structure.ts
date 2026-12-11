@@ -1,3 +1,9 @@
+import {
+	mergedBlockersFromEvidence,
+	mergedBlockersFromLedger,
+	refusedBlockerSource,
+	unmergedBlockers,
+} from "./blocker-status";
 import type { AssessmentVerdict } from "./verdicts";
 import {
 	acceptanceCriterionLines,
@@ -9,6 +15,11 @@ import { WorkItem } from "./work-item-provider";
 export type TicketStructureResult =
 	| { skipAssessor: false }
 	| { skipAssessor: true; verdict: AssessmentVerdict };
+
+export interface TicketStructureOptions {
+	mergedBlockers?: ReadonlySet<string> | readonly string[];
+	ledger?: string;
+}
 
 const SPLIT_GAPS = [
 	"Too many acceptance criteria",
@@ -23,8 +34,16 @@ const SIZE_RECOMMENDATION =
 
 export async function inspectTicketStructure(
 	item: WorkItem,
+	options: TicketStructureOptions = {},
 ): Promise<TicketStructureResult> {
-	if (item.blockedBy.length > 0) {
+	const merged = new Set<string>(options.mergedBlockers ?? []);
+	if (options.ledger !== undefined) {
+		for (const ref of mergedBlockersFromLedger(options.ledger)) {
+			merged.add(ref);
+		}
+	}
+	const remaining = unmergedBlockers(item.blockedBy, merged);
+	if (remaining.length > 0) {
 		return {
 			skipAssessor: true,
 			verdict: {
@@ -32,7 +51,7 @@ export async function inspectTicketStructure(
 				scopeFit: "atomic",
 				splitRecommendation: [],
 				gaps: [
-					`This work item is blocked by ${item.blockedBy.join(", ")}. Draft it after those blockers merge.`,
+					`This work item is blocked by ${remaining.join(", ")}. Draft it after those blockers merge.`,
 				],
 				derivedAcceptanceCriteria: [],
 				confidence: "high",
@@ -85,14 +104,39 @@ export async function inspectTicketStructure(
 }
 
 if (import.meta.main) {
-	const inputPath = process.argv[2];
+	const [inputPath, ...evidencePaths] = process.argv.slice(2);
 	if (!inputPath) {
-		console.error("usage: ticket-structure.ts <work-item.json>");
+		console.error(
+			"usage: ticket-structure.ts <work-item.json> [blocker-evidence...]",
+		);
 		process.exit(2);
+	}
+	for (const evidencePath of evidencePaths) {
+		const refused = refusedBlockerSource(
+			evidencePath,
+			process.env.DELIVERY_WORKER_JOURNAL,
+		);
+		if (refused) {
+			console.error(refused);
+			process.exit(2);
+		}
 	}
 	try {
 		const item = WorkItem.parse(await Bun.file(inputPath).json());
-		console.log(JSON.stringify(await inspectTicketStructure(item), null, 2));
+		const mergedBlockers = new Set<string>();
+		for (const evidencePath of evidencePaths) {
+			const content = await Bun.file(evidencePath).text();
+			for (const ref of mergedBlockersFromEvidence(content, evidencePath)) {
+				mergedBlockers.add(ref);
+			}
+		}
+		console.log(
+			JSON.stringify(
+				await inspectTicketStructure(item, { mergedBlockers }),
+				null,
+				2,
+			),
+		);
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);
