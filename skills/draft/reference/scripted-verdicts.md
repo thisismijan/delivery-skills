@@ -4,7 +4,24 @@ Read this at step 2 or step 4 when you need to know why `skipAssessor` or `skipA
 
 ## Ticket assessor (step 2)
 
-Recorded blockers skip the assessor even when the body is otherwise valid. A
+Unmerged recorded blockers skip the assessor even when the body is otherwise
+valid. When `blockedBy` is non-empty, pass blocker merge evidence to
+`ticket-structure.ts`:
+
+- **Coordinator or single-step run:** pass the reconciled run ledger (whose
+  `## Keys` rows mark merged blockers `[merged !N]`, `[verified !N]`, or
+  `[retro done]`).
+- **Isolated worker (`DELIVERY_WORKER_JOURNAL` set):** never pass the run
+  ledger or the worker's own journal (`ticket-structure.ts` refuses both).
+  Before dispatching a key with merged blockers, the coordinator runs
+  `bun "${FACTORY_ROOT}/scripts/blocker-status.ts" extract <run-ledger> <blocker-ref...> > <state-root>/workers/<run-id>/<KEY>.blockers.md`
+  and names that file in the brief's CONTEXT. The worker passes that file.
+- **Blocker outside the run ledger:** read the blocker's change through
+  `forge-provider.ts read` and save `{ "<blocker-ref>": <ForgeChange> }` to
+  `<reviewDir>/blocker-changes.json`, then pass that file. Only
+  `state: "merged"` clears a blocker.
+
+Once every recorded blocker is proven merged (or `blockedBy` is empty), a
 complete ticket with no question mark in Context, User stories, What to build,
 or Acceptance criteria copies a scripted good verdict. A size warning skips the
 assessor as too large. A question still uses the assessor. A question mark in a

@@ -136,7 +136,7 @@ test("missing sections skip the assessor with those gaps", async () => {
 	}
 });
 
-test("recorded blockers skip the assessor even when the body is valid", async () => {
+test("recorded blockers without merge evidence skip the assessor even when the body is valid", async () => {
 	const result = await inspectTicketStructure(
 		item(validBody, "Export dashboard data", ["KEY-2"]),
 	);
@@ -148,6 +148,79 @@ test("recorded blockers skip the assessor even when the body is valid", async ()
 		expect(parseAssessmentVerdict(JSON.stringify(result.verdict))).toEqual(
 			result.verdict,
 		);
+	}
+});
+
+test("merged blockers do not block a complete ticket", async () => {
+	const ledger = [
+		"## Keys",
+		"",
+		"| Key | Title | Stage | MR | Blocked by | Status |",
+		"|-----|-------|-------|----|------------|--------|",
+		"| KEY-2 | First slice | 4 | !12 | - | [merged !12] |",
+		"| KEY-3 | Second slice | 5 | !13 | - | [verified !13] |",
+		"| KEY-4 | Third slice | 6 | !14 | - | [retro done] |",
+	].join("\n");
+	const result = await inspectTicketStructure(
+		item(validBody, "Export dashboard data", ["KEY-2", "KEY-3", "KEY-4"]),
+		{ ledger },
+	);
+	expect(result.skipAssessor).toBe(true);
+	if (result.skipAssessor) {
+		expect(result.verdict.quality).toBe("good");
+		expect(result.verdict.gaps).toEqual([]);
+	}
+});
+
+test("merged blockers still run the normal structural and question checks", async () => {
+	const bodyWithQuestion = validBody.replace(
+		"Add an export control that downloads the visible rows as CSV.",
+		"Add an export control? Confirm the delimiter.",
+	);
+	expect(
+		await inspectTicketStructure(
+			item(bodyWithQuestion, "Export dashboard data", ["KEY-2"]),
+			{ mergedBlockers: ["KEY-2"] },
+		),
+	).toEqual({ skipAssessor: false });
+
+	const missingSections = await inspectTicketStructure(
+		item("TBD", "Export dashboard data", ["KEY-2"]),
+		{ mergedBlockers: ["KEY-2"] },
+	);
+	expect(missingSections.skipAssessor).toBe(true);
+	if (missingSections.skipAssessor) {
+		expect(missingSections.verdict.gaps.join(" ")).toMatch(
+			/Missing required section/,
+		);
+	}
+});
+
+test("only unmerged blockers are reported when some blockers have merged", async () => {
+	const ledger = [
+		"## Keys",
+		"",
+		"| Key | Title | Stage | MR | Blocked by | Status |",
+		"|-----|-------|-------|----|------------|--------|",
+		"| KEY-2 | First slice | 4 | !12 | - | [merged !12] |",
+		"| KEY-3 | Ready slice | 3 | !13 | - | [ready !13] |",
+		"| KEY-4 | Regressed slice | 5 | !14 | - | [regressed !14] |",
+	].join("\n");
+	const result = await inspectTicketStructure(
+		item(validBody, "Export dashboard data", [
+			"KEY-2",
+			"KEY-3",
+			"KEY-4",
+			"KEY-3",
+		]),
+		{ ledger },
+	);
+	expect(result.skipAssessor).toBe(true);
+	if (result.skipAssessor) {
+		expect(result.verdict.quality).toBe("needs_clarification");
+		expect(result.verdict.gaps).toEqual([
+			"This work item is blocked by KEY-3, KEY-4. Draft it after those blockers merge.",
+		]);
 	}
 });
 

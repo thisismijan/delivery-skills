@@ -48,9 +48,9 @@ You are running **/draft** for `<work-item-key>` from the skill arguments: asses
 
 2. **Assess clarity and atomicity.** First check the body with groom's structural verifier:
    ```
-   bun "${FACTORY_ROOT}/scripts/ticket-structure.ts" "<reviewDir>/work-item.json" > "<reviewDir>/ticket-structure.json"
+   bun "${FACTORY_ROOT}/scripts/ticket-structure.ts" "<reviewDir>/work-item.json" ["<blocker-evidence>"...] > "<reviewDir>/ticket-structure.json"
    ```
-   Non-zero exit → **stop and escalate**. When `skipAssessor` is true, do not
+   When `blockedBy` is non-empty, pass blocker merge evidence (`reference/scripted-verdicts.md`). Non-zero exit → **stop and escalate**. When `skipAssessor` is true, do not
    dispatch the `ticket-assessor`: copy `verdict` to
    `<reviewDir>/assessment.json`, write `<reviewDir>/skipped-workers.json`
    naming `ticket-assessor`, persist it even when `routingProfiling` is `off`,

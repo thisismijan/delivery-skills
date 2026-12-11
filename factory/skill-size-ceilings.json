@@ -1,6 +1,6 @@
 {
 	"cold-start:auto": 69216,
-	"cold-start:draft": 34304,
+	"cold-start:draft": 34425,
 	"cold-start:execute": 33764,
 	"cold-start:review": 53503,
 	"cold-start:single-step": 52087,
@@ -36,7 +36,7 @@
 	"skills/delivery/workflows/setup.md": 4674,
 	"skills/delivery/workflows/ticket-to-mr.md": 6151,
 	"skills/delivery/workflows/walkthrough.md": 4450,
-	"skills/draft/SKILL.md": 18645,
+	"skills/draft/SKILL.md": 18766,
 	"skills/execute/SKILL.md": 18105,
 	"skills/groom/SKILL.md": 19435,
 	"skills/mr-review/SKILL.md": 11479,
