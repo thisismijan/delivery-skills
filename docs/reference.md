@@ -75,7 +75,8 @@ bun "$FACTORY_ROOT/scripts/review-fanout.ts" coverage <base-or-since> <head> <in
 bun "$FACTORY_ROOT/scripts/diff-scan.ts" <base> <head>
 bun "$FACTORY_ROOT/scripts/forge-comments.ts" scope <comments.json> <head-files.json>
 bun "$FACTORY_ROOT/scripts/forge-comments.ts" apply-suggestion <comment.json> <repo-root>
-bun "$FACTORY_ROOT/scripts/ticket-structure.ts" <work-item.json>
+bun "$FACTORY_ROOT/scripts/ticket-structure.ts" <work-item.json> [blocker-evidence...]
+bun "$FACTORY_ROOT/scripts/blocker-status.ts" extract <run-ledger> [blocker-ref...]
 bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [flags]
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
@@ -742,10 +743,16 @@ skips beside measured usage and never estimates tokens saved. Skip recording
 and the scorecard refresh do not depend on `ROUTING_PROFILING`.
 
 `ticket-structure.ts` and `ticket-feasibility.ts` skip the draft assessor and
-analyst when the ticket is complete, blocked, oversized, or names
+analyst when the ticket is complete, blocked by an unmerged blocker, oversized, or names
 authentication, authorization, secrets, credentials, OAuth, OIDC, JWT, a
 data, schema, or database migration, or cryptography, TLS, PKI, X.509, KMS,
 cipher, encryption, key exchange, or post-quantum.
+When `blockedBy` is non-empty, `ticket-structure.ts` accepts one or more blocker
+evidence files: a reconciled run ledger (or coordinator extract from
+`blocker-status.ts extract` for isolated workers, whose `## Keys` rows mark
+merged blockers `[merged !N]`, `[verified !N]`, or `[retro done]`) or a JSON
+map from blocker ref to normalized `ForgeChange` with `state: "merged"`. Any
+blocker not proven merged still skips the assessor as `needs_clarification`.
 A named sensitive term gives a `needs_human` verdict unless the approvals file
 holds an Approvals line for the exact key whose approved text contains
 `approach confirmed`; then the verdict is feasible at high complexity and

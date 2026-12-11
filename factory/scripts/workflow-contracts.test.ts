@@ -735,8 +735,11 @@ describe("small-context ticket scope", () => {
 		);
 		const scriptedVerdicts = plain(draftScriptedVerdicts);
 		expect(scriptedVerdicts).toMatch(
-			/recorded blockers skip the assessor even when the body is otherwise valid/i,
+			/unmerged recorded blockers skip the assessor even when the body is otherwise valid/i,
 		);
+		expect(draft).toMatch(/ticket-structure\.ts"[^\n]*blocker-evidence/);
+		expect(draftScriptedVerdicts).toContain("blocker-status.ts");
+		expect(scriptedVerdicts).toMatch(/state: "merged"/);
 		expect(scriptedVerdicts).toMatch(
 			/complete ticket with no question mark[\s\S]*scripted good verdict/i,
 		);
