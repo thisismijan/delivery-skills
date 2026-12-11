@@ -259,10 +259,13 @@ function refuse(
 		: { ok: false, reason };
 }
 
-// A run that reports zero tests, or prints nothing that looks like a test
-// outcome, cannot show that an expected assertion failed.
+// A run that reports zero tests on a summary line, or prints nothing that
+// looks like a test outcome, cannot show that an expected assertion failed.
+// Keep whitespace on a single line so a message ending in "0" followed by a
+// "FAIL ..." line never matches across the line break.
 function showsAFailedAssertion(output: string): boolean {
-	const reportsNothingRan = /\b0\s+(?:tests?|fail(?:ed|ures?)?)\b/i;
+	const reportsNothingRan =
+		/^[ \t]*(?:0[ \t]+(?:(?:tests?|failed|failures?)\b|fail[ \t]*\r?$)|ran[ \t]+0[ \t]+tests?\b)/im;
 	const mentionsAnOutcome = /fail|assert|error|test/i;
 	return !reportsNothingRan.test(output) && mentionsAnOutcome.test(output);
 }
