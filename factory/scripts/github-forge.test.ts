@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { graphqlUrl } from "../../providers/github/github-client";
 import {
 	type GitHubDeps,
 	type GitHubRequest,
@@ -483,9 +484,26 @@ test("approved mutations return receipts and never expose credentials", async ()
 			});
 			return loadFixture("create-pull.json");
 		}
-		if (request.method === "POST" && path === "/pulls/42/ready_for_review") {
-			const pull = loadFixture("pull.json") as Record<string, unknown>;
-			return { ...pull, draft: false };
+		if (
+			request.method === "POST" &&
+			request.url === "https://api.github.com/graphql"
+		) {
+			const body = request.body as {
+				query: string;
+				variables: Record<string, unknown>;
+			};
+			expect(body.query).toContain("markPullRequestReadyForReview");
+			expect(body.variables).toEqual({ pullRequestId: "PR_kwDOFixture42" });
+			return {
+				data: {
+					markPullRequestReadyForReview: {
+						pullRequest: {
+							isDraft: false,
+							url: "https://github.com/acme/app/pull/42",
+						},
+					},
+				},
+			};
 		}
 		if (request.method === "POST" && path === "/issues/42/comments") {
 			expect(request.body).toEqual({ body: "Holdout review passed." });
@@ -862,4 +880,208 @@ test("land refuses a moved head or an unmerged response", async () => {
 			deps,
 		),
 	).rejects.toThrow(/did not merge/);
+});
+
+test("set-draft uses GitHub GraphQL mutations for both ready and draft transitions", async () => {
+	const readyFlow = recordingDeps((request) => {
+		const path = resource(request.url).split("?")[0] ?? "";
+		if (request.method === "GET" && path === "/pulls/42") {
+			return loadFixture("pull.json");
+		}
+		if (
+			request.method === "POST" &&
+			request.url === "https://api.github.com/graphql"
+		) {
+			const body = request.body as {
+				query: string;
+				variables: Record<string, unknown>;
+			};
+			expect(body.query).toContain("markPullRequestReadyForReview");
+			expect(body.variables).toEqual({ pullRequestId: "PR_kwDOFixture42" });
+			return {
+				data: {
+					markPullRequestReadyForReview: {
+						pullRequest: {
+							isDraft: false,
+							url: "https://github.com/acme/app/pull/42",
+						},
+					},
+				},
+			};
+		}
+		throw new Error(`unexpected ${request.method} ${request.url}`);
+	});
+	const ready = (await runGitHubForge(
+		"set-draft",
+		envelope({ approved: true, ref: "42", draft: false }),
+		readyFlow.deps,
+	)) as Record<string, unknown>;
+	expect(ready).toMatchObject({
+		operation: "set-draft",
+		ref: "42",
+		draft: false,
+		url: "https://github.com/acme/app/pull/42",
+	});
+	expect(() => parseForgeOperationResult("set-draft", ready)).not.toThrow();
+	expect(readyFlow.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+		"GET https://api.github.com/repos/acme/app/pulls/42",
+		"POST https://api.github.com/graphql",
+	]);
+
+	const draftFlow = recordingDeps((request) => {
+		const path = resource(request.url).split("?")[0] ?? "";
+		if (request.method === "GET" && path === "/pulls/42") {
+			return loadFixture("pull.json");
+		}
+		if (
+			request.method === "POST" &&
+			request.url === "https://api.github.com/graphql"
+		) {
+			const body = request.body as {
+				query: string;
+				variables: Record<string, unknown>;
+			};
+			expect(body.query).toContain("convertPullRequestToDraft");
+			expect(body.variables).toEqual({ pullRequestId: "PR_kwDOFixture42" });
+			return {
+				data: {
+					convertPullRequestToDraft: {
+						pullRequest: {
+							isDraft: true,
+							url: "https://github.com/acme/app/pull/42",
+						},
+					},
+				},
+			};
+		}
+		throw new Error(`unexpected ${request.method} ${request.url}`);
+	});
+	const converted = (await runGitHubForge(
+		"set-draft",
+		envelope({ approved: true, ref: "42", draft: true }),
+		draftFlow.deps,
+	)) as Record<string, unknown>;
+	expect(converted).toMatchObject({
+		operation: "set-draft",
+		ref: "42",
+		draft: true,
+		url: "https://github.com/acme/app/pull/42",
+	});
+	expect(() => parseForgeOperationResult("set-draft", converted)).not.toThrow();
+	expect(draftFlow.requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+		"GET https://api.github.com/repos/acme/app/pulls/42",
+		"POST https://api.github.com/graphql",
+	]);
+});
+
+test("set-draft targets the Enterprise GraphQL endpoint when GH_HOST is set", async () => {
+	const ghesTarget = parseGitHubOrigin(
+		"ssh://git@github.example/other/app.git",
+	);
+	if (!ghesTarget) throw new Error("expected GHES target");
+	expect(graphqlUrl(ghesTarget)).toBe("https://github.example/api/graphql");
+	const publicTarget = parseGitHubOrigin("git@github.com:acme/app.git");
+	if (!publicTarget) throw new Error("expected public target");
+	expect(graphqlUrl(publicTarget)).toBe("https://api.github.com/graphql");
+
+	const { deps, requests } = recordingDeps((request) => {
+		if (
+			request.method === "GET" &&
+			request.url === "https://github.example/api/v3/repos/other/app/pulls/42"
+		) {
+			return loadFixture("pull.json");
+		}
+		if (
+			request.method === "POST" &&
+			request.url === "https://github.example/api/graphql"
+		) {
+			return {
+				data: {
+					markPullRequestReadyForReview: {
+						pullRequest: {
+							isDraft: false,
+							url: "https://github.example/other/app/pull/42",
+						},
+					},
+				},
+			};
+		}
+		throw new Error(`unexpected ${request.method} ${request.url}`);
+	});
+	deps.env = {
+		GITHUB_TOKEN: TOKEN,
+		GH_HOST: "github.example",
+		GH_REPO: "other/app",
+	};
+	const result = (await runGitHubForge(
+		"set-draft",
+		envelope({ approved: true, ref: "42", draft: false }),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({
+		operation: "set-draft",
+		ref: "42",
+		draft: false,
+		url: "https://github.example/other/app/pull/42",
+	});
+	expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
+		"GET https://github.example/api/v3/repos/other/app/pulls/42",
+		"POST https://github.example/api/graphql",
+	]);
+});
+
+test("set-draft fails closed on missing node_id, GraphQL errors, or unchanged draft state", async () => {
+	const missingNodeId = recordingDeps(() => {
+		const { node_id: _, ...withoutNodeId } = loadFixture("pull.json") as Record<
+			string,
+			unknown
+		>;
+		return withoutNodeId;
+	});
+	await expect(
+		runGitHubForge(
+			"set-draft",
+			envelope({ approved: true, ref: "42", draft: false }),
+			missingNodeId.deps,
+		),
+	).rejects.toThrow(/node_id/);
+	expect(missingNodeId.requests).toHaveLength(1);
+
+	const graphqlError = recordingDeps((request) => {
+		if (request.method === "GET") return loadFixture("pull.json");
+		return {
+			data: { markPullRequestReadyForReview: null },
+			errors: [{ message: `Forbidden for token ${TOKEN}` }],
+		};
+	});
+	const errorPromise = runGitHubForge(
+		"set-draft",
+		envelope({ approved: true, ref: "42", draft: false }),
+		graphqlError.deps,
+	);
+	await expect(errorPromise).rejects.toThrow(
+		/Forbidden for token \[redacted\]/,
+	);
+	await expect(errorPromise).rejects.not.toThrow(TOKEN);
+
+	const unchangedState = recordingDeps((request) => {
+		if (request.method === "GET") return loadFixture("pull.json");
+		return {
+			data: {
+				markPullRequestReadyForReview: {
+					pullRequest: {
+						isDraft: true,
+						url: "https://github.com/acme/app/pull/42",
+					},
+				},
+			},
+		};
+	});
+	await expect(
+		runGitHubForge(
+			"set-draft",
+			envelope({ approved: true, ref: "42", draft: false }),
+			unchangedState.deps,
+		),
+	).rejects.toThrow(/did not mark the pull request ready for review/);
 });

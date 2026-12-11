@@ -12,6 +12,7 @@ import {
 	fail,
 	githubCall,
 	githubGet,
+	githubGraphql,
 	githubNumberFromRef,
 	githubPaged,
 	isRecord,
@@ -884,6 +885,24 @@ async function handleCreate(
 	});
 }
 
+const MARK_PULL_REQUEST_READY_MUTATION = `mutation MarkPullRequestReadyForReview($pullRequestId: ID!) {
+	markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {
+		pullRequest {
+			isDraft
+			url
+		}
+	}
+}`;
+
+const CONVERT_PULL_REQUEST_TO_DRAFT_MUTATION = `mutation ConvertPullRequestToDraft($pullRequestId: ID!) {
+	convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) {
+		pullRequest {
+			isDraft
+			url
+		}
+	}
+}`;
+
 async function handleSetDraft(
 	envelope: unknown,
 	deps: GitHubDeps,
@@ -894,16 +913,40 @@ async function handleSetDraft(
 	const number = githubNumberFromRef(ref);
 	const draft = asBoolean(input.draft);
 	if (draft === undefined) fail("set-draft requires a draft boolean.");
-	const path = draft
-		? `/pulls/${number}/convertToDraft`
-		: `/pulls/${number}/ready_for_review`;
-	const updated = await githubCall(deps, token, "POST", repoUrl(target, path));
-	const change = isRecord(updated) ? normalizeChange(updated, ref) : undefined;
+	const raw = await githubGet(deps, token, repoUrl(target, `/pulls/${number}`));
+	if (!isRecord(raw)) fail("GitHub pull request is malformed.");
+	const pullRequestId = asString(raw.node_id)?.trim();
+	if (!pullRequestId) fail("GitHub pull request is missing a node_id.");
+	const mutation = draft
+		? CONVERT_PULL_REQUEST_TO_DRAFT_MUTATION
+		: MARK_PULL_REQUEST_READY_MUTATION;
+	const field = draft
+		? "convertPullRequestToDraft"
+		: "markPullRequestReadyForReview";
+	const data = await githubGraphql(deps, token, target, mutation, {
+		pullRequestId,
+	});
+	const payload = data[field];
+	const pullRequest = isRecord(payload) ? payload.pullRequest : undefined;
+	if (!isRecord(pullRequest)) {
+		fail("GitHub did not update the pull request draft state.");
+	}
+	const updatedDraft = asBoolean(pullRequest.isDraft);
+	if (updatedDraft === undefined) {
+		fail("GitHub did not report the pull request draft state.");
+	}
+	if (updatedDraft !== draft) {
+		fail(
+			draft
+				? "GitHub did not convert the pull request to draft."
+				: "GitHub did not mark the pull request ready for review.",
+		);
+	}
 	return receipt({
 		operation: "set-draft",
 		ref,
-		url: asString(change?.url),
-		draft,
+		url: asString(pullRequest.url)?.trim() || asString(raw.html_url)?.trim(),
+		draft: updatedDraft,
 	});
 }
 
