@@ -257,22 +257,27 @@ export function registerFastCatalogueCandidate(
 	return next;
 }
 
+function matchAdvertisedModel(
+	candidate: ModelCandidate,
+	advertisedSet: ReadonlySet<string>,
+): string | undefined {
+	if (advertisedSet.has(candidate.id)) return candidate.id;
+	return candidate.aliases.find((alias) => advertisedSet.has(alias));
+}
+
 export function resolveAvailableModel(
 	catalogue: ModelCatalogue,
 	tier: ModelTier,
 	inventory: ModelInventory,
 	options: { allowEvaluationOnly?: boolean; preferFamily?: string } = {},
 ): ResolvedModel {
-	const advertised = inventory.models;
-	const advertisedSet = new Set(advertised);
+	const advertisedSet = new Set(inventory.models);
 	const candidates = rankTierCandidates(catalogue, tier, {
 		preferFamily: options.preferFamily,
 	});
 	const selected = candidates
 		.map((candidate) => {
-			const hostId = advertised.find(
-				(model) => model === candidate.id || candidate.aliases.includes(model),
-			);
+			const hostId = matchAdvertisedModel(candidate, advertisedSet);
 			return hostId ? { candidate, hostId } : undefined;
 		})
 		.find(
@@ -343,12 +348,11 @@ export function resolveSecondFamily(
 			reason: `The ${tier} model ${primary.model} has no family recorded, so no second family is chosen.`,
 		};
 	}
+	const advertisedSet = new Set(inventory.models);
 	for (const candidate of catalogueModels(catalogue, tier)) {
 		if (candidate.availability !== "live") continue;
 		if (!candidate.family || candidate.family === primaryFamily) continue;
-		const hostId = inventory.models.find(
-			(model) => model === candidate.id || candidate.aliases.includes(model),
-		);
+		const hostId = matchAdvertisedModel(candidate, advertisedSet);
 		if (hostId) {
 			return {
 				primary,

@@ -402,6 +402,107 @@ test("expanded aliases cover live Gemini, Claude, and GPT slugs without lowering
 	).toBe("evaluation-only");
 });
 
+test("GPT 6.x and 5.6 Luna models resolve in priority order across bare and effort-suffixed slugs without lowering floors", async () => {
+	const catalogue = await loadModelCatalogue();
+	const inv = (models: string[]) => ({
+		version: 1 as const,
+		recordedAt: "2026-12-15T13:00:00.000Z",
+		models,
+	});
+	const orderedBases = [
+		"gpt-6.3-astra",
+		"gpt-6.2-sol",
+		"gpt-6.2-astra",
+		"gpt-6.1-terra",
+		"gpt-6.1-sol",
+		"gpt-6-astra",
+		"gpt-6-luna",
+		"gpt-5.6-luna",
+	];
+
+	// Every model resolves in bare form for both frontier and standard, and in suffixed forms for its tier.
+	for (const base of orderedBases) {
+		expect(
+			resolveAvailableModel(catalogue, "frontier", inv([base])).model,
+		).toBe(base);
+		expect(
+			resolveAvailableModel(catalogue, "standard", inv([base])).model,
+		).toBe(base);
+		for (const suffix of ["high", "xhigh", "max"]) {
+			expect(
+				resolveAvailableModel(catalogue, "frontier", inv([`${base}-${suffix}`]))
+					.model,
+			).toBe(`${base}-${suffix}`);
+		}
+		expect(
+			resolveAvailableModel(catalogue, "standard", inv([`${base}-medium`]))
+				.model,
+		).toBe(`${base}-medium`);
+		// Safety floor: medium-only never satisfies frontier.
+		expect(() =>
+			resolveAvailableModel(catalogue, "frontier", inv([`${base}-medium`])),
+		).toThrow(/no live frontier model/);
+	}
+
+	// Catalogue priority order governs even when the host lists models alphabetically.
+	const alphabeticalBare = [...orderedBases].sort();
+	expect(
+		resolveAvailableModel(catalogue, "frontier", inv(alphabeticalBare)).model,
+	).toBe("gpt-6.3-astra");
+	expect(
+		resolveAvailableModel(catalogue, "standard", inv(alphabeticalBare)).model,
+	).toBe("gpt-6.3-astra");
+
+	for (const [i, expected] of orderedBases.entries()) {
+		const remaining = orderedBases.slice(i).reverse();
+		expect(
+			resolveAvailableModel(catalogue, "frontier", inv(remaining)).model,
+		).toBe(expected);
+		expect(
+			resolveAvailableModel(catalogue, "standard", inv(remaining)).model,
+		).toBe(expected);
+	}
+
+	// Within a candidate, canonical id takes precedence over aliases regardless of inventory order.
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"frontier",
+			inv(["gpt-6.3-astra", "gpt-6.3-astra-xhigh", "gpt-6.3-astra-high"]),
+		).model,
+	).toBe("gpt-6.3-astra-high");
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"standard",
+			inv(["gpt-6.3-astra", "gpt-6.3-astra-medium"]),
+		).model,
+	).toBe("gpt-6.3-astra-medium");
+
+	// preferFamily: "gpt" and second-family work cleanly with the new GPT models.
+	const mixed = inv([
+		"claude-opus-5-5-high",
+		"claude-sonnet-5-5-medium",
+		"gpt-6.2-sol-high",
+		"gpt-6.2-sol-medium",
+		"gpt-6.3-astra-high",
+		"gpt-6.3-astra-medium",
+	]);
+	expect(
+		resolveAvailableModel(catalogue, "frontier", mixed, {
+			preferFamily: "gpt",
+		}).model,
+	).toBe("gpt-6.3-astra-high");
+	expect(
+		resolveAvailableModel(catalogue, "standard", mixed, {
+			preferFamily: "gpt",
+		}).model,
+	).toBe("gpt-6.3-astra-medium");
+	const second = resolveSecondFamily(catalogue, "standard", mixed);
+	expect(second.primary.model).toBe("claude-sonnet-5-5-medium");
+	expect(second.otherFamily?.model).toBe("gpt-6.3-astra-medium");
+});
+
 test("preferFamily reorders live candidates inside the requested tier and never moves tiers or promotes evaluation-only", async () => {
 	const catalogue = await loadModelCatalogue();
 	const ranked = rankTierCandidates(catalogue, "frontier", {
