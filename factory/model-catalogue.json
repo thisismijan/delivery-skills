@@ -47,11 +47,80 @@
 					"family": "muse"
 				},
 				{
+					"id": "gpt-6.3-astra-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.3-astra-xhigh",
+						"gpt-6.3-astra-max",
+						"gpt-6.3-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.2-sol-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.2-sol-xhigh",
+						"gpt-6.2-sol-max",
+						"gpt-6.2-sol"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.2-astra-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.2-astra-xhigh",
+						"gpt-6.2-astra-max",
+						"gpt-6.2-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.1-terra-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.1-terra-xhigh",
+						"gpt-6.1-terra-max",
+						"gpt-6.1-terra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.1-sol-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.1-sol-xhigh",
+						"gpt-6.1-sol-max",
+						"gpt-6.1-sol"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6-astra-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6-astra-xhigh",
+						"gpt-6-astra-max",
+						"gpt-6-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6-luna-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-6-luna-xhigh",
+						"gpt-6-luna-max",
+						"gpt-6-luna"
+					],
+					"family": "gpt"
+				},
+				{
 					"id": "gpt-5.6-sol-high",
 					"availability": "live",
 					"aliases": [
 						"gpt-5.6-terra-high",
-						"gpt-5.6-luna-high",
 						"gpt-5.6-high",
 						"gpt-5.5-high",
 						"gpt-5.4-high",
@@ -59,6 +128,16 @@
 						"gpt-6",
 						"gpt-6-high",
 						"gpt-6.0-high"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-5.6-luna-high",
+					"availability": "live",
+					"aliases": [
+						"gpt-5.6-luna-xhigh",
+						"gpt-5.6-luna-max",
+						"gpt-5.6-luna"
 					],
 					"family": "gpt"
 				}
@@ -102,17 +181,80 @@
 					"family": "claude"
 				},
 				{
+					"id": "gpt-6.3-astra-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.3-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.2-sol-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.2-sol"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.2-astra-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.2-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.1-terra-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.1-terra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6.1-sol-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6.1-sol"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6-astra-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6-astra"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-6-luna-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-6-luna"
+					],
+					"family": "gpt"
+				},
+				{
 					"id": "gpt-5.6-medium",
 					"availability": "live",
 					"aliases": [
 						"gpt-5.6-sol-medium",
 						"gpt-5.6-terra-medium",
-						"gpt-5.6-luna-medium",
 						"gpt-5.5-medium",
 						"gpt-5.4-medium",
 						"gpt-5.3-codex",
 						"gpt-6-medium",
 						"gpt-6.0-medium"
+					],
+					"family": "gpt"
+				},
+				{
+					"id": "gpt-5.6-luna-medium",
+					"availability": "live",
+					"aliases": [
+						"gpt-5.6-luna"
 					],
 					"family": "gpt"
 				}
