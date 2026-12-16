@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { createClaudeCodeProvider } from "./claude-code-provider";
 import { createCodexCliProvider } from "./codex-cli-provider";
+import { createCursorCliProvider } from "./cursor-cli-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
@@ -102,6 +103,25 @@ async function killSession(
 const json = (body: unknown, status: number, headers: HeadersInit = {}) =>
 	Response.json(body, { status, headers });
 
+export function defaultProviders(options: {
+	repoRoot: string;
+	stateRoot?: string;
+}): SessionProvider[] {
+	const localOpts = {
+		repoRoot: options.repoRoot,
+		...(options.stateRoot === undefined
+			? {}
+			: { stateRoot: options.stateRoot }),
+	};
+	return [
+		createDeliveryWorkerProvider(localOpts),
+		createCursorCloudProvider(),
+		createClaudeCodeProvider(localOpts),
+		createCodexCliProvider(localOpts),
+		createCursorCliProvider(localOpts),
+	];
+}
+
 export function startMonitorServer(options: {
 	repoRoot: string;
 	stateRoot?: string;
@@ -116,27 +136,14 @@ export function startMonitorServer(options: {
 			`The monitor binds only to the ${LOOPBACK} loopback address, not '${host}'.`,
 		);
 	}
-	const providers = options.providers ?? [
-		createDeliveryWorkerProvider({
+	const providers =
+		options.providers ??
+		defaultProviders({
 			repoRoot: options.repoRoot,
 			...(options.stateRoot === undefined
 				? {}
 				: { stateRoot: options.stateRoot }),
-		}),
-		createCursorCloudProvider(),
-		createClaudeCodeProvider({
-			repoRoot: options.repoRoot,
-			...(options.stateRoot === undefined
-				? {}
-				: { stateRoot: options.stateRoot }),
-		}),
-		createCodexCliProvider({
-			repoRoot: options.repoRoot,
-			...(options.stateRoot === undefined
-				? {}
-				: { stateRoot: options.stateRoot }),
-		}),
-	];
+		});
 	const now = options.now ?? (() => new Date());
 
 	const server = Bun.serve({

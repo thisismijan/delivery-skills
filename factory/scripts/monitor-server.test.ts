@@ -10,7 +10,11 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
-import { type MonitorServerHandle, startMonitorServer } from "./monitor-server";
+import {
+	type MonitorServerHandle,
+	defaultProviders,
+	startMonitorServer,
+} from "./monitor-server";
 import {
 	type AgentSession,
 	MonitorSnapshot,
@@ -228,6 +232,14 @@ test("the default delivery provider serves workers from the state root", async (
 		"cursor-cloud",
 		"claude-code",
 		"codex-cli",
+		"cursor-cli",
+	]);
+	expect(defaultProviders({ repoRoot }).map((p) => p.id)).toEqual([
+		"delivery",
+		"cursor-cloud",
+		"claude-code",
+		"codex-cli",
+		"cursor-cli",
 	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",
