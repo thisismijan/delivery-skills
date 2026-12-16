@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Show local Claude Code sessions in the agent session monitor with duration, task, activity, deduplicated tokens, and a safe stop control.
+Show local Claude Code sessions in the agent session monitor with duration, task, activity, deduplicated tokens, and a safe `stopSession`. LOCAL-4 implements `stopSession` (process-tree termination and a structured result); LOCAL-2 owns the HTTP stop routes and the UI `Kill` / `Kill All` controls that call it and show the result banner.
 
 ## ADDED Requirements
 

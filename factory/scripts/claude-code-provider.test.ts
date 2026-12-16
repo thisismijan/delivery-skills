@@ -501,13 +501,19 @@ test("stopSession reports a failed process tree kill", async () => {
 	expect(result?.message).not.toContain("\n");
 });
 
-test("default process tree killer stops a real child process tree", async () => {
+test("default process tree killer stops the parent and its grandchild", async () => {
 	const { claudeDir } = fixture();
-	const child = Bun.spawn(["sh", "-c", "sleep 60 & wait"], {
-		stdout: "ignore",
+	const child = Bun.spawn(["sh", "-c", "sleep 60 & echo $!; wait"], {
+		stdout: "pipe",
 		stderr: "ignore",
 	});
+	let grandchild = 0;
 	try {
+		const reader = child.stdout.getReader();
+		const first = await reader.read();
+		grandchild = Number(new TextDecoder().decode(first.value).trim());
+		expect(Number.isInteger(grandchild) && grandchild > 0).toBe(true);
+		expect(() => process.kill(grandchild, 0)).not.toThrow();
 		writeSession(claudeDir, "real", {
 			pid: child.pid,
 			sessionId: "sess-real",
@@ -519,7 +525,15 @@ test("default process tree killer stops a real child process tree", async () => 
 		expect(result?.ok).toBe(true);
 		await child.exited;
 		expect(() => process.kill(child.pid, 0)).toThrow();
+		expect(() => process.kill(grandchild, 0)).toThrow();
 	} finally {
 		child.kill("SIGKILL");
+		if (grandchild > 0) {
+			try {
+				process.kill(grandchild, "SIGKILL");
+			} catch {
+				// already gone
+			}
+		}
 	}
 });

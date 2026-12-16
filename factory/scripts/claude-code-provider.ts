@@ -25,7 +25,9 @@ export interface ClaudeCodeProviderOptions {
 }
 
 const PROVIDER_ID = "claude-code";
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const SAFE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const isSafeId = (id: string): boolean =>
+	SAFE_ID_PATTERN.test(id) && !id.includes("..");
 const TASK_LIMIT = 200;
 const KILL_WAIT_MS = 5000;
 const KILL_POLL_MS = 100;
@@ -180,10 +182,7 @@ async function readSessionFiles(
 			if (typeof record.pid !== "number" || !Number.isInteger(record.pid)) {
 				throw new Error("missing numeric pid");
 			}
-			if (
-				typeof record.sessionId !== "string" ||
-				!SAFE_ID.test(record.sessionId)
-			) {
+			if (typeof record.sessionId !== "string" || !isSafeId(record.sessionId)) {
 				throw new Error("missing or unsafe sessionId");
 			}
 			sessions.push({
@@ -540,7 +539,7 @@ export function createClaudeCodeProvider(
 			const id = sessionId.startsWith(prefix)
 				? sessionId.slice(prefix.length)
 				: "";
-			if (!SAFE_ID.test(id)) {
+			if (!isSafeId(id)) {
 				return { ok: false, message: "Not a Claude Code session id" };
 			}
 			if (!existsSync(claudeDir)) {

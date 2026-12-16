@@ -4,7 +4,7 @@
 
 `factory/scripts/claude-code-provider.ts` exports `createClaudeCodeProvider(options)` returning a `SessionProvider` with `id: "claude-code"`. Options: `claudeDir` (default `~/.claude`), `repoRoot`, `stateRoot`, `env`, `isPidAlive`, `killProcessTree`, `idleLimitMinutes`.
 
-- **Discovery.** Reads `<claudeDir>/sessions/*.json` (`pid`, `sessionId`, `cwd`, `startedAt` as epoch ms or ISO). Malformed files add a sanitized per-file warning. Session ids must match `[A-Za-z0-9_-]+` before being used in a path.
+- **Discovery.** Reads `<claudeDir>/sessions/*.json` (`pid`, `sessionId`, `cwd`, `startedAt` as epoch ms or ISO). Malformed files add a sanitized per-file warning. Session ids must match `/^[A-Za-z0-9][A-Za-z0-9_.-]*$/` and must not contain `..` before being used in a path (`isSafeId`).
 - **Liveness.** `isPidAlive` defaults to `process.kill(pid, 0)`: true on success or `EPERM`, false otherwise. Dead PIDs are dropped, so they are neither active nor killable.
 - **Transcripts.** `<claudeDir>/projects/<cwd with non-alphanumerics replaced by "-">/<sessionId>.jsonl` plus `<sessionId>/subagents/*.jsonl`; falls back to scanning project directories for the session file. Lines that fail to parse are skipped.
 - **Tokens.** Assistant usage is keyed by `message.id`; the entry with the highest total wins. Input, output, cache read, and cache creation tokens are summed. No usage yields `available: false`.
@@ -15,5 +15,6 @@
 
 ## Decisions
 
+- LOCAL-4 owns `SessionProvider.stopSession` only; the HTTP stop routes and UI `Kill` / `Kill All` controls belong to LOCAL-2.
 - PID liveness cannot prove the PID still belongs to Claude Code after reuse; accepted for a local, operator-only tool.
 - Subagent transcripts are folded into the parent session rather than listed separately.
