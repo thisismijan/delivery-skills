@@ -53,7 +53,9 @@ Environment:
 | `BUDGET_LIMIT` | Positive spend ceiling for the run. Required when `BUDGET_MODE=enforce`. Optional in `report` |
 | `BUDGET_UNIT` | Ceiling unit: `usd`, `tokens`, or `dispatches` (default when a record is created) |
 | `BUDGET_SOFT_FRACTION` | Soft pause fraction of the ceiling (`scripts/config.ts`, default `0.5`). Must be greater than 0 and at most 1 |
-| `PREFERRED_MODEL_FAMILY` | Optional same-tier model family preference (e.g. `gemini`, `claude`, `gpt`). Reorders only `live` candidates inside the requested tier and never lowers safety floors (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
+| `DELIVERY_FRONTIER_MODEL` | Optional exact advertised model identifier to pin for the `frontier` tier. Must appear in the recorded runtime inventory and cannot target an `evaluation-only` model (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
+| `DELIVERY_STANDARD_MODEL` | Optional exact advertised model identifier to pin for the `standard` tier. Must appear in the recorded runtime inventory and cannot target an `evaluation-only` model (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
+| `PREFERRED_MODEL_FAMILY` | Optional same-tier model family preference (e.g. `gemini`, `claude`, `gpt`, `deepseek`). Reorders only `live` candidates inside the requested tier and never lowers safety floors (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
 | `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`, `codex`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
 
 ## Cost-control scripts
@@ -267,15 +269,28 @@ defect is a `bug` and keeps the red gate.
 ```text
 bun "$FACTORY_ROOT/scripts/model-catalogue.ts" resolve <fast|standard|frontier> <inventory.json> [--host <id>] [--prefer-family <family>]
 bun "$FACTORY_ROOT/scripts/model-catalogue.ts" second-family standard <inventory.json> [--host <id>] [--prefer-family <family>]
+bun "$FACTORY_ROOT/scripts/model-catalogue.ts" map <frontier|standard> <model-id> [repo-root] [--host <id>]
+bun "$FACTORY_ROOT/scripts/model-catalogue.ts" unmap <frontier|standard> <model-id> [repo-root] [--host <id>]
 ```
 
 Each catalogue entry in `factory/model-catalogue.json` records its `family`.
-Setting `PREFERRED_MODEL_FAMILY` or passing `--prefer-family <family>` ranks
-live candidates from that family first within the requested tier without moving
-candidates across tiers or promoting `evaluation-only` models. When a host
-adapter is active (`--host`, `DELIVERY_HOST`, or `runtime-manifest.json`'s
-`adapter`), `.delivery/routing/model-inventory.<host>.json` is preferred and
-falls back to un-scoped `.delivery/routing/model-inventory.json` when absent.
+For `frontier` and `standard`, resolution checks explicit overrides first
+(`DELIVERY_FRONTIER_MODEL` / `DELIVERY_STANDARD_MODEL`, then
+`.delivery/routing/model-overrides[.<host>].json` written by `map`), then
+bundled catalogue entries (matching both exact IDs and provider-prefixed or
+dated wrappers such as `openai/...`, `anthropic/...`, Bedrock `us.anthropic.*-v1:0`,
+and Vertex `@YYYYMMDD`), and finally version-agnostic family pattern rules
+(covering GPT/o-series, Claude, Gemini, Grok, DeepSeek, Kimi, GLM, Qwen,
+Mistral, Llama, and Muse). Resolution always returns the exact string from the
+recorded inventory, never promotes weak/medium/mini/fast/evaluation-only slugs
+to `frontier`, and keeps `fast` strictly allowlist-gated by
+`fast-dispatch.ts promote --approve`. Setting `PREFERRED_MODEL_FAMILY` or
+passing `--prefer-family <family>` ranks live candidates from that family first
+within the requested tier without moving candidates across tiers or promoting
+`evaluation-only` models. When a host adapter is active (`--host`,
+`DELIVERY_HOST`, or `runtime-manifest.json`'s `adapter`),
+`.delivery/routing/model-inventory.<host>.json` is preferred and falls back to
+un-scoped `.delivery/routing/model-inventory.json` when absent.
 `/code-review-max` asks for the first live, advertised standard model from a
 different family than the usual one. When there is one, exactly one lens runs on
 it instead of the usual model, so the lens count and cost stay the same. When

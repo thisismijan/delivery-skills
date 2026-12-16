@@ -97,6 +97,18 @@ describe("loadConfig", () => {
 			"claude-code",
 		);
 		expect(() => loadConfig({ DELIVERY_HOST: "Bad Host" })).toThrow();
+
+		expect(loadConfig({}).frontierModel).toBeUndefined();
+		expect(loadConfig({}).standardModel).toBeUndefined();
+		expect(
+			loadConfig({
+				DELIVERY_FRONTIER_MODEL: "  corp-frontier  ",
+				DELIVERY_STANDARD_MODEL: "corp-standard",
+			}),
+		).toMatchObject({
+			frontierModel: "corp-frontier",
+			standardModel: "corp-standard",
+		});
 	});
 
 	test("MAX_FIX_ATTEMPTS replaces the level's value", () => {

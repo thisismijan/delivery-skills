@@ -185,13 +185,11 @@ current session may use. At the start of a factory run:
    `{"version":1,"recordedAt":"<ISO time>","models":["<exact id>", "..."]}`.
 3. Determine the required capability tier from the workflow first. Then run
    `bun "$FACTORY_ROOT/scripts/model-catalogue.ts" resolve <tier> <inventory> [--host <id>] [--prefer-family <family>]`.
-   `PREFERRED_MODEL_FAMILY` (or `--prefer-family`) reorders only `live`
-   candidates inside that same tier; if the preferred family has no live model
-   at that tier, resolution falls back to another family's live model in the
-   same tier and never lowers the safety floor. Dispatch the returned exact
-   model identifier, overriding an agent prompt's static `model:` value. That
-   frontmatter is a portable fallback only when the runtime cannot override
-   models.
+   It resolves via explicit overrides (`DELIVERY_FRONTIER_MODEL`,
+   `DELIVERY_STANDARD_MODEL`, or `model-catalogue.ts map`), catalogue entries,
+   or family patterns. `PREFERRED_MODEL_FAMILY` / `--prefer-family` ranks live
+   same-tier candidates first without lowering floors. Dispatch the returned
+   exact id over the prompt's `model:` fallback.
 4. A missing model for the required tier is a terminal capability failure. Do
    not silently choose a model from another tier.
 5. Unpromoted `fast` candidates are `evaluation-only`. Never dispatch one in

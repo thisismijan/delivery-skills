@@ -7,15 +7,21 @@ import {
 	MODEL_INVENTORY_PATH,
 	ModelInventory,
 	catalogueModels,
+	classifyAdvertisedModel,
 	fastCatalogueCandidateIds,
 	loadModelCatalogue,
 	loadModelInventory,
+	loadModelOverrides,
+	mapModelOverride,
 	modelInventoryPath,
+	modelOverridesPath,
+	normalizeModelSlug,
 	rankTierCandidates,
 	registerFastCatalogueCandidate,
 	requireFastCatalogueCandidate,
 	resolveAvailableModel,
 	resolveSecondFamily,
+	unmapModelOverride,
 	writeModelCatalogue,
 	writeModelInventory,
 } from "./model-catalogue";
@@ -806,6 +812,299 @@ test("loadModelInventory refuses legacy or scoped files owned by another host an
 			}),
 		);
 		await expect(loadModelInventory(root, "cursor")).rejects.toThrow();
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("normalizeModelSlug strips provider namespaces, Bedrock/Vertex wrappers, tags, and dates while resolve returns the exact advertised id", async () => {
+	expect(normalizeModelSlug("openai/gpt-6.3-astra-2026-12-01")).toBe(
+		"gpt-6.3-astra",
+	);
+	expect(normalizeModelSlug("us.anthropic.claude-opus-4-6-20260501-v1:0")).toBe(
+		"claude-opus-4-6",
+	);
+	expect(
+		normalizeModelSlug("publishers/google/models/gemini-4-neon-xhigh@20260601"),
+	).toBe("gemini-4-neon-xhigh");
+	expect(normalizeModelSlug("openrouter/deepseek/deepseek-v4.2:free")).toBe(
+		"deepseek-v4.2",
+	);
+	expect(normalizeModelSlug("openai:gpt-7-high")).toBe("gpt-7-high");
+
+	const catalogue = await loadModelCatalogue();
+	const inv = (models: string[]) => ({
+		version: 1 as const,
+		recordedAt: "2026-12-16T11:00:00.000Z",
+		models,
+	});
+
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"frontier",
+			inv(["us.anthropic.claude-opus-4-6-20260501-v1:0"]),
+		).model,
+	).toBe("us.anthropic.claude-opus-4-6-20260501-v1:0");
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"standard",
+			inv(["anthropic/claude-sonnet-5-5-medium"]),
+		).model,
+	).toBe("anthropic/claude-sonnet-5-5-medium");
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"frontier",
+			inv(["openai/gpt-6.3-astra-2026-12-01"]),
+		).model,
+	).toBe("openai/gpt-6.3-astra-2026-12-01");
+	// Wrapped evaluation-only fast candidates stay blocked.
+	expect(() =>
+		resolveAvailableModel(catalogue, "fast", inv(["cursor/composer-1"])),
+	).toThrow(/evaluation-only/);
+});
+
+test("version-agnostic family patterns resolve future and non-catalogued provider models while preserving safety floors", async () => {
+	const catalogue = await loadModelCatalogue();
+	const inv = (models: string[]) => ({
+		version: 1 as const,
+		recordedAt: "2026-12-16T11:00:00.000Z",
+		models,
+	});
+
+	// Future major-provider releases work without editing model-catalogue.json.
+	for (const frontierSlug of [
+		"gpt-6.4-astra",
+		"gpt-7-high",
+		"openai/gpt-7-xhigh",
+		"o4-pro",
+		"claude-opus-6-0-high",
+		"google/gemini-5-pro",
+		"grok-5-high",
+		"deepseek-r2",
+		"openrouter/deepseek/deepseek-v4.2:free",
+		"kimi-k4-high",
+		"glm-6-high",
+		"qwen3-coder:32b",
+		"mistral-large-3",
+		"llama-4-maverick",
+	]) {
+		expect(
+			resolveAvailableModel(catalogue, "frontier", inv([frontierSlug])).model,
+		).toBe(frontierSlug);
+		// A live frontier model can also satisfy standard when no dedicated standard model is advertised.
+		expect(
+			resolveAvailableModel(catalogue, "standard", inv([frontierSlug])).model,
+		).toBe(frontierSlug);
+	}
+
+	// Standard-only future models resolve for standard and NEVER satisfy frontier.
+	for (const standardOnly of [
+		"gpt-7-medium",
+		"gpt-6.4-astra-medium",
+		"gpt-5-mini",
+		"o4-mini",
+		"claude-sonnet-6-0-medium",
+		"gemini-5-flash",
+		"grok-5-fast",
+		"codestral-25",
+		"devstral-24b",
+		"glm-6-air",
+		"gpt-4.1",
+	]) {
+		expect(
+			resolveAvailableModel(catalogue, "standard", inv([standardOnly])).model,
+		).toBe(standardOnly);
+		expect(() =>
+			resolveAvailableModel(catalogue, "frontier", inv([standardOnly])),
+		).toThrow(/no live frontier model/);
+	}
+
+	// Weak/tiny/minimal/fast/opaque slugs never satisfy frontier, and pattern rules never auto-promote fast.
+	for (const blocked of [
+		"gpt-7-low",
+		"gpt-7-none",
+		"gpt-5-nano",
+		"claude-haiku-6-0",
+		"gemini-5-flash-lite",
+		"qwen3-4b",
+		"composer-2.5",
+		"corp-custom-deployment",
+	]) {
+		expect(classifyAdvertisedModel(blocked, catalogue)?.frontier ?? false).toBe(
+			false,
+		);
+		expect(() =>
+			resolveAvailableModel(catalogue, "frontier", inv([blocked])),
+		).toThrow(/no live frontier model/);
+	}
+	expect(() =>
+		resolveAvailableModel(
+			catalogue,
+			"fast",
+			inv(["gpt-7-high", "deepseek-r2"]),
+		),
+	).toThrow(/no live fast model/);
+
+	// Version and effort ranking among multiple uncatalogued models regardless of inventory order.
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"frontier",
+			inv(["gpt-6.4-astra", "gpt-7-xhigh", "gpt-7-high", "gpt-7-medium"]),
+		).model,
+	).toBe("gpt-7-high");
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"standard",
+			inv(["gpt-6.4-astra", "gpt-7-high", "gpt-7-medium"]),
+		).model,
+	).toBe("gpt-7-medium");
+
+	// preferFamily and resolveSecondFamily honor pattern-matched families.
+	const crossProvider = inv([
+		"claude-opus-5-5-high",
+		"claude-sonnet-5-5-medium",
+		"deepseek-r2",
+		"deepseek-v4.2",
+	]);
+	expect(
+		resolveAvailableModel(catalogue, "frontier", crossProvider, {
+			preferFamily: "deepseek",
+		}).model,
+	).toBe("deepseek-v4.2");
+	const second = resolveSecondFamily(catalogue, "standard", crossProvider);
+	expect(second.primary.model).toBe("claude-sonnet-5-5-medium");
+	expect(second.otherFamily?.model).toBe("deepseek-v4.2");
+
+	// Opaque unrecognized models fail closed with an actionable mapping hint.
+	expect(() =>
+		resolveAvailableModel(catalogue, "frontier", inv(["corp-custom-llm"])),
+	).toThrow(/DELIVERY_FRONTIER_MODEL|model-catalogue\.ts map frontier/);
+});
+
+test("explicit env and repo model overrides unblock arbitrary custom models with host isolation and fast-tier protection", async () => {
+	const root = await mkdtemp(join(tmpdir(), "model-overrides-"));
+	try {
+		const catalogue = await loadModelCatalogue();
+		const invPath = await writeModelInventory(
+			root,
+			{
+				version: 1,
+				recordedAt: "2026-12-16T11:05:00.000Z",
+				models: ["corp-azure-frontier", "corp-azure-standard", "composer-1"],
+			},
+			"codex",
+		);
+		const loadedInv = await loadModelInventory(root, "codex");
+		if (!loadedInv) throw new Error("expected codex inventory");
+
+		// Env overrides resolve exact advertised custom IDs and fail closed if unadvertised or evaluation-only.
+		expect(
+			resolveAvailableModel(catalogue, "frontier", loadedInv.inventory, {
+				envOverrides: { frontier: "corp-azure-frontier" },
+			}).model,
+		).toBe("corp-azure-frontier");
+		expect(() =>
+			resolveAvailableModel(catalogue, "frontier", loadedInv.inventory, {
+				envOverrides: { frontier: "not-advertised" },
+			}),
+		).toThrow(/not advertised/);
+		expect(() =>
+			resolveAvailableModel(catalogue, "frontier", loadedInv.inventory, {
+				envOverrides: { frontier: "composer-1" },
+			}),
+		).toThrow(/evaluation-only/);
+
+		// mapModelOverride persists host-scoped overrides, isolates hosts, and blocks evaluation-only IDs.
+		await expect(
+			mapModelOverride(root, "frontier", "composer-1", { host: "codex" }),
+		).rejects.toThrow(/evaluation-only/);
+
+		const mappedFrontier = await mapModelOverride(
+			root,
+			"frontier",
+			"corp-azure-frontier",
+			{ host: "codex" },
+		);
+		expect(mappedFrontier.path).toBe(modelOverridesPath(root, "codex"));
+		await mapModelOverride(root, "standard", "corp-azure-standard", {
+			host: "codex",
+		});
+		expect(await loadModelOverrides(root, "cursor")).toBeNull();
+		expect(
+			(await loadModelOverrides(root, "codex"))?.overrides.tiers.frontier,
+		).toEqual(["corp-azure-frontier"]);
+
+		// CLI resolve automatically picks up sibling model-overrides.<host>.json and env overrides.
+		const cliResolved = Bun.spawnSync(
+			[
+				"bun",
+				join(import.meta.dir, "model-catalogue.ts"),
+				"resolve",
+				"frontier",
+				invPath,
+				"--host",
+				"codex",
+			],
+			{ stdout: "pipe", stderr: "pipe", env: process.env },
+		);
+		expect(cliResolved.exitCode).toBe(0);
+		expect(JSON.parse(cliResolved.stdout.toString()).model).toBe(
+			"corp-azure-frontier",
+		);
+
+		const cliEnvPin = Bun.spawnSync(
+			[
+				"bun",
+				join(import.meta.dir, "model-catalogue.ts"),
+				"resolve",
+				"standard",
+				invPath,
+				"--host",
+				"codex",
+			],
+			{
+				stdout: "pipe",
+				stderr: "pipe",
+				env: {
+					...process.env,
+					DELIVERY_STANDARD_MODEL: "corp-azure-frontier",
+				},
+			},
+		);
+		expect(cliEnvPin.exitCode).toBe(0);
+		expect(JSON.parse(cliEnvPin.stdout.toString()).model).toBe(
+			"corp-azure-frontier",
+		);
+
+		// CLI map refuses fast tier.
+		const fastMapRefused = Bun.spawnSync(
+			[
+				"bun",
+				join(import.meta.dir, "model-catalogue.ts"),
+				"map",
+				"fast",
+				"corp-azure-standard",
+				root,
+				"--host",
+				"codex",
+			],
+			{ stdout: "pipe", stderr: "pipe", env: process.env },
+		);
+		expect(fastMapRefused.exitCode).toBe(1);
+		expect(fastMapRefused.stderr.toString()).toContain("register-fast");
+
+		// unmapModelOverride removes the mapping cleanly.
+		await unmapModelOverride(root, "frontier", "corp-azure-frontier", {
+			host: "codex",
+		});
+		expect(
+			(await loadModelOverrides(root, "codex"))?.overrides.tiers.frontier,
+		).toBeUndefined();
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

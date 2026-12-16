@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelTierCoverageDoctorCheck, runDoctor } from "./doctor";
 import { writeMcpInventory } from "./mcp-inventory";
-import { writeModelInventory } from "./model-catalogue";
+import { mapModelOverride, writeModelInventory } from "./model-catalogue";
 import {
 	defaultRuntimeManifest,
 	overlayRuntimeManifest,
@@ -382,5 +382,94 @@ test("runDoctor reports an invalid DELIVERY_HOST once as Active host without dup
 		).toBeUndefined();
 	} finally {
 		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("doctor covers future family-pattern models and custom mapped or env-overridden models", async () => {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-provider-"));
+	try {
+		// Provider-prefixed future model resolves automatically via pattern rules.
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-16T11:10:00.000Z",
+				models: ["openai/gpt-7"],
+			},
+			"codex",
+		);
+		const patternCheck = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("codex"),
+			env: {},
+		});
+		expect(patternCheck.ok).toBe(true);
+		expect(patternCheck.detail).toContain("frontier=openai/gpt-7");
+		expect(patternCheck.detail).toContain("standard=openai/gpt-7");
+
+		// Opaque custom model starts blocked with a map hint, then turns ready via mapModelOverride or env.
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-16T11:11:00.000Z",
+				models: ["corp-azure-prod"],
+			},
+			"codex",
+		);
+		const blocked = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("codex"),
+			env: {},
+		});
+		expect(blocked.ok).toBe(false);
+		expect(blocked.detail).toContain("model-catalogue.ts map");
+
+		const envReady = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("codex"),
+			env: {
+				DELIVERY_FRONTIER_MODEL: "corp-azure-prod",
+				DELIVERY_STANDARD_MODEL: "corp-azure-prod",
+			},
+		});
+		expect(envReady.ok).toBe(true);
+		expect(envReady.detail).toContain("frontier=corp-azure-prod");
+
+		await mapModelOverride(cwd, "frontier", "corp-azure-prod", {
+			host: "codex",
+		});
+		await mapModelOverride(cwd, "standard", "corp-azure-prod", {
+			host: "codex",
+		});
+		const mappedReady = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("codex"),
+			env: {},
+		});
+		expect(mappedReady.ok).toBe(true);
+		expect(mappedReady.detail).toContain("frontier=corp-azure-prod");
+		expect(mappedReady.detail).toContain("standard=corp-azure-prod");
+
+		// Malformed model-overrides file produces a repair hint without crashing.
+		await writeFile(
+			join(cwd, ".delivery", "routing", "model-overrides.codex.json"),
+			"{ bad json",
+		);
+		const badOverrides = await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("codex"),
+			env: {},
+		});
+		expect(badOverrides.ok).toBe(false);
+		expect(badOverrides.detail).toContain("repair");
+		expect(badOverrides.detail).toContain("model-overrides.codex.json");
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
 	}
 });
