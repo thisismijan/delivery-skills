@@ -1,8 +1,20 @@
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { type Dirent, existsSync, readlinkSync, realpathSync } from "node:fs";
-import { readFile, readdir, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import {
+	type Dirent,
+	closeSync,
+	copyFileSync,
+	existsSync,
+	lstatSync,
+	mkdtempSync,
+	openSync,
+	readSync,
+	readlinkSync,
+	realpathSync,
+	rmSync,
+} from "node:fs";
+import { lstat, open, readFile, readdir } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DEFAULT_WORKER_IDLE_MINUTES } from "./config";
 import { parseKeysTable } from "./delivery-worker-provider";
@@ -55,6 +67,7 @@ export interface ParsedStoreData {
 	hasLiveActivity: boolean;
 	tokens?: SessionTokenUsage;
 	warnings: string[];
+	readFailed?: boolean;
 }
 
 export interface ProcessTableEntry {
@@ -96,6 +109,10 @@ const DEFAULT_MAX_CACHE_ENTRIES = 256;
 const DEFAULT_GRACE_MS = 1_500;
 const DEFAULT_POLL_MS = 50;
 const MAX_BLOB_ROWS = 2_000;
+const MAX_SQLITE_COPY_BYTES = 64 * 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
+const JSONL_HEAD_SLICE_BYTES = 64 * 1024;
+const SQLITE_HEADER_BYTES = 100;
 
 const UTILITY_SUBCOMMANDS = new Set([
 	"login",
@@ -801,6 +818,56 @@ function decodeHexJson(value: string): unknown | undefined {
 	}
 }
 
+function inspectSqliteFile(dbPath: string): {
+	isWal: boolean;
+	dbSize: number;
+	hasWalFile: boolean;
+	walSize: number;
+} {
+	const dbStat = lstatSync(dbPath);
+	if (dbStat.isSymbolicLink() || !dbStat.isFile()) {
+		throw new Error("Database path is not a regular file");
+	}
+	const header = Buffer.alloc(SQLITE_HEADER_BYTES);
+	let bytesRead = 0;
+	const fd = openSync(dbPath, "r");
+	try {
+		bytesRead = readSync(fd, header, 0, SQLITE_HEADER_BYTES, 0);
+	} finally {
+		closeSync(fd);
+	}
+	const headerIsWal = bytesRead >= 20 && (header[18] === 2 || header[19] === 2);
+
+	let hasWalFile = false;
+	let walSize = 0;
+	try {
+		const walStat = lstatSync(`${dbPath}-wal`);
+		if (!walStat.isSymbolicLink() && walStat.isFile()) {
+			hasWalFile = true;
+			walSize = walStat.size;
+		}
+	} catch {
+		// no sibling -wal file
+	}
+
+	let hasShmFile = false;
+	try {
+		const shmStat = lstatSync(`${dbPath}-shm`);
+		if (!shmStat.isSymbolicLink() && shmStat.isFile()) {
+			hasShmFile = true;
+		}
+	} catch {
+		// no sibling -shm file
+	}
+
+	return {
+		isWal: headerIsWal || hasWalFile || hasShmFile,
+		dbSize: dbStat.size,
+		hasWalFile,
+		walSize,
+	};
+}
+
 export function parseStoreDbReadOnly(dbPath: string): ParsedStoreData {
 	const state: {
 		chatId?: string;
@@ -815,10 +882,35 @@ export function parseStoreDbReadOnly(dbPath: string): ParsedStoreData {
 		tokens: new TokenAccumulator(),
 	};
 	const warnings: string[] = [];
+	let readFailed = false;
 
 	let db: Database | undefined;
+	let tempDir: string | undefined;
 	try {
-		db = new Database(dbPath, { readonly: true });
+		const info = inspectSqliteFile(dbPath);
+		let openPath = dbPath;
+		if (info.isWal) {
+			const totalBytes = info.dbSize + info.walSize;
+			if (totalBytes > MAX_SQLITE_COPY_BYTES) {
+				warnings.push(
+					sanitizeMessage(
+						`Skipped oversized WAL database ${basename(dbPath)} (${totalBytes} bytes)`,
+					),
+				);
+				return {
+					hasLiveActivity: false,
+					warnings,
+				};
+			}
+			tempDir = mkdtempSync(join(tmpdir(), "cursor-cli-wal-"));
+			openPath = join(tempDir, "store.db");
+			copyFileSync(dbPath, openPath);
+			if (info.hasWalFile) {
+				copyFileSync(`${dbPath}-wal`, `${openPath}-wal`);
+			}
+		}
+
+		db = new Database(openPath, { readonly: true });
 		db.run("PRAGMA query_only = ON");
 		db.run("PRAGMA busy_timeout = 250");
 
@@ -925,6 +1017,7 @@ export function parseStoreDbReadOnly(dbPath: string): ParsedStoreData {
 			}
 		}
 	} catch (error) {
+		readFailed = true;
 		warnings.push(
 			sanitizeMessage(`Failed to read ${basename(dbPath)}: ${reasonOf(error)}`),
 		);
@@ -933,6 +1026,13 @@ export function parseStoreDbReadOnly(dbPath: string): ParsedStoreData {
 			db?.close();
 		} catch {
 			// ignore close error
+		}
+		if (tempDir !== undefined) {
+			try {
+				rmSync(tempDir, { recursive: true, force: true });
+			} catch {
+				// ignore temp cleanup error
+			}
 		}
 	}
 
@@ -950,6 +1050,7 @@ export function parseStoreDbReadOnly(dbPath: string): ParsedStoreData {
 		hasLiveActivity: state.hasLiveActivity,
 		...(tokens === undefined ? {} : { tokens }),
 		warnings,
+		...(readFailed ? { readFailed: true } : {}),
 	};
 }
 
@@ -1137,16 +1238,16 @@ class BoundedFileCache {
 async function fileFingerprint(
 	filePath: string,
 	includeWal: boolean,
-): Promise<{ fingerprint: string; mtimeMs: number } | undefined> {
+): Promise<{ fingerprint: string; mtimeMs: number; size: number } | undefined> {
 	try {
-		const st = await stat(filePath);
-		if (!st.isFile()) return undefined;
+		const st = await lstat(filePath);
+		if (st.isSymbolicLink() || !st.isFile()) return undefined;
 		let fingerprint = `${st.mtimeMs}:${st.size}`;
 		let mtimeMs = st.mtimeMs;
 		if (includeWal) {
 			try {
-				const wal = await stat(`${filePath}-wal`);
-				if (wal.isFile()) {
+				const wal = await lstat(`${filePath}-wal`);
+				if (!wal.isSymbolicLink() && wal.isFile()) {
 					fingerprint += `|${wal.mtimeMs}:${wal.size}`;
 					if (wal.mtimeMs > mtimeMs) mtimeMs = wal.mtimeMs;
 				}
@@ -1154,9 +1255,107 @@ async function fileFingerprint(
 				// no companion WAL file
 			}
 		}
-		return { fingerprint, mtimeMs };
+		return { fingerprint, mtimeMs, size: st.size };
 	} catch {
 		return undefined;
+	}
+}
+
+async function readTranscriptBounded(
+	filePath: string,
+	kind: "jsonl" | "json",
+	knownSize: number,
+	maxBytes: number = MAX_TRANSCRIPT_BYTES,
+): Promise<ParsedStoreData> {
+	if (kind === "json" && knownSize > maxBytes) {
+		return {
+			hasLiveActivity: false,
+			warnings: [
+				sanitizeMessage(
+					`Skipped oversized JSON file ${basename(filePath)} (${knownSize} bytes)`,
+				),
+			],
+		};
+	}
+
+	let handle: Awaited<ReturnType<typeof open>> | undefined;
+	try {
+		handle = await open(filePath, "r");
+		const st = await handle.stat();
+		if (!st.isFile()) {
+			return {
+				hasLiveActivity: false,
+				warnings: [
+					sanitizeMessage(`Failed to read ${basename(filePath)}: not a file`),
+				],
+				readFailed: true,
+			};
+		}
+		if (st.size <= maxBytes) {
+			const buf = Buffer.alloc(st.size);
+			let offset = 0;
+			while (offset < st.size) {
+				const { bytesRead } = await handle.read(
+					buf,
+					offset,
+					st.size - offset,
+					offset,
+				);
+				if (bytesRead === 0) break;
+				offset += bytesRead;
+			}
+			return parseTranscriptContent(
+				buf.subarray(0, offset).toString("utf8"),
+				kind,
+			);
+		}
+		if (kind === "json") {
+			return {
+				hasLiveActivity: false,
+				warnings: [
+					sanitizeMessage(
+						`Skipped oversized JSON file ${basename(filePath)} (${st.size} bytes)`,
+					),
+				],
+			};
+		}
+
+		// Oversized JSONL: read bounded head (for initial prompt/task) + tail (for live activity)
+		const headCap = Math.min(JSONL_HEAD_SLICE_BYTES, Math.floor(maxBytes / 4));
+		const tailCap = Math.max(1, maxBytes - headCap);
+		const headBuf = Buffer.alloc(headCap);
+		const headRead = (await handle.read(headBuf, 0, headCap, 0)).bytesRead;
+		let headText = headBuf.subarray(0, headRead).toString("utf8");
+		const lastNewline = headText.lastIndexOf("\n");
+		if (lastNewline >= 0) headText = headText.slice(0, lastNewline);
+
+		const tailStart = Math.max(headRead, st.size - tailCap);
+		const tailLen = Math.min(tailCap, st.size - tailStart);
+		const tailBuf = Buffer.alloc(tailLen);
+		const tailRead = (await handle.read(tailBuf, 0, tailLen, tailStart))
+			.bytesRead;
+		let tailText = tailBuf.subarray(0, tailRead).toString("utf8");
+		const firstNewline = tailText.indexOf("\n");
+		if (firstNewline >= 0) tailText = tailText.slice(firstNewline + 1);
+
+		const parsed = parseTranscriptContent(`${headText}\n${tailText}`, "jsonl");
+		return parsed;
+	} catch (error) {
+		return {
+			hasLiveActivity: false,
+			warnings: [
+				sanitizeMessage(
+					`Failed to read ${basename(filePath)}: ${reasonOf(error)}`,
+				),
+			],
+			readFailed: true,
+		};
+	} finally {
+		try {
+			await handle?.close();
+		} catch {
+			// ignore close error
+		}
 	}
 }
 
@@ -1168,62 +1367,39 @@ async function readDirSafe(dirPath: string): Promise<Dirent[]> {
 	}
 }
 
+interface CandidateFile {
+	filePath: string;
+	kind: "sqlite" | "jsonl" | "json";
+	chatId: string;
+	workspaceHash?: string;
+	projectSlug?: string;
+	fingerprint: string;
+	mtimeMs: number;
+	size: number;
+}
+
 async function discoverChatStores(
 	cursorHome: string,
 	cache: BoundedFileCache,
+	maxCacheEntries: number,
+	priorityChatIds: ReadonlySet<string>,
 	warnings: string[],
 	onFileParse?: (path: string) => void,
 ): Promise<ChatStoreRecord[]> {
-	const records = new Map<string, ChatStoreRecord>();
+	const candidates: CandidateFile[] = [];
 
-	const parseCached = async (
-		filePath: string,
-		kind: "sqlite" | "jsonl" | "json",
-	): Promise<{ data: ParsedStoreData; mtimeMs: number } | undefined> => {
-		const fp = await fileFingerprint(filePath, kind === "sqlite");
-		if (!fp) return undefined;
-		const hit = cache.get(filePath, fp.fingerprint);
-		if (hit) return { data: hit.data, mtimeMs: hit.mtimeMs };
-
-		onFileParse?.(filePath);
-		let data: ParsedStoreData;
-		if (kind === "sqlite") {
-			data = parseStoreDbReadOnly(filePath);
-		} else {
-			try {
-				const raw = await readFile(filePath, "utf8");
-				data = parseTranscriptContent(raw, kind);
-			} catch (error) {
-				data = {
-					hasLiveActivity: false,
-					warnings: [
-						sanitizeMessage(
-							`Failed to read ${basename(filePath)}: ${reasonOf(error)}`,
-						),
-					],
-				};
-			}
-		}
-		cache.set(filePath, {
-			fingerprint: fp.fingerprint,
-			mtimeMs: fp.mtimeMs,
-			data,
-		});
-		return { data, mtimeMs: fp.mtimeMs };
-	};
-
-	// 1. Scan ~/.cursor/chats/<workspaceHash>/<chatId>/
+	// 1. Collect lightweight metadata under ~/.cursor/chats/<workspaceHash>/<chatId>/
 	const chatsRoot = join(cursorHome, "chats");
 	for (const hashEntry of await readDirSafe(chatsRoot)) {
-		if (!hashEntry.isDirectory()) continue;
+		if (hashEntry.isSymbolicLink() || !hashEntry.isDirectory()) continue;
 		const workspaceHash = hashEntry.name;
 		const hashDir = join(chatsRoot, workspaceHash);
 		for (const chatEntry of await readDirSafe(hashDir)) {
-			if (!chatEntry.isDirectory()) continue;
+			if (chatEntry.isSymbolicLink() || !chatEntry.isDirectory()) continue;
 			const chatId = chatEntry.name;
 			if (!SAFE_CHAT_ID.test(chatId)) continue;
 			const chatDir = join(hashDir, chatId);
-			const candidates: Array<[string, "sqlite" | "jsonl" | "json"]> = [
+			const files: Array<[string, "sqlite" | "jsonl" | "json"]> = [
 				["store.db", "sqlite"],
 				["meta.json", "json"],
 				["metadata.json", "json"],
@@ -1231,31 +1407,31 @@ async function discoverChatStores(
 				["transcript.jsonl", "jsonl"],
 				["transcript.json", "json"],
 			];
-			for (const [name, kind] of candidates) {
+			for (const [name, kind] of files) {
 				const filePath = join(chatDir, name);
-				const parsed = await parseCached(filePath, kind);
-				if (!parsed) continue;
-				for (const w of parsed.data.warnings) {
-					warnings.push(sanitizeMessage(`${chatId}: ${w}`));
-				}
-				records.set(
+				const fp = await fileFingerprint(filePath, kind === "sqlite");
+				if (!fp) continue;
+				candidates.push({
+					filePath,
+					kind,
 					chatId,
-					mergeParsedIntoRecord(records.get(chatId), chatId, parsed.data, {
-						mtimeMs: parsed.mtimeMs,
-						workspaceHash,
-					}),
-				);
+					workspaceHash,
+					fingerprint: fp.fingerprint,
+					mtimeMs: fp.mtimeMs,
+					size: fp.size,
+				});
 			}
 		}
 	}
 
-	// 2. Scan ~/.cursor/projects/<projectSlug>/agent-transcripts/
+	// 2. Collect lightweight metadata under ~/.cursor/projects/<projectSlug>/agent-transcripts/
 	const projectsRoot = join(cursorHome, "projects");
 	for (const projEntry of await readDirSafe(projectsRoot)) {
-		if (!projEntry.isDirectory()) continue;
+		if (projEntry.isSymbolicLink() || !projEntry.isDirectory()) continue;
 		const projectSlug = projEntry.name;
 		const txRoot = join(projectsRoot, projectSlug, "agent-transcripts");
 		for (const entry of await readDirSafe(txRoot)) {
+			if (entry.isSymbolicLink()) continue;
 			if (entry.isFile()) {
 				const kind: "jsonl" | "json" | null = entry.name.endsWith(".jsonl")
 					? "jsonl"
@@ -1265,45 +1441,110 @@ async function discoverChatStores(
 				if (!kind) continue;
 				const chatId = entry.name.replace(/\.(?:jsonl|json)$/, "");
 				if (!SAFE_CHAT_ID.test(chatId)) continue;
-				const parsed = await parseCached(join(txRoot, entry.name), kind);
-				if (!parsed) continue;
-				for (const w of parsed.data.warnings) {
-					warnings.push(sanitizeMessage(`${chatId}: ${w}`));
-				}
-				records.set(
+				const filePath = join(txRoot, entry.name);
+				const fp = await fileFingerprint(filePath, false);
+				if (!fp) continue;
+				candidates.push({
+					filePath,
+					kind,
 					chatId,
-					mergeParsedIntoRecord(records.get(chatId), chatId, parsed.data, {
-						mtimeMs: parsed.mtimeMs,
-						projectSlug,
-					}),
-				);
+					projectSlug,
+					fingerprint: fp.fingerprint,
+					mtimeMs: fp.mtimeMs,
+					size: fp.size,
+				});
 			} else if (entry.isDirectory()) {
 				const chatId = entry.name;
 				if (!SAFE_CHAT_ID.test(chatId)) continue;
 				const subDir = join(txRoot, chatId);
 				for (const sub of await readDirSafe(subDir)) {
-					if (!sub.isFile()) continue;
+					if (sub.isSymbolicLink() || !sub.isFile()) continue;
 					const kind: "jsonl" | "json" | null = sub.name.endsWith(".jsonl")
 						? "jsonl"
 						: sub.name.endsWith(".json")
 							? "json"
 							: null;
 					if (!kind) continue;
-					const parsed = await parseCached(join(subDir, sub.name), kind);
-					if (!parsed) continue;
-					for (const w of parsed.data.warnings) {
-						warnings.push(sanitizeMessage(`${chatId}: ${w}`));
-					}
-					records.set(
+					const filePath = join(subDir, sub.name);
+					const fp = await fileFingerprint(filePath, false);
+					if (!fp) continue;
+					candidates.push({
+						filePath,
+						kind,
 						chatId,
-						mergeParsedIntoRecord(records.get(chatId), chatId, parsed.data, {
-							mtimeMs: parsed.mtimeMs,
-							projectSlug,
-						}),
-					);
+						projectSlug,
+						fingerprint: fp.fingerprint,
+						mtimeMs: fp.mtimeMs,
+						size: fp.size,
+					});
 				}
 			}
 		}
+	}
+
+	// Prioritize chatIds referenced by live processes, then newest mtimeMs, and cap to maxCacheEntries
+	// so large chat histories never thrash the LRU cache.
+	candidates.sort((a, b) => {
+		const aPriority = priorityChatIds.has(a.chatId) ? 0 : 1;
+		const bPriority = priorityChatIds.has(b.chatId) ? 0 : 1;
+		if (aPriority !== bPriority) return aPriority - bPriority;
+		return (
+			b.mtimeMs - a.mtimeMs ||
+			a.chatId.localeCompare(b.chatId) ||
+			a.filePath.localeCompare(b.filePath)
+		);
+	});
+	const selected = candidates.slice(0, Math.max(1, maxCacheEntries));
+
+	const records = new Map<string, ChatStoreRecord>();
+	for (const candidate of selected) {
+		const hit = cache.get(candidate.filePath, candidate.fingerprint);
+		let data: ParsedStoreData;
+		let mtimeMs: number;
+		if (hit) {
+			data = hit.data;
+			mtimeMs = hit.mtimeMs;
+		} else {
+			onFileParse?.(candidate.filePath);
+			if (candidate.kind === "sqlite") {
+				data = parseStoreDbReadOnly(candidate.filePath);
+			} else {
+				data = await readTranscriptBounded(
+					candidate.filePath,
+					candidate.kind,
+					candidate.size,
+				);
+			}
+			mtimeMs = candidate.mtimeMs;
+			if (!data.readFailed) {
+				cache.set(candidate.filePath, {
+					fingerprint: candidate.fingerprint,
+					mtimeMs,
+					data,
+				});
+			}
+		}
+
+		for (const w of data.warnings) {
+			warnings.push(sanitizeMessage(`${candidate.chatId}: ${w}`));
+		}
+		records.set(
+			candidate.chatId,
+			mergeParsedIntoRecord(
+				records.get(candidate.chatId),
+				candidate.chatId,
+				data,
+				{
+					mtimeMs,
+					...(candidate.workspaceHash === undefined
+						? {}
+						: { workspaceHash: candidate.workspaceHash }),
+					...(candidate.projectSlug === undefined
+						? {}
+						: { projectSlug: candidate.projectSlug }),
+				},
+			),
+		);
 	}
 
 	return [...records.values()];
@@ -1389,7 +1630,9 @@ export function matchProcessesToStores(
 		if (found) {
 			matched.set(proc.pid, found);
 			claimedChatIds.add(found.chatId);
-		} else {
+		} else if (cmd.explicitChatId === undefined) {
+			// Skip cwd fallback for processes that named an explicit chatId
+			// so an undiscovered --resume/--session target never claims an unrelated store.
 			unmatched.push(proc);
 		}
 	}
@@ -1786,8 +2029,17 @@ export async function defaultKillProcessTree(
 		if (res.permError && !permError) permError = res.permError;
 	}
 
-	const liveRemaining = (): number[] => {
-		const latest = buildIndex(readTable());
+	let tableReadError: string | undefined;
+	const liveRemaining = (): number[] | null => {
+		let rows: ProcessTableEntry[];
+		try {
+			rows = readTable();
+			tableReadError = undefined;
+		} catch (error) {
+			tableReadError = reasonOf(error);
+			return null;
+		}
+		const latest = buildIndex(rows);
 		for (const desc of collectDescendantsPostOrder(
 			pid,
 			latest.children,
@@ -1805,12 +2057,15 @@ export async function defaultKillProcessTree(
 
 	const deadline = Date.now() + graceMs;
 	let remaining = liveRemaining();
-	while (remaining.length > 0 && Date.now() < deadline) {
+	while (
+		(remaining === null || remaining.length > 0) &&
+		Date.now() < deadline
+	) {
 		await sleepMs(pollMs);
 		remaining = liveRemaining();
 	}
 
-	if (remaining.length === 0) {
+	if (remaining !== null && remaining.length === 0) {
 		return {
 			ok: true,
 			message: `Stopped Cursor CLI process tree (pid ${pid}) with SIGTERM`,
@@ -1821,7 +2076,8 @@ export async function defaultKillProcessTree(
 		const res = trySignal(-pid, "SIGKILL");
 		if (res.permError && !permError) permError = res.permError;
 	}
-	for (const targetPid of remaining) {
+	const killTargets = remaining ?? [...trackedPids];
+	for (const targetPid of killTargets) {
 		if (targetPid === selfPid) continue;
 		const res = trySignal(targetPid, "SIGKILL");
 		if (res.permError && !permError) permError = res.permError;
@@ -1829,12 +2085,15 @@ export async function defaultKillProcessTree(
 
 	const killDeadline = Date.now() + Math.min(500, Math.max(100, graceMs));
 	remaining = liveRemaining();
-	while (remaining.length > 0 && Date.now() < killDeadline) {
+	while (
+		(remaining === null || remaining.length > 0) &&
+		Date.now() < killDeadline
+	) {
 		await sleepMs(pollMs);
 		remaining = liveRemaining();
 	}
 
-	if (remaining.length === 0) {
+	if (remaining !== null && remaining.length === 0) {
 		return {
 			ok: true,
 			message: `Stopped Cursor CLI process tree (pid ${pid}) with SIGKILL`,
@@ -1844,9 +2103,11 @@ export async function defaultKillProcessTree(
 	return {
 		ok: false,
 		message: sanitizeMessage(
-			permError
-				? `Failed to stop process tree (pid ${pid}): ${permError}`
-				: `Process tree (pid ${pid}) still has live processes: ${remaining.join(", ")}`,
+			tableReadError
+				? `Could not verify process tree termination (pid ${pid}): ${tableReadError}`
+				: permError
+					? `Failed to stop process tree (pid ${pid}): ${permError}`
+					: `Process tree (pid ${pid}) still has live processes: ${(remaining ?? []).join(", ")}`,
 		),
 	};
 }
@@ -1865,9 +2126,11 @@ function defaultHasCursorCliBinary(
 export function createCursorCliProvider(
 	options: CursorCliProviderOptions = {},
 ): SessionProvider {
-	const cache = new BoundedFileCache(
+	const maxCacheEntries = Math.max(
+		1,
 		options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES,
 	);
+	const cache = new BoundedFileCache(maxCacheEntries);
 
 	const env = options.env ?? process.env;
 	const selfPid = options.selfPid ?? process.pid;
@@ -1876,6 +2139,23 @@ export function createCursorCliProvider(
 	const listProcesses = options.listProcesses ?? defaultListProcesses;
 	const killProcessTree = options.killProcessTree ?? defaultKillProcessTree;
 	const hasBinary = options.hasBinary ?? (() => defaultHasCursorCliBinary(env));
+
+	const collectPriorityChatIds = (
+		entries: ReadonlyArray<{
+			proc: LocalProcessInfo;
+			cmd: CursorCliCommandMatch;
+		}>,
+		extraChatId?: string,
+	): Set<string> => {
+		const ids = new Set<string>();
+		if (extraChatId) ids.add(extraChatId);
+		for (const entry of entries) {
+			for (const token of commandTokensForMatching(entry.cmd)) {
+				if (SAFE_CHAT_ID.test(token)) ids.add(token);
+			}
+		}
+		return ids;
+	};
 
 	const resolveDeliveryStateRoot = (): string | undefined => {
 		if (options.stateRoot !== undefined) return options.stateRoot;
@@ -1943,6 +2223,8 @@ export function createCursorCliProvider(
 			const stores = await discoverChatStores(
 				cursorHome,
 				cache,
+				maxCacheEntries,
+				collectPriorityChatIds(activeProcesses),
 				warnings,
 				options.onFileParse,
 			);
@@ -2085,6 +2367,7 @@ export function createCursorCliProvider(
 				};
 			}
 			const pid = Number(match[1]);
+			const expectedChatId = match[2];
 			if (!Number.isSafeInteger(pid) || pid <= 1) {
 				return {
 					ok: false,
@@ -2123,11 +2406,44 @@ export function createCursorCliProvider(
 				};
 			}
 
-			const result = await killProcessTree(pid);
-			return {
-				ok: result.ok,
-				message: sanitizeMessage(result.message),
-			};
+			if (expectedChatId !== undefined) {
+				const stores = await discoverChatStores(
+					cursorHome,
+					cache,
+					maxCacheEntries,
+					collectPriorityChatIds(activeProcesses, expectedChatId),
+					[],
+					options.onFileParse,
+				);
+				const matchedStores = matchProcessesToStores(
+					activeProcesses.map((entry) => entry.proc),
+					stores,
+				);
+				const liveChatId = matchedStores.get(pid)?.chatId;
+				if (liveChatId !== expectedChatId) {
+					return {
+						ok: false,
+						message: sanitizeMessage(
+							`Cursor CLI session chat ID mismatch for pid ${pid} (expected ${expectedChatId})`,
+						),
+					};
+				}
+			}
+
+			try {
+				const result = await killProcessTree(pid);
+				return {
+					ok: result.ok,
+					message: sanitizeMessage(result.message),
+				};
+			} catch (error) {
+				return {
+					ok: false,
+					message: sanitizeMessage(
+						`Failed to stop Cursor CLI session (pid ${pid}): ${reasonOf(error)}`,
+					),
+				};
+			}
 		},
 	};
 }

@@ -1,12 +1,14 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	readdirSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -911,7 +913,7 @@ test("defaultKillProcessTree escalates to SIGKILL when a process ignores SIGTERM
 	expect(isPidAlive(grandchildPid)).toBe(false);
 });
 
-test("bounded cache evicts oldest entries when maxCacheEntries is exceeded", async () => {
+test("candidate cap prioritizes explicit chat IDs and prevents LRU thrashing across polls", async () => {
 	const root = tempDir();
 	const cursorHome = join(root, ".cursor");
 	const cwd = join(root, "ws");
@@ -920,13 +922,19 @@ test("bounded cache evicts oldest entries when maxCacheEntries is exceeded", asy
 	const txDir = join(cursorHome, "projects", slug, "agent-transcripts");
 	mkdirSync(txDir, { recursive: true });
 
+	// Make c1 the oldest so prioritization (not mtime) is what selects it
+	const mtimes: Record<string, number> = {
+		c1: NOW.getTime() - 60_000,
+		c2: NOW.getTime() - 10_000,
+		c3: NOW.getTime() - 2_000,
+	};
 	for (const id of ["c1", "c2", "c3"]) {
 		const file = join(txDir, `${id}.jsonl`);
 		writeFileSync(
 			file,
 			JSON.stringify({ role: "user", content: `Task ${id}` }),
 		);
-		const mt = new Date(NOW.getTime() - 5_000);
+		const mt = new Date(mtimes[id] as number);
 		utimesSync(file, mt, mt);
 	}
 
@@ -946,33 +954,293 @@ test("bounded cache evicts oldest entries when maxCacheEntries is exceeded", asy
 		],
 	});
 
-	await provider.listSessions(NOW);
-	expect(parsed).toHaveLength(3);
+	const first = await provider.listSessions(NOW);
+	// Only maxCacheEntries (2) candidates parsed: prioritized c1 + newest c3
+	expect(parsed).toHaveLength(2);
+	expect(parsed.some((p) => p.endsWith("c1.jsonl"))).toBe(true);
+	expect(parsed.some((p) => p.endsWith("c3.jsonl"))).toBe(true);
+	expect(byId(first.sessions, "cursor-cli:7200:c1").task).toBe("Task c1");
 
-	// With maxCacheEntries=2 and 3 files, eviction forces re-parsing on the next poll
+	// Second poll has 0 re-parses (no LRU thrashing)
 	parsed.length = 0;
 	await provider.listSessions(new Date(NOW.getTime() + 3_000));
-	expect(parsed.length).toBeGreaterThan(0);
+	expect(parsed).toHaveLength(0);
+});
 
-	// With maxCacheEntries=3, all 3 files stay cached across polls
-	const parsed3: string[] = [];
-	const provider3 = createCursorCliProvider({
+test("WAL-mode store.db reads cleanly without creating -wal or -shm sidecars in ~/.cursor/", async () => {
+	const root = tempDir();
+	const cursorHome = join(root, ".cursor");
+	const cwd = join(root, "wal-workspace");
+	mkdirSync(cwd, { recursive: true });
+	const hash = workspaceHashForPath(cwd);
+	const chatDir = join(cursorHome, "chats", hash, "wal-chat");
+	mkdirSync(chatDir, { recursive: true });
+	const dbPath = join(chatDir, "store.db");
+
+	const db = new Database(dbPath);
+	try {
+		db.run("PRAGMA journal_mode = WAL");
+		db.run("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)");
+		db.run("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)");
+		const metaHex = Buffer.from(
+			JSON.stringify({
+				agentId: "wal-chat",
+				name: "WAL mode session",
+				workspacePath: cwd,
+			}),
+			"utf8",
+		).toString("hex");
+		db.run("INSERT INTO meta (key, value) VALUES (?, ?)", ["0", metaHex]);
+		db.run("INSERT INTO blobs (id, data) VALUES (?, ?)", [
+			"b1",
+			Buffer.from(
+				JSON.stringify({
+					role: "assistant",
+					content: "Running WAL test",
+					usage: { input_tokens: 100, output_tokens: 50 },
+				}),
+				"utf8",
+			),
+		]);
+	} finally {
+		db.close();
+	}
+	const mt = new Date(NOW.getTime() - 10_000);
+	utimesSync(dbPath, mt, mt);
+
+	// Confirm clean closed WAL DB has no -wal or -shm sidecars before refresh
+	expect(readdirSync(chatDir)).toEqual(["store.db"]);
+	const before = snapshotTree(cursorHome);
+
+	const provider = createCursorCliProvider({
 		cursorHome,
-		maxCacheEntries: 3,
 		hasBinary: () => true,
-		onFileParse: (p) => parsed3.push(p),
 		listProcesses: async () => [
 			{
-				pid: 7200,
-				command: "agent --resume c1",
+				pid: 7300,
+				command: "agent --resume wal-chat",
+				cwd,
+				startedAtMs: NOW.getTime() - 60_000,
+			},
+		],
+	});
+
+	// Also verify read-only directory does not fail with SQLITE_READONLY_DIRECTORY
+	chmodSync(chatDir, 0o555);
+	try {
+		const result = await provider.listSessions(NOW);
+		expect(result.mode).toBe("available");
+		expect(result.message).toBeUndefined();
+		const session = byId(result.sessions, "cursor-cli:7300:wal-chat");
+		expect(session.task).toBe("WAL mode session");
+		expect(session.currentActivity).toBe("Running WAL test");
+		expect(session.tokens).toEqual({
+			available: true,
+			totalTokens: 150,
+			inputTokens: 100,
+			outputTokens: 50,
+		});
+	} finally {
+		chmodSync(chatDir, 0o755);
+	}
+
+	expect(readdirSync(chatDir)).toEqual(["store.db"]);
+	expect(snapshotTree(cursorHome)).toEqual(before);
+});
+
+test("symlinks under ~/.cursor/ are skipped and failed DB reads are not cached", async () => {
+	const root = tempDir();
+	const cursorHome = join(root, ".cursor");
+	const cwd = join(root, "sym-ws");
+	mkdirSync(cwd, { recursive: true });
+
+	const outsideSecret = join(root, "outside.jsonl");
+	writeFileSync(
+		outsideSecret,
+		JSON.stringify({ role: "user", content: "SECRET_OUTSIDE_TASK" }),
+	);
+	const slug = slugifyProjectPath(cwd);
+	const txDir = join(cursorHome, "projects", slug, "agent-transcripts");
+	mkdirSync(txDir, { recursive: true });
+	symlinkSync(outsideSecret, join(txDir, "linked-chat.jsonl"));
+
+	const hash = workspaceHashForPath(cwd);
+	const badDir = join(cursorHome, "chats", hash, "transient-bad");
+	mkdirSync(badDir, { recursive: true });
+	const badDb = join(badDir, "store.db");
+	writeFileSync(badDb, "corrupt sqlite bytes");
+	const mt = new Date(NOW.getTime() - 5_000);
+	utimesSync(badDb, mt, mt);
+
+	const parsed: string[] = [];
+	const provider = createCursorCliProvider({
+		cursorHome,
+		hasBinary: () => true,
+		onFileParse: (p) => parsed.push(p),
+		listProcesses: async () => [
+			{
+				pid: 7400,
+				command: "agent --resume linked-chat",
 				cwd,
 				startedAtMs: NOW.getTime() - 10_000,
 			},
 		],
 	});
-	await provider3.listSessions(NOW);
-	expect(parsed3).toHaveLength(3);
-	parsed3.length = 0;
-	await provider3.listSessions(new Date(NOW.getTime() + 3_000));
-	expect(parsed3).toHaveLength(0);
+
+	const r1 = await provider.listSessions(NOW);
+	expect(r1.sessions[0]?.id).toBe("cursor-cli:7400");
+	expect(r1.sessions[0]?.task).not.toContain("SECRET_OUTSIDE_TASK");
+	expect(parsed).toEqual([badDb]);
+
+	// Second poll without mtime/size change retries failed DB read (not cached)
+	await provider.listSessions(new Date(NOW.getTime() + 3_000));
+	expect(parsed).toEqual([badDb, badDb]);
+});
+
+test("Pass 2 cwd fallback skips processes with an explicitChatId and oversized JSONL reads are bounded", async () => {
+	const cwd = "/work/explicit-test";
+	const hash = workspaceHashForPath(cwd);
+	const matched = matchProcessesToStores(
+		[
+			{
+				pid: 7500,
+				command: "agent --resume nonexistent-chat",
+				cwd,
+				startedAtMs: NOW.getTime() - 5_000,
+			},
+		],
+		[
+			{
+				chatId: "unrelated-chat",
+				workspaceHash: hash,
+				mtimeMs: NOW.getTime() - 1_000,
+				task: "Unrelated session",
+				hasLiveActivity: true,
+			},
+		],
+	);
+	expect(matched.get(7500)).toBeUndefined();
+
+	// Oversized (>4 MiB) JSONL transcript still surfaces head task + tail live activity
+	const root = tempDir();
+	const cursorHome = join(root, ".cursor");
+	const bigCwd = join(root, "big-ws");
+	mkdirSync(bigCwd, { recursive: true });
+	const slug = slugifyProjectPath(bigCwd);
+	const txDir = join(cursorHome, "projects", slug, "agent-transcripts");
+	mkdirSync(txDir, { recursive: true });
+	const bigPath = join(txDir, "big-chat.jsonl");
+	const fillerLine = `${JSON.stringify({ role: "assistant", content: "x".repeat(4000) })}\n`;
+	const filler = fillerLine.repeat(1100); // > 4.4 MiB
+	writeFileSync(
+		bigPath,
+		`${JSON.stringify({ role: "user", content: "Initial big session task" })}\n${filler}${JSON.stringify({ role: "assistant", tool_calls: [{ function: { name: "TailTool" } }] })}\n`,
+	);
+	const mt = new Date(NOW.getTime() - 2_000);
+	utimesSync(bigPath, mt, mt);
+
+	const provider = createCursorCliProvider({
+		cursorHome,
+		hasBinary: () => true,
+		listProcesses: async () => [
+			{
+				pid: 7501,
+				command: "agent --resume big-chat",
+				cwd: bigCwd,
+				startedAtMs: NOW.getTime() - 10_000,
+			},
+		],
+	});
+	const result = await provider.listSessions(NOW);
+	const session = byId(result.sessions, "cursor-cli:7501:big-chat");
+	expect(session.task).toBe("Initial big session task");
+	expect(session.currentActivity).toContain("TailTool");
+});
+
+test("stopSession verifies chatId match and catches thrown killProcessTree and readProcessTable errors", async () => {
+	const root = tempDir();
+	const cursorHome = join(root, ".cursor");
+	const cwd = join(root, "stop-ws");
+	mkdirSync(cwd, { recursive: true });
+	const slug = slugifyProjectPath(cwd);
+	const txDir = join(cursorHome, "projects", slug, "agent-transcripts");
+	mkdirSync(txDir, { recursive: true });
+	const txPath = join(txDir, "real-chat.jsonl");
+	writeFileSync(
+		txPath,
+		JSON.stringify({ role: "user", content: "Stop target task" }),
+	);
+	const mt = new Date(NOW.getTime() - 2_000);
+	utimesSync(txPath, mt, mt);
+
+	const killed: number[] = [];
+	const provider = createCursorCliProvider({
+		cursorHome,
+		hasBinary: () => true,
+		listProcesses: async () => [
+			{
+				pid: 9100,
+				command: "agent --resume real-chat",
+				cwd,
+				startedAtMs: NOW.getTime() - 10_000,
+			},
+		],
+		killProcessTree: async (pid) => {
+			killed.push(pid);
+			return { ok: true, message: `Stopped ${pid}` };
+		},
+	});
+
+	// Mismatched chatId must be refused without calling killProcessTree
+	const mismatch = await provider.stopSession?.("cursor-cli:9100:wrong-chat");
+	expect(mismatch?.ok).toBe(false);
+	expect(mismatch?.message).toContain("mismatch");
+	expect(killed).toEqual([]);
+
+	// Matching chatId succeeds
+	const ok = await provider.stopSession?.("cursor-cli:9100:real-chat");
+	expect(ok?.ok).toBe(true);
+	expect(killed).toEqual([9100]);
+
+	// Thrown killProcessTree returns { ok: false, message } and never rejects
+	const throwingProvider = createCursorCliProvider({
+		cursorHome,
+		hasBinary: () => true,
+		listProcesses: async () => [
+			{
+				pid: 9101,
+				command: "agent",
+				cwd,
+				startedAtMs: NOW.getTime() - 10_000,
+			},
+		],
+		killProcessTree: async () => {
+			throw new Error("kill exploded\nwith newline");
+		},
+	});
+	const caught = await throwingProvider.stopSession?.("cursor-cli:9101");
+	expect(caught?.ok).toBe(false);
+	expect(caught?.message).toContain("kill exploded");
+	expect(hasControlChar(caught?.message)).toBe(false);
+
+	// defaultKillProcessTree catches readProcessTable failure during post-signal polling
+	let readCalls = 0;
+	const pollFail = await defaultKillProcessTree(500, {
+		selfPid: 999,
+		graceMs: 30,
+		pollMs: 10,
+		readProcessTable: () => {
+			readCalls += 1;
+			if (readCalls === 1) {
+				return [
+					{ pid: 500, ppid: 1, pgid: 500, stat: "S" },
+					{ pid: 999, ppid: 1, pgid: 999, stat: "S" },
+				];
+			}
+			throw new Error("ps vanished during poll");
+		},
+		signal: () => {},
+	});
+	expect(pollFail.ok).toBe(false);
+	expect(pollFail.message).toContain("ps vanished during poll");
 });
