@@ -1311,6 +1311,13 @@ describe("portable mutation boundaries", () => {
 		expect(delivery).not.toContain("<runtime-id>");
 	});
 
+	test("the conductor passes the resume argument and relays the handoff brief", () => {
+		expect(delivery).toContain('runtime-manifest.json" [<key-or-id>]');
+		expect(delivery).toMatch(
+			/Non-zero exit[^\n]*stop with the printed reason[^\n]*handoff brief it prints on standard error/,
+		);
+	});
+
 	test("mutating stage skills gate through stage-preflight.ts with the runtime manifest", () => {
 		for (const skill of [execute, addressComments, draft]) {
 			expect(skill).toContain("stage-preflight.ts");

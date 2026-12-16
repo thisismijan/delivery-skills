@@ -39,7 +39,10 @@ import {
 import { credentialState, toolsForProvider } from "./provider-contract";
 import {
 	type CapabilityId,
+	type HostProfile,
+	READ_ONLY_STAGES,
 	type RuntimeManifest,
+	hostProfile,
 	loadRuntimeManifest,
 } from "./runtime-manifest";
 import { safeGitArgv } from "./safe-git";
@@ -81,31 +84,75 @@ export interface DoctorReport {
 	coreReady: boolean;
 	readOnlyReady: boolean;
 	fullLifecycleReady: boolean;
+	profile: HostProfile;
 }
 
 export interface FormatDoctorOptions {
 	onlyUnresolved?: boolean;
 }
 
-export function doctorReadiness(checks: DoctorCheck[]): {
+export function doctorReadiness(
+	checks: DoctorCheck[],
+	declaredProfile?: "read-only",
+): {
 	coreReady: boolean;
 	readOnlyReady: boolean;
 	fullLifecycleReady: boolean;
+	profile: HostProfile;
 } {
 	const readOnlyReady = checks.every((check) => !check.required || check.ok);
 	const bun = checks.find((check) => check.name === "Bun runtime");
 	const mutation = checks.find((check) => check.name === "Mutation guard");
 	const skew = checks.find((check) => check.name === "Constitution skew");
+	const profile: HostProfile =
+		declaredProfile !== "read-only" && (mutation?.ok ?? false)
+			? "full-lifecycle"
+			: "read-only";
 	const fullLifecycleReady =
 		readOnlyReady &&
+		profile === "full-lifecycle" &&
 		(bun?.ok ?? true) &&
-		(mutation?.ok ?? false) &&
 		(skew?.ok ?? true);
 	return {
 		coreReady: readOnlyReady,
 		readOnlyReady,
 		fullLifecycleReady,
+		profile,
 	};
+}
+
+export function hostProfileDoctorCheck(
+	profile: HostProfile,
+	readiness: { readOnlyReady: boolean; fullLifecycleReady: boolean },
+	manifestProfile?: HostProfile,
+): DoctorCheck {
+	if (!readiness.readOnlyReady) {
+		return setup(
+			"Host profile",
+			`${profile} profile is not ready until the required items above pass`,
+		);
+	}
+	if (profile === "full-lifecycle") {
+		return readiness.fullLifecycleReady
+			? ready(
+					"Host profile",
+					"full-lifecycle profile ready; every stage can run",
+				)
+			: setup(
+					"Host profile",
+					"full-lifecycle profile detected; fix the unresolved items above before running mutating stages, and read-only stages still run",
+				);
+	}
+	if (manifestProfile === "full-lifecycle") {
+		return setup(
+			"Host profile",
+			"read-only profile reported because the mutation guard is not verified here, but the runtime manifest still declares an enforced guard, so stage gating allows mutating stages until the Mutation guard item above is fixed",
+		);
+	}
+	return ready(
+		"Host profile",
+		`read-only profile ready; runnable stages: ${[...READ_ONLY_STAGES].join(", ")}; mutating stages need a full-lifecycle host, and stage gating prints a handoff brief for it`,
+	);
 }
 
 type Which = (name: string) => string | null;
@@ -885,7 +932,18 @@ export async function runDoctor(options: {
 		});
 	}
 
-	return { checks, ...doctorReadiness(checks) };
+	const readiness = doctorReadiness(
+		checks,
+		runtime && hostProfile(runtime) === "read-only" ? "read-only" : undefined,
+	);
+	checks.push(
+		hostProfileDoctorCheck(
+			readiness.profile,
+			readiness,
+			runtime ? hostProfile(runtime) : undefined,
+		),
+	);
+	return { checks, ...readiness };
 }
 
 export async function agentSummaryDoctorCheck(options: {
@@ -997,7 +1055,10 @@ export async function mutationGuardDoctorCheck(options: {
 }
 
 export function formatDoctorVerdict(report: DoctorReport): string {
-	const readiness = doctorReadiness(report.checks);
+	const readiness = doctorReadiness(
+		report.checks,
+		report.profile === "read-only" ? "read-only" : undefined,
+	);
 	if (!readiness.readOnlyReady) {
 		return "Read-only lifecycle is not ready. Fix the required items above.";
 	}
@@ -1012,6 +1073,16 @@ export function formatDoctorVerdict(report: DoctorReport): string {
 		(check) => check.name === "Constitution skew",
 	);
 	const parts = ["Read-only lifecycle is available."];
+	if (readiness.profile === "read-only") {
+		const hostProfileCheck = report.checks.find(
+			(check) => check.name === "Host profile",
+		);
+		parts.push(
+			hostProfileCheck && !hostProfileCheck.ok
+				? "Host profile is read-only here, but the runtime manifest declares an enforced guard, so stage gating still allows mutating stages."
+				: "Host profile is read-only; mutating stages need a full-lifecycle host.",
+		);
+	}
 	if (bun && !bun.ok) {
 		parts.push("Install the pinned Bun runtime so gates match package.json.");
 	}

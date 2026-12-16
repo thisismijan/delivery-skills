@@ -182,9 +182,9 @@ State the chosen entry and what it runs in one line, then continue.
    Before a mutating stage (`init`, `draft`, `execute`, `address-comments`, `archive`,
    `auto`, `improve-apply`, `improve-rollback`), run `canStartStage` with the runtime manifest:
    ```
-   bun "${FACTORY_ROOT}/scripts/stage-gating.ts" <stage> "${FACTORY_ROOT}/runtime-manifest.json"
+   bun "${FACTORY_ROOT}/scripts/stage-gating.ts" <stage> "${FACTORY_ROOT}/runtime-manifest.json" [<key-or-id>]
    ```
-   Non-zero exit → stop with the printed reason. A runtime that does not declare an enforceable mutation boundary cannot start mutating stages.
+   Non-zero exit → stop with the printed reason and give the operator the handoff brief it prints on standard error.
    Read-only stages still run.
 
 8. **Record the runtime model inventory.** Read the exact model identifiers the

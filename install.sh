@@ -307,6 +307,20 @@ else
   bun "$root/factory/scripts/runtime-manifest.ts" default --process \
     >"$staging/_factory/runtime-manifest.json"
 fi
+prior_manifest="$skills_dir/_factory/runtime-manifest.json"
+if [[ -f "$prior_manifest" ]] &&
+  grep -Eq '"profile"[[:space:]]*:[[:space:]]*"read-only"' "$prior_manifest"; then
+  profile_manifest="$(mktemp "$staging/_factory/.profile-manifest.XXXXXX")"
+  awk '{ print } /^  "version": 1,$/ && !done { print "  \"profile\": \"read-only\","; done = 1 }' \
+    "$staging/_factory/runtime-manifest.json" >"$profile_manifest"
+  if ! grep -q '"profile": "read-only"' "$profile_manifest"; then
+    rm -f "$profile_manifest"
+    echo "Cannot keep the read-only profile declaration in the new runtime manifest" >&2
+    exit 1
+  fi
+  mv "$profile_manifest" "$staging/_factory/runtime-manifest.json"
+  echo "Kept the read-only profile declaration from the installed runtime manifest"
+fi
 printf '%s\n' "_factory" >>"$managed"
 copy_unmanaged "$skills_dir" "$staging"
 

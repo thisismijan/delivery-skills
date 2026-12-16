@@ -1,0 +1,14 @@
+{
+  "workItemKey": "DSK-1",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/runtime-manifest.ts",
+    "factory/scripts/stage-gating.ts",
+    "factory/scripts/stage-preflight.ts",
+    "factory/scripts/doctor.ts",
+    "skills/delivery/SKILL.md",
+    "factory/skill-size-ceilings.json",
+    "docs/reference.md",
+    "install.sh"
+  ]
+}

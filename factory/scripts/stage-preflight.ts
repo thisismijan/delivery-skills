@@ -9,7 +9,7 @@ import {
 	loadConstitution,
 	parseFrozenRunContract,
 } from "./sdlc-constitution";
-import { canStartStage } from "./stage-gating";
+import { type HandoffBrief, canStartStage } from "./stage-gating";
 import { SafePathSegment } from "./task-profile";
 import { describeSelection, workItemSelectionStatus } from "./work-item-config";
 
@@ -40,6 +40,7 @@ export interface StagePreflightResult {
 	stage: string;
 	checks: PreflightCheck[];
 	failures: string[];
+	handoff?: HandoffBrief;
 }
 
 export interface StagePreflightArgs {
@@ -128,12 +129,20 @@ function checkConstitution(factoryRoot: string): {
 async function checkMutationGate(options: StagePreflightArgs): Promise<{
 	check: PreflightCheck;
 	runtime?: RuntimeManifest;
+	handoff?: HandoffBrief;
 }> {
 	try {
 		const runtime = await loadRuntimeManifest(options.manifestPath);
-		const result = canStartStage({ stage: options.stage, runtime });
+		const key = options.ticketKey;
+		const result = canStartStage({
+			stage: options.stage,
+			runtime,
+			args:
+				WORK_ITEM_STAGES.has(options.stage) && key !== undefined ? [key] : [],
+		});
 		return {
 			runtime,
+			...(result.handoff ? { handoff: result.handoff } : {}),
 			check: result.allowed
 				? outcome("mutationGate", "passed", `stage ${options.stage} may start`)
 				: outcome(
@@ -236,7 +245,11 @@ export async function runStagePreflight(
 	const { check: constitutionCheck, constitution } = checkConstitution(
 		options.factoryRoot ?? defaultFactoryRoot(),
 	);
-	const { check: gateCheck, runtime } = await checkMutationGate(options);
+	const {
+		check: gateCheck,
+		runtime,
+		handoff,
+	} = await checkMutationGate(options);
 	const checks = [
 		constitutionCheck,
 		gateCheck,
@@ -250,6 +263,7 @@ export async function runStagePreflight(
 		failures: checks
 			.filter((check) => !check.ok)
 			.map((check) => `${check.id}: ${check.detail}`),
+		...(handoff ? { handoff } : {}),
 	};
 }
 
@@ -265,5 +279,6 @@ if (import.meta.main) {
 	}
 	const result = await runStagePreflight(args);
 	console.log(JSON.stringify(result));
+	if (result.handoff) console.error(result.handoff.brief);
 	process.exit(result.ok ? 0 : 1);
 }

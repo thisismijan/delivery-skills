@@ -5,6 +5,7 @@ import {
 	advertisedModels,
 	capabilityResult,
 	defaultRuntimeManifest,
+	hostProfile,
 	lookupCapability,
 	missingCapabilitiesForStage,
 	missingCapability,
@@ -430,5 +431,54 @@ describe("runtime manifest adapter identity", () => {
 			/conflicting runtime adapters: base 'cursor' and overlay 'claude-code'/,
 		);
 		expect(() => overlayRuntimeManifest(claude, cursor)).toThrow(/adapter/);
+	});
+});
+
+describe("host profile classification", () => {
+	test("a manifest without an enforced guard is read-only", () => {
+		expect(
+			hostProfile(manifest({ "mutation.guard": mutation("unenforced") })),
+		).toBe("read-only");
+		expect(
+			hostProfile(manifest({ "mutation.guard": mutation("unknown") })),
+		).toBe("read-only");
+		expect(hostProfile(manifest({}))).toBe("read-only");
+		expect(hostProfile(defaultRuntimeManifest(true))).toBe("read-only");
+	});
+
+	test("a declared read-only profile wins over an enforced guard", () => {
+		const declared = parseRuntimeManifest({
+			version: 1,
+			profile: "read-only",
+			capabilities: { "mutation.guard": mutation("enforced") },
+		});
+		expect(declared.profile).toBe("read-only");
+		expect(hostProfile(declared)).toBe("read-only");
+	});
+
+	test("an enforced guard without a declaration is full-lifecycle", () => {
+		expect(
+			hostProfile(manifest({ "mutation.guard": mutation("enforced") })),
+		).toBe("full-lifecycle");
+	});
+
+	test("an unsupported profile declaration is rejected", () => {
+		for (const profile of ["full-lifecycle", "admin", "", 1]) {
+			expect(() =>
+				parseRuntimeManifest({ version: 1, profile, capabilities: {} }),
+			).toThrow();
+		}
+	});
+
+	test("an overlay keeps a declared profile from either side", () => {
+		const base = parseRuntimeManifest({
+			version: 1,
+			profile: "read-only",
+			capabilities: { "mutation.guard": mutation("enforced") },
+		});
+		const plain = manifest({ "mutation.guard": mutation("enforced") });
+		expect(overlayRuntimeManifest(base, plain).profile).toBe("read-only");
+		expect(overlayRuntimeManifest(plain, base).profile).toBe("read-only");
+		expect(overlayRuntimeManifest(plain, plain).profile).toBeUndefined();
 	});
 });

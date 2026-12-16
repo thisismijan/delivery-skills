@@ -444,7 +444,10 @@ verifies the live SDLC constitution, runs `canStartStage` against the runtime
 manifest, validates the run contract given by `--contract` (or found by
 `--run-id` under the state root, skipped when absent), and for `draft`,
 `execute`, and `address-comments` requires a confirmed work-item provider. It
-prints one JSON object with `ok`, `stage`, `checks`, and `failures`. Exit 0
+prints one JSON object with `ok`, `stage`, `checks`, and `failures`. When a
+read-only host refuses a stage, the object also carries a `handoff` field with
+the resume command and the brief, and the brief is printed on standard error.
+Exit 0
 means every check passed, exit 1 means a check failed and the stage must stop,
 and exit 2 means invalid arguments. It does not replace
 `conductor-bootstrap.ts`.
@@ -830,6 +833,11 @@ packet; an empty diff file fails, because a review needs the complete diff.
 The optional `adapter` field names the adapter chosen with
 `install.sh --adapter <name>` and is left out when none was chosen.
 
+The optional `profile` field accepts only `read-only`. It marks a host as
+read-only even when its mutation guard is enforced. No value can raise a host
+to full lifecycle; only a verified mutation guard does that. A reinstall with
+`install.sh` or `adapters/sync-hosts.sh` keeps the declaration.
+
 `usage.read` is optional. Cursor, Claude Code, and Codex list it with
 `available: false` until a host can fill it in. When it is unavailable, spend
 recording falls back to a labelled dispatch estimate, and an `enforce` budget
@@ -1058,3 +1066,27 @@ separate verdict: pinned Bun, a verified denial hook, and no constitution skew
 against active `.delivery/runs/*.run-contract.json` files. Optional provider
 and OpenSpec gaps do not fail read-only readiness. Init reprints only
 unresolved checks after it writes configuration.
+
+Doctor names one **host profile**. A host is `full-lifecycle` when its mutation
+guard check passes and its manifest does not declare `read-only`. Every other
+host is `read-only`. A `read-only` host is a ready host, not a broken install:
+the `Host profile` check lists the read-only stages it can run, and the verdict
+says that mutating stages need a full-lifecycle host. The mutation guard check
+and its adapter remedies are unchanged. Doctor also verifies the live hook, but
+stage gating reads only the manifest. When the manifest declares an enforced
+guard and the live hook is missing, doctor reports `read-only`, the `Host
+profile` item needs setup, and stage gating still allows mutating stages until
+the `Mutation guard` item passes.
+
+`bun "$FACTORY_ROOT/scripts/stage-gating.ts" <stage> <runtime-manifest.json>
+[resume-arg...]` applies the same profile. It allows every read-only stage on a
+`read-only` host. For a mutating stage it exits 1 with the usual JSON line on
+standard output and prints a handoff brief on standard error: the exact resume
+command (for example `/delivery execute ABC-1`) to paste on a full-lifecycle
+host, the doctor command that confirms that host's profile, and the stages that
+still run here. A resume argument is printed only when the stage's entry accepts it: one
+key or id of letters, digits, `.`, `_`, and `-` for `draft`, `execute`, and
+`address-comments`; letters, digits, and `-` for `archive`; lowercase letters,
+digits, and `-` for `improve-apply` and `improve-rollback`; safe tokens for
+`auto` and `land`; none for `init`. Any other argument is left out and the
+brief shows the placeholder, and an allowed stage ignores resume arguments.
