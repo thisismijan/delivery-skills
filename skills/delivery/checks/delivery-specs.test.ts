@@ -588,6 +588,106 @@ describe("human decision context", () => {
 		);
 	});
 
+	describe("structured choice widgets", () => {
+		const choosePhase = brief.split("**After they choose.**")[0] ?? "";
+		const afterChoose = brief.split("**After they choose.**")[1] ?? "";
+		const asyncAnswers = readFileSync(
+			join(ROOT, "reference", "async-answers.md"),
+			"utf8",
+		);
+		const flat = (text: string) => text.replace(/\s+/g, " ");
+
+		test("the choose phase permits a host-native structured choice widget", () => {
+			expect(flat(choosePhase)).toMatch(
+				/host offers a native structured choice widget, you may use it/i,
+			);
+			expect(flat(choosePhase)).toMatch(
+				/present the options and carry the (one )?final question/i,
+			);
+		});
+
+		test("no preference signal appears in the widget or the surrounding prose before the pick", () => {
+			const rule = flat(choosePhase);
+			expect(rule).toMatch(/binds the widget and the prose around it equally/i);
+			for (const signal of [
+				/no recommendation label/i,
+				/no default or pre-selected option/i,
+				/no visual highlight/i,
+				/no ordering or wording that implies a preference/i,
+				/no leading confirmation wording/i,
+			]) {
+				expect([signal.source, signal.test(rule)]).toEqual([
+					signal.source,
+					true,
+				]);
+			}
+			expect(rule).toMatch(/question that "yes" accepts/i);
+			expect(rule).toMatch(/describe every option with the same fields/i);
+			expect(rule).toMatch(/before the operator submits a choice/i);
+		});
+
+		test("the choose phase has no instruction that sets or marks a preference", () => {
+			expect(flat(choosePhase)).not.toMatch(
+				/pre-?select the|mark (it|the option|one)[^.]*(recommended|default)|default to /i,
+			);
+		});
+
+		test("the follow-up turn has no instruction to record a widget pick on arrival", () => {
+			expect(afterChoose).not.toMatch(
+				/record[^.]*(as soon as|on submission|when submitted|immediately)/i,
+			);
+		});
+
+		test("a widget that forces a default, highlight, or label falls back to a plain list", () => {
+			expect(flat(choosePhase)).toMatch(
+				/forces a default, a highlight, or a recommended label[^.]*plain numbered list/i,
+			);
+		});
+
+		test("a widget submission is a pick that the follow-up turn reveals and offers to keep or switch", () => {
+			const rule = flat(afterChoose);
+			expect(rule).toMatch(
+				/widget submission is the operator's pick, not the settled choice/i,
+			);
+			expect(rule).toMatch(
+				/withheld recommendation, its assumptions, and what would change it/i,
+			);
+			expect(rule).toMatch(/offer keep or switch/i);
+			expect(rule).toMatch(/neither answer marked as a default/i);
+			expect(rule).toMatch(
+				/widget pick still waits for its keep or switch answer/i,
+			);
+		});
+
+		test("a widget pick is recorded only after keep or switch is answered", () => {
+			const rule = flat(afterChoose);
+			expect(rule).toMatch(
+				/record a widget pick as the settled choice only after the operator answers keep or switch/i,
+			);
+			const offer = rule.search(/offer keep or switch/i);
+			const gate = rule.search(
+				/only after the operator answers keep or switch/i,
+			);
+			const record = rule.indexOf("Record the settled choice: the question");
+			expect(offer).toBeGreaterThanOrEqual(0);
+			expect(gate).toBeGreaterThan(offer);
+			expect(record).toBeGreaterThan(gate);
+		});
+
+		test("asynchronous answers follow the same two-turn widget rule", () => {
+			const rule = flat(asyncAnswers);
+			expect(rule).toMatch(/structured choice widget/i);
+			expect(rule).toMatch(/no preference signal before the pick/i);
+			expect(rule).toMatch(/keep or switch after/i);
+			expect(asyncAnswers).toContain("decision-brief.md");
+		});
+
+		test("the brief uses no em or en dash", () => {
+			expect(brief).not.toMatch(/[\u2013\u2014]/);
+			expect(asyncAnswers).not.toMatch(/[\u2013\u2014]/);
+		});
+	});
+
 	test("DSA and system-design lenses teach only material differences", () => {
 		expect(brief).toContain("### DSA lens");
 		expect(brief).toMatch(/data structures/i);
@@ -2758,7 +2858,7 @@ describe("discovery readiness and baseline", () => {
 		);
 		expect(step).toMatch(/judgment/i);
 		expect(step.search(/solution-shape check/i)).toBeLessThan(
-			step.search(/Recommend one/i),
+			step.search(/reveal your recommendation/i),
 		);
 	});
 

@@ -173,8 +173,8 @@ tree, say they need committing; do not commit them.
 Read-only. Read the ledger and the real state, then report:
 
 - Every key with its status tag.
-- Every decision waiting on the operator: the options, a recommendation, and
-  what happens if nobody answers.
+- Every decision waiting on the operator: the options and what happens if
+  nobody answers. Show no recommendation before they choose.
 - The next command for each open key, from `reference/next-step-table.md`.
 - Every kept worker worktree that still exists, with the reasons recorded
   when it was kept.

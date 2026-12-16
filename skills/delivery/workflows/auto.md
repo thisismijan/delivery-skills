@@ -189,8 +189,8 @@ to go on to the next step.
 When an escalated choice has two or more viable product, recovery,
 risk-response, or improvement options, follow `SKILL.md`'s **Human decision
 brief**: options and trade-offs with no recommendation, then the withheld
-recommendation after they answer, with a chance to change. Name the option
-they should pick; do not word the question so that "yes" accepts a hidden
+recommendation after they answer, with a chance to change. Name every option
+they can pick; do not word the question so that "yes" accepts a hidden
 pick. Contradictory or unattributable recovery evidence remains a stop, not an
 option. Record the settled choice in the ledger. Agent-owned decisions go in
 the same log without asking.

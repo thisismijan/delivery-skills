@@ -1,0 +1,16 @@
+{
+  "workItemKey": "DSK-10",
+  "complexitySignal": "low",
+  "affectedAreas": [
+    "skills/delivery/reference/decision-brief.md",
+    "skills/delivery/reference/async-answers.md",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "factory/scripts/workflow-contracts.test.ts",
+    "docs/workflow.md",
+    "skills/delivery/reference/entries.md",
+    "skills/delivery/reference/work-item-choice.md",
+    "skills/delivery/workflows/auto.md",
+    "skills/delivery/workflows/discovery.md",
+    "skills/delivery/workflows/improve.md"
+  ]
+}

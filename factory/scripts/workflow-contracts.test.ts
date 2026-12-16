@@ -40,6 +40,7 @@ import {
 	PROVIDER_NATIVE_FORGE_PATTERN,
 	RetryForgePipelineInput,
 } from "./forge-provider";
+import { isInGenericBoundary, scanText } from "./generic-boundary";
 import {
 	CHALLENGE_LABELS,
 	CHALLENGE_MARKER,
@@ -114,6 +115,12 @@ import {
 	SKILL_QUALITY_CHECK_INVOCATION,
 	workflowQualityIssues,
 } from "./skill-quality";
+import {
+	COLD_START_PATHS,
+	currentSizes,
+	readCeilings,
+	skillSizeIssues,
+} from "./skill-size";
 import { loadFixtures, workflowMismatches } from "./trajectory-check";
 import { MAX_DERIVED_ACCEPTANCE_CRITERIA } from "./verdicts";
 import { MAX_ENVELOPE_BYTES, MAX_SUMMARY_BYTES } from "./worker-result-bounds";
@@ -657,6 +664,93 @@ describe("context-rich human decisions", () => {
 		expect(draftSpecAuthoringCases).toMatch(/Do not invent differences/i);
 		expect(mrReview).toMatch(/three choices:.*Human\s+decision brief/is);
 		expect(mrReview).toMatch(/no material DSA or\s+system-design difference/i);
+	});
+});
+
+describe("two-turn structured choice widget rule", () => {
+	const rawBrief = deliveryRef("decision-brief.md");
+	const [chooseRaw = "", afterRaw = ""] = rawBrief.split(
+		"**After they choose.**",
+	);
+	const asyncAnswers = plain(deliveryRef("async-answers.md"));
+
+	test("the conductor, grooming, and async answers all route a choice through the brief", () => {
+		expect(delivery).toContain("read and follow `reference/decision-brief.md`");
+		expect(groom).toMatch(/Human decision brief/);
+		expect(asyncAnswers).toContain("decision-brief.md");
+		expect(asyncAnswers).toMatch(/structured choice widget/i);
+	});
+
+	test("the brief permits widgets in the choose phase and forbids every pre-pick preference signal", () => {
+		const choose = plain(chooseRaw);
+		expect(chooseRaw).toContain("**Choose:**");
+		expect(afterRaw).not.toBe("");
+		expect(choose).toMatch(/native structured choice widget, you may use it/i);
+		for (const forbidden of [
+			/no recommendation label/i,
+			/no default or pre-selected option/i,
+			/no visual highlight/i,
+			/no leading confirmation wording/i,
+		]) {
+			expect([forbidden.source, forbidden.test(choose)]).toEqual([
+				forbidden.source,
+				true,
+			]);
+		}
+		expect(chooseRaw).not.toContain("**Recommendation:**");
+	});
+
+	test("no other workflow text shows a recommendation or names a preferred option before the pick", () => {
+		const entries = plain(deliveryRef("entries.md"));
+		expect(entries).toMatch(
+			/decision waiting on the operator: the options and what happens if nobody answers\. Show no recommendation before they choose/i,
+		);
+		const choice = plain(deliveryRef("work-item-choice.md"));
+		expect(choice).toMatch(
+			/with no recommendation, and ask the operator to choose one/i,
+		);
+		expect(choice).toMatch(
+			/After they choose, reveal the recommendation[^.]*offer keep or switch/i,
+		);
+		expect(choice).not.toMatch(/recommend based on|confirm one/i);
+		const discoveryText = plain(
+			read("../skills/delivery/workflows/discovery.md"),
+		);
+		expect(discoveryText).toMatch(
+			/After they choose, reveal your recommendation/i,
+		);
+		expect(discoveryText).not.toMatch(/5\. Recommend one/i);
+		const improve = plain(read("../skills/delivery/workflows/improve.md"));
+		expect(improve).toMatch(
+			/Choose for <candidate> on baseline <hash>\s*: apply, reject, or leave\s*>?\s*pending\?/i,
+		);
+		expect(improve).not.toMatch(/Recommended: yes/i);
+		expect(plain(auto)).toMatch(/Name every option they can pick/i);
+		expect(plain(auto)).not.toMatch(/option they should pick/i);
+	});
+
+	test("the reveal turn comes before the settled choice is recorded", () => {
+		const after = plain(afterRaw);
+		const reveal = after.search(/withheld recommendation, its assumptions/i);
+		const keepOrSwitch = after.search(/offer keep or switch/i);
+		const record = after.search(
+			/only after the operator answers keep or switch/i,
+		);
+		expect(reveal).toBeGreaterThanOrEqual(0);
+		expect(keepOrSwitch).toBeGreaterThan(reveal);
+		expect(record).toBeGreaterThan(keepOrSwitch);
+	});
+
+	test("the widget rule keeps every size ceiling and the generic boundary", () => {
+		expect(skillSizeIssues(readCeilings(), currentSizes())).toEqual([]);
+		for (const path of ["decision-brief.md", "async-answers.md"]) {
+			const rel = `skills/delivery/reference/${path}`;
+			expect(isInGenericBoundary(rel)).toBe(true);
+			expect(scanText(deliveryRef(path), rel)).toEqual([]);
+		}
+		expect(Object.values(COLD_START_PATHS).flat()).not.toContain(
+			"skills/delivery/reference/decision-brief.md",
+		);
 	});
 });
 

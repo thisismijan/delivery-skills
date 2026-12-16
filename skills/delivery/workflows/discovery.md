@@ -95,8 +95,8 @@ Do this step only if more than one direction is still credible.
 4. Present those directions through `SKILL.md`'s **Human decision brief**,
    including the relevant DSA and system-design lenses and the result of the
    solution-shape check.
-5. Recommend one and say why the others lost, what the recommendation assumes,
-   and what evidence would change it.
+5. After they choose, reveal your recommendation, why the others lost, its
+   assumptions, and what would change it.
 
 ### 5. Check the size
 

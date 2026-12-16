@@ -374,8 +374,15 @@ never a gate: it changes no verdict, ticket, or ledger entry.
 - Tracker status transitions (open, close, done)
 
 When two options are viable, delivery presents a decision brief: context,
-pros/cons, DSA and system-design notes, and a recommendation. Ask for a missing
-fact directly; do not invent a false choice.
+pros/cons, DSA and system-design notes, and a recommendation that stays
+withheld until you choose. A host may carry the options in a native clickable
+choice widget, but before you pick, the widget and the prose around it show no
+recommended label, default or pre-selected option, highlight, or leading
+confirmation wording. After you pick, delivery reveals its recommendation, the
+assumptions, and what would change it. After a widget pick, or a pick that differs
+from its recommendation, it asks whether you keep or switch and records the
+choice only after you answer. Ask for a
+missing fact directly; do not invent a false choice.
 
 Pipeline waits use host event subscriptions when available and otherwise end
 the turn with one resume command. Delivery never sleeps or repeatedly polls.

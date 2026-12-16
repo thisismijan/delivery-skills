@@ -40,6 +40,16 @@ Do not include a recommendation, a preferred option, or wording that "yes"
 accepts your pick. Hold that judgment until after they answer. Ask exactly one
 final question.
 
+When the host offers a native structured choice widget, you may use it to
+present the options and carry the final question. The two-turn rule binds the
+widget and the prose around it equally. Before the operator submits a choice,
+show no recommendation label, no default or pre-selected option, no visual
+highlight, no ordering or wording that implies a preference, and no leading
+confirmation wording such as a question that "yes" accepts. Describe every
+option with the same fields. When the host widget forces a default, a
+highlight, or a recommended label, use a plain numbered list of options
+instead.
+
 ```markdown
 ## Decision: <what must be chosen>
 **Why now:** <why work cannot safely continue without this choice>
@@ -79,7 +89,12 @@ difference" with the actual discriminator.>
 ```
 
 **After they choose.** Reveal the withheld recommendation and why. Give them a
-chance to change.
+chance to change. A widget submission is the operator's pick, not the settled
+choice. Send this follow-up turn first: the withheld recommendation, its
+assumptions, and what would change it, then offer keep or switch. That question
+may be a widget too, with neither answer marked as a default. Record a
+widget pick as the settled choice only after the operator answers keep or
+switch.
 
 ```markdown
 ## Your choice: <the option they picked>
@@ -89,7 +104,8 @@ chance to change.
 ```
 
 If they picked the same option, say so, explain the reason in one or two
-sentences, and continue unless they ask to switch. If they picked a different
+sentences, and continue unless they ask to switch; a widget pick still waits for
+its keep or switch answer. If they picked a different
 option, explain the disagreement without talking down to them, then wait for
 keep or switch. If evidence does not support a strong preference, say the
 recommendation is weak and name the missing evidence or value judgment that
