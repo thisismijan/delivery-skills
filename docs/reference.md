@@ -100,6 +100,7 @@ bun "$FACTORY_ROOT/scripts/look-away-metrics.ts" <state-root> <run-id>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" <repoRoot> <ledger.md>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" trends <repoRoot>
 bun "$FACTORY_ROOT/scripts/sessions.ts" inspect [repo-root] [run-id-or-key] [--stage <stage>] [--all] [--json]
+bun "$FACTORY_ROOT/scripts/sessions.ts" evaluate [repo-root] [run-id-or-key] [--stage <stage>] [--all] [--json]
 bun "$FACTORY_ROOT/scripts/sessions.ts" start <repo-root> <run-id> --stage <stage> --subagent <name> --model <model-id> [--tier <fast|standard|frontier>] [--key <KEY>] [--id <dispatch-id>] [--session <session-id>] [--host <host>] [--manifest <runtime-manifest.json>] [--note <text>]
 bun "$FACTORY_ROOT/scripts/sessions.ts" finish <repo-root> <run-id> <dispatch-id> [--status <completed|failed|stopped>] [--usage <usage.json>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>] [--wall-time-ms <n>] [--note <text>]
 bun "$FACTORY_ROOT/scripts/sessions.ts" record <repo-root> <run-id> <record.json>
@@ -187,7 +188,10 @@ breaks down spawned subagents, models, wall time, cost, and measured tokens by
 SDLC stage, by model, and by subagent, labelling unmeasured dispatches as
 `not measured` and never estimating missing token counts. Pass `--json` for
 structured output, `--stage <stage>` to filter to one SDLC stage, or `--all` to
-include completed runs.
+include completed runs. `evaluate` runs during retro (step 11b) and evaluates
+each stage's models against expected subagent tiers, capability floors, routing
+outcomes, review family diversity, token concentration, and stage rework
+signals without editing configuration or estimating unmeasured tokens.
 
 Three habits keep that output small:
 

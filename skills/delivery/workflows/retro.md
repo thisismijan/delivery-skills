@@ -39,6 +39,9 @@ read is recorded as a gap.
   pick, the withheld recommendation, and whether they differed.
 - The factory's record of the run: stage results, gate failures, holdout
   verdicts, escalations, reruns, and continues.
+- Session dispatch logs under `.delivery/runs/<run-id>/sessions/` (plus any
+  routing observations and review lens model records), read via
+  `scripts/sessions.ts`.
 - The MR: review threads, which findings were acted on and which were dismissed,
   address-comments rounds, and commits pushed after the first review.
 - The readiness brief and the post-merge verify result.
@@ -336,11 +339,51 @@ runbooks, or `openspec/specs/`, and creates no work item for a candidate. Each
 accepted candidate becomes its own ticket or MR through the normal process, in a
 later session.
 
+### 11b. Evaluate session models by stage
+
+Run `bun "${FACTORY_ROOT}/scripts/sessions.ts" evaluate <repoRoot> <run-id-or-key>`
+using the run id from the ledger for an epic retro, or the ticket key for a
+single-ticket retro. It is read-only. It inspects the session dispatch records,
+routing observations, review lens model records, and stage rework artifacts for
+the scope and evaluates how each model performed for the SDLC stage it served.
+
+Present it in plain words, with no field names:
+
+- **Models used per stage.** For every SDLC stage with recorded dispatches,
+  list the subagents spawned, the models and capability tiers used, dispatch
+  counts and statuses, measured tokens and share of run tokens, cost, and wall
+  time. Say any unmeasured stage or dispatch was not measured, and never
+  estimate a token figure. When no session dispatches were recorded for the
+  scope, say so plainly and skip the evaluation without inventing figures.
+- **Stage fit evaluation.** Review each finding the script prints alongside the
+  corrections from step 5:
+  - **Capability floor breaches.** Flag any role with a required capability
+    floor (such as holdout review, approach challenge, first-pass review, or
+    parallel review lenses) that ran below its required tier.
+  - **Rework versus model tier.** Separate stages where a lower-tier model hit
+    failures, escalations, or repeated rework (candidate for justified
+    escalation) from stages where a frontier model still hit rework (signals a
+    spec, test seam, packet, or check problem rather than the model).
+  - **Over-provisioning candidates.** Note standard-default roles that ran
+    cleanly on frontier outside a max-level run, or clean dispatches with a
+    cheaper shadow recommendation and no safety floor. A cheaper model is a
+    candidate only: it needs a paired benchmark first and may never lower a
+    safety floor or weaken a gate, review, or holdout.
+  - **Review diversity and spend concentration.** Note review runs where every
+    seat used a single model family, and any stage and model pair that used half
+    or more of the run's measured tokens.
+
+Any model or routing change becomes a proposal through steps 7 and 8 like any
+other. Retro never edits model catalogues, model overrides, or routing policy in
+this session. When the script fails, report the session model evaluation as not
+reviewed, with its message, and carry on.
+
 ### 12. Present
 
 Show the look-away figures from step 10 and the token cost from step 11 first,
 then the SOP and spec sync candidates from step 11a, or the statement that none
-were found, then list proposals most severe first: production regressions first, then by how
+were found, then the stage-by-stage session and model evaluation from step 11b,
+then list proposals most severe first: production regressions first, then by how
 many corrections each would have prevented. For each, give the class, its
 occurrences, the fix level, the proof, the target, and the cost.
 
@@ -378,6 +421,8 @@ and not installation.
 - Lessons: one line per token-cost finding presented, with its decision.
 - Lessons: one line per SOP and spec sync candidate presented, with its source
   link, suggested target, and decision.
+- Lessons: one line per stage model evaluation finding presented, with its
+  decision.
 - Keys: status `[retro done]` for every key in scope that had finished.
 
 ## Terminal stops
@@ -398,3 +443,5 @@ and not installation.
 - Attribute a mistake to a person. Classes describe the environment.
 - Propose a check you cannot show would have failed on a real past case.
 - Trade a gate, a review, a holdout, or a quality check for a token saving.
+- Edit model catalogues, model overrides, or routing policy during retro, or
+  adopt a cheaper model without a paired benchmark.

@@ -2943,6 +2943,61 @@ describe("SOP and spec sync in retro", () => {
 	});
 });
 
+describe("session model evaluation in retro", () => {
+	const retro = spec("retro.md");
+	const heading = "### 11b. Evaluate session models by stage";
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	function evalStep(): string {
+		return flat(section(retro, heading));
+	}
+
+	test("the step sits after step 11a and before Present without changing numbered steps 1..12", () => {
+		expect(retro).toContain(heading);
+		expect(retro.indexOf(heading)).toBeGreaterThan(
+			retro.indexOf("### 11a. Sync SOPs and specs"),
+		);
+		expect(retro.indexOf(heading)).toBeLessThan(
+			retro.indexOf("### 12. Present"),
+		);
+	});
+
+	test("it runs sessions.ts evaluate read-only and evaluates models per SDLC stage honestly", () => {
+		const step = evalStep();
+		expect(step).toContain(
+			'bun "${FACTORY_ROOT}/scripts/sessions.ts" evaluate <repoRoot> <run-id-or-key>',
+		);
+		expect(step).toMatch(/read-only/i);
+		expect(step).toContain("**Models used per stage.**");
+		expect(step).toContain("**Stage fit evaluation.**");
+		expect(step).toMatch(/never estimate a token figure/i);
+		expect(step).toMatch(/no session dispatches were recorded/i);
+		expect(step).toMatch(/capability floor/i);
+		expect(step).toMatch(/paired benchmark/i);
+		expect(step).toMatch(/single model family/i);
+	});
+
+	test("it never edits model catalogues or routing policy during retro", () => {
+		const step = evalStep();
+		expect(step).toMatch(
+			/never edits? model catalogues, model overrides, or routing policy/i,
+		);
+		const never = flat(section(retro, "## Never"));
+		expect(never).toMatch(
+			/Edit model catalogues, model overrides, or routing policy during retro/,
+		);
+	});
+
+	test("the stage model evaluation reaches the operator through Present and the ledger", () => {
+		expect(flat(section(retro, "### 12. Present"))).toMatch(
+			/stage-by-stage session and model evaluation from step 11b/i,
+		);
+		expect(flat(section(retro, "## Ledger writes"))).toMatch(
+			/stage model evaluation finding/i,
+		);
+	});
+});
+
 describe("conditional on-demand references for auto, ledger, and conductor", () => {
 	test("auto.md keeps Start, The loop, and Error recovery inline and points to fan-out and land references without duplicating moved commands", () => {
 		expect(section(AUTO, "## Start").length).toBeGreaterThan(100);
