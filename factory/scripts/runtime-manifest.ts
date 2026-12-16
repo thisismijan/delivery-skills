@@ -27,6 +27,9 @@ export const MutationEnforcement = z.enum([
 ]);
 export type MutationEnforcement = z.infer<typeof MutationEnforcement>;
 
+export const HOST_PROFILES = ["read-only", "full-lifecycle"] as const;
+export type HostProfile = (typeof HOST_PROFILES)[number];
+
 export const HOST_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const HostId = z.string().regex(HOST_ID_PATTERN);
 
@@ -58,6 +61,9 @@ export const RuntimeManifest = z
 	.object({
 		version: z.literal(RUNTIME_MANIFEST_VERSION),
 		adapter: HostId.optional(),
+		// Only a downgrade can be declared: a host reaches full-lifecycle by a
+		// verified mutation guard and by nothing else.
+		profile: z.literal("read-only").optional(),
 		capabilities: z.record(CapabilityId, CapabilityDescriptor),
 	})
 	.strict()
@@ -134,9 +140,11 @@ export function overlayRuntimeManifest(
 		);
 	}
 	const adapter = overlay.adapter ?? base.adapter;
+	const profile = overlay.profile ?? base.profile;
 	return RuntimeManifest.parse({
 		version: RUNTIME_MANIFEST_VERSION,
 		...(adapter !== undefined ? { adapter } : {}),
+		...(profile !== undefined ? { profile } : {}),
 		capabilities: {
 			...base.capabilities,
 			...overlay.capabilities,
@@ -226,6 +234,13 @@ export function lookupCapability(
 	id: CapabilityId,
 ): CapabilityDescriptor | undefined {
 	return runtime.capabilities[id];
+}
+
+export function hostProfile(runtime: RuntimeManifest): HostProfile {
+	if (runtime.profile === "read-only") return "read-only";
+	return capabilitySatisfied(runtime, "mutation.guard")
+		? "full-lifecycle"
+		: "read-only";
 }
 
 export function missingCapability(id: CapabilityId): MissingCapability {

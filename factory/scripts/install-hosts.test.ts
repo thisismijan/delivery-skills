@@ -327,3 +327,58 @@ test("the installer avoids syntax macOS bash 3.2 cannot parse", async () => {
 		}
 	}
 });
+
+test("a reinstall keeps a read-only profile declaration in the runtime manifest", async () => {
+	const root = await mkdtemp(join(tmpdir(), "delivery-profile-"));
+	try {
+		const skills = join(root, "skills");
+		const install = async () => {
+			const proc = Bun.spawn(
+				["bash", genericInstaller, "--skills-dir", skills],
+				{
+					cwd: rootDir,
+					env: { ...process.env, DELIVERY_INSTALL_SKIP_BUN: "1" },
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			const [stdout, stderr, exitCode] = await Promise.all([
+				new Response(proc.stdout).text(),
+				new Response(proc.stderr).text(),
+				proc.exited,
+			]);
+			return { stdout, stderr, exitCode };
+		};
+		const manifestPath = join(skills, "_factory", "runtime-manifest.json");
+
+		const first = await install();
+		expect(first.exitCode).toBe(0);
+		const fresh = JSON.parse(await readFile(manifestPath, "utf8")) as {
+			profile?: string;
+			capabilities?: unknown;
+		};
+		expect(fresh.profile).toBeUndefined();
+
+		const edited = { ...fresh, profile: "read-only" };
+		await writeFile(manifestPath, `${JSON.stringify(edited, null, 2)}\n`);
+		const second = await install();
+		expect(second.exitCode).toBe(0);
+		expect(second.stdout).toContain("read-only profile declaration");
+		const kept = JSON.parse(await readFile(manifestPath, "utf8")) as {
+			profile?: string;
+			capabilities?: unknown;
+		};
+		expect(kept.profile).toBe("read-only");
+		expect(kept.capabilities).toEqual(fresh.capabilities);
+
+		await writeFile(manifestPath, `${JSON.stringify(fresh, null, 2)}\n`);
+		const third = await install();
+		expect(third.exitCode).toBe(0);
+		const cleared = JSON.parse(await readFile(manifestPath, "utf8")) as {
+			profile?: string;
+		};
+		expect(cleared.profile).toBeUndefined();
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});

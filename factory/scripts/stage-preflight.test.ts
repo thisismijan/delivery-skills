@@ -420,6 +420,27 @@ for (const mode of ["module", "cli"] as const) {
 			}
 		});
 
+		test("a read-only host refusal carries a handoff naming the ticket and an allowed stage carries none", async () => {
+			await withWorkspace({ enforcement: "unenforced" }, async (workspace) => {
+				const refused = await preflight(mode, workspace, "execute", {
+					ticket: "LOCAL-3",
+				});
+				expectFailClosed(refused, ["mutationGate"]);
+				expect(refused.result.handoff?.resumeCommand).toBe(
+					"/delivery execute LOCAL-3",
+				);
+				const readOnly = await preflight(mode, workspace, "groom");
+				expect(readOnly.result.ok).toBe(true);
+				expect(readOnly.result.handoff).toBeUndefined();
+			});
+			await withWorkspace({ enforcement: "enforced" }, async (workspace) => {
+				const allowed = await preflight(mode, workspace, "execute", {
+					ticket: "LOCAL-3",
+				});
+				expect(allowed.result.handoff).toBeUndefined();
+			});
+		});
+
 		test("an unknown stage fails the mutation gate", async () => {
 			await withWorkspace({}, async (workspace) => {
 				const outcome = await preflight(mode, workspace, "not-a-stage");
@@ -513,6 +534,32 @@ for (const mode of ["module", "cli"] as const) {
 		});
 	});
 }
+
+describe("stage preflight CLI handoff", () => {
+	test("prints the handoff brief on stderr when a read-only host refuses a stage", async () => {
+		await withWorkspace({ enforcement: "unenforced" }, async (workspace) => {
+			const run = await runCli([
+				"draft",
+				workspace.repo,
+				workspace.manifest,
+				"--ticket",
+				"LOCAL-3",
+			]);
+			expect(run.code).toBe(1);
+			expect(run.stderr.split("\n")).toContain("  /delivery draft LOCAL-3");
+			const unsafe = await runCli([
+				"draft",
+				workspace.repo,
+				workspace.manifest,
+				"--ticket",
+				"LOCAL-3; rm -rf /",
+			]);
+			expect(unsafe.code).toBe(1);
+			expect(unsafe.stderr).toContain("/delivery draft <work-item-key>");
+			expect(unsafe.stderr).not.toContain("rm -rf");
+		});
+	});
+});
 
 describe("parseStagePreflightArgs", () => {
 	const positional = ["draft", "/repo", "/manifest.json"];
