@@ -184,7 +184,7 @@ test("subagent transcripts aggregate into the session and long tasks truncate", 
 		available: true,
 		totalTokens: 2 + 14 + 9,
 		inputTokens: 13,
-		outputTokens: 11,
+		outputTokens: 12,
 	});
 	expect(session?.task.length).toBeLessThanOrEqual(200);
 	expect(session?.task.endsWith("...")).toBe(true);

@@ -226,6 +226,7 @@ test("the default delivery provider serves workers from the state root", async (
 	expect(snapshot.providers.map((p) => p.provider)).toEqual([
 		"delivery",
 		"cursor-cloud",
+		"claude-code",
 	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",
