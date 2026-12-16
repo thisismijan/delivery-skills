@@ -1,7 +1,17 @@
 import { constants, existsSync } from "node:fs";
 import { access, readFile, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
+import {
+	type BinaryProbe,
+	bunInstallDir,
+	createBinaryProbe,
+	defaultVersionOf,
+	isGuiLaunchedHost,
+	pathRemedy,
+	pinnedBunOffPath,
+	samePath,
+} from "./binary-probe";
 import { bunRuntimeDetail, expectedBunVersion } from "./bun-runtime";
 import {
 	AGENT_SUMMARY_PRELOAD_RELATIVE,
@@ -180,11 +190,35 @@ export function sessionToolDoctorChecks(route: McpRouteResult): DoctorCheck[] {
 	});
 }
 
+function manifestToolDirs(
+	runtime: RuntimeManifest,
+	capabilities: readonly CapabilityId[],
+): string[] {
+	const dirs: string[] = [];
+	for (const id of capabilities) {
+		const invocation = runtime.capabilities[id]?.invocation ?? "";
+		if (invocation.startsWith("exec:") && isAbsolute(invocation.slice(5))) {
+			dirs.push(dirname(invocation.slice(5)));
+		}
+	}
+	return dirs;
+}
+
+function offPathDetail(
+	located: { path: string; dir: string },
+	bunDir?: string,
+): string {
+	const dirs = bunDir ? [located.dir, bunDir] : [located.dir];
+	return `found at ${located.path}, not on PATH; ${pathRemedy(dirs)}`;
+}
+
 export function remoteProviderDoctorChecks(
 	runtime: RuntimeManifest | null,
 	env: Record<string, string | undefined>,
 	which: Which,
 	route: McpRouteResult = { families: [] },
+	probe?: BinaryProbe,
+	bunDir?: string,
 ): DoctorCheck[] {
 	if (!runtime) return [];
 	const grouped = new Map<
@@ -233,9 +267,14 @@ export function remoteProviderDoctorChecks(
 		for (const [name, capabilities] of grouped) {
 			for (const tool of toolsForProvider(name, capabilities)) {
 				const path = which(tool);
+				if (path) {
+					checks.push(ready(tool, path));
+					continue;
+				}
+				const located = probe?.(tool, manifestToolDirs(runtime, capabilities));
 				checks.push(
-					path
-						? ready(tool, path)
+					located?.state === "off-path"
+						? setup(tool, offPathDetail(located, bunDir))
 						: setup(tool, `install ${tool} and add its directory to PATH`),
 				);
 			}
@@ -679,9 +718,25 @@ export async function runDoctor(options: {
 	cwd: string;
 	env?: Record<string, string | undefined>;
 	which?: Which;
+	home?: string;
+	interactive?: boolean;
+	runningBunPath?: string;
+	isExecutable?: (path: string) => boolean;
+	versionOf?: (path: string) => string | null;
 }): Promise<DoctorReport> {
 	const env = options.env ?? process.env;
 	const which = options.which ?? ((name) => Bun.which(name));
+	const home = options.home ?? (env.HOME?.trim() || homedir());
+	const interactive = options.interactive ?? Boolean(process.stdout.isTTY);
+	const runningBunPath = options.runningBunPath ?? process.execPath;
+	const probeContext = {
+		env,
+		home,
+		which,
+		isExecutable: options.isExecutable,
+		versionOf: options.versionOf,
+	};
+	const probe = createBinaryProbe(probeContext);
 	const checks: DoctorCheck[] = [];
 
 	let expectedBun = "";
@@ -692,7 +747,28 @@ export async function runDoctor(options: {
 	} catch {
 		// The package check below reports the actionable failure.
 	}
-	const bun = bunRuntimeDetail(expectedBun, Bun.version);
+	const pathBun = which("bun");
+	const versionOf = options.versionOf ?? defaultVersionOf;
+	const runningOnPath =
+		pathBun !== null &&
+		(samePath(pathBun, runningBunPath) || versionOf(pathBun) === Bun.version);
+	const guiLaunched = isGuiLaunchedHost(
+		env,
+		home,
+		interactive,
+		pathBun !== null,
+	);
+	const bun = bunRuntimeDetail(expectedBun, Bun.version, {
+		guiLaunched,
+		installDir: bunInstallDir(env, home),
+		runningOnPath,
+		runningPath: runningBunPath,
+		pathBun: runningOnPath ? null : pathBun,
+		pinnedOffPath:
+			guiLaunched && expectedBun && Bun.version !== expectedBun
+				? pinnedBunOffPath(expectedBun, probeContext)
+				: null,
+	});
 	checks.push(
 		bun.exact
 			? ready("Bun runtime", bun.detail, true)
@@ -862,12 +938,17 @@ export async function runDoctor(options: {
 			}),
 		);
 	}
-	checks.push(...remoteProviderDoctorChecks(runtime, env, which, route));
 	checks.push(
-		which("openspec")
-			? ready("OpenSpec CLI", which("openspec") ?? "on PATH")
-			: setup("OpenSpec CLI", "install OpenSpec before archive"),
+		...remoteProviderDoctorChecks(
+			runtime,
+			env,
+			which,
+			route,
+			probe,
+			runningOnPath ? undefined : dirname(runningBunPath),
+		),
 	);
+	checks.push(openspecDoctorCheck(which, probe));
 
 	for (const name of [
 		"Merge or close a change",
@@ -886,6 +967,15 @@ export async function runDoctor(options: {
 	}
 
 	return { checks, ...doctorReadiness(checks) };
+}
+
+function openspecDoctorCheck(which: Which, probe: BinaryProbe): DoctorCheck {
+	const path = which("openspec");
+	if (path) return ready("OpenSpec CLI", path);
+	const located = probe("openspec");
+	return located.state === "off-path"
+		? setup("OpenSpec CLI", offPathDetail(located))
+		: setup("OpenSpec CLI", "install OpenSpec before archive");
 }
 
 export async function agentSummaryDoctorCheck(options: {

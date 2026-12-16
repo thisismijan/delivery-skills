@@ -81,6 +81,18 @@ denial hook. Optional forge, tracker, or OpenSpec tools can remain unset.
 If the host has GitHub, GitLab, or Atlassian session tools, doctor records
 them and treats authenticated mappings as a live transport.
 
+A desktop application started outside an interactive shell often has a short
+`PATH`. When Bun, a provider tool, or OpenSpec is not on `PATH`, doctor looks in
+the common user binary directories (`DELIVERY_BIN_DIR`, the Bun install
+directory, `~/.local/bin`, `~/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`).
+It reports the exact path it found and tells you which directory to add to the
+`PATH` of the desktop session environment. Then quit and reopen the desktop
+application so it reloads that environment; restarting a shell does not change
+it. A missing or unpinned Bun on such a host prints the install command with the
+same reload guidance. If the shell cannot find `bun` to start doctor, run it with
+the absolute path, for example `"$HOME/.bun/bin/bun" "$FACTORY_ROOT/scripts/doctor.ts"`.
+Doctor never installs a binary or edits a shell profile.
+
 ## 3. Confirm work items
 
 ```bash
