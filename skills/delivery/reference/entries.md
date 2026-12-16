@@ -1,17 +1,92 @@
 # Entry details
 
-Read this when Phase 0 has chosen an entry other than Auto, Help, Doctor, or
-Initialize, and before you run `next-action.ts`.
+Read **Natural-language entries** and **Workspace resolution** before the
+Phase 0 table, and again for each reply to a `clarify`. Read the rest when Phase
+0 has chosen an entry other than Auto, Help, Doctor, or Initialize, and before
+you run `next-action.ts`.
 
 ## Routing checks
 
-Two routing checks before you start a bare-key or prose entry:
+Resolve the repository first (**Workspace resolution**, below): the first check
+reads the work item's type from the repository's tracker. Then two routing
+checks before you start a bare-key or prose entry:
 
 - **A bare key whose work item type is Bug** and that has no reproduction on
   it: recommend the intake on-ramp and ask once. The default is intake.
 - **Prose that names no destination** (no user, outcome, or done condition you
   can state in one sentence): recommend `discover` and ask once. The default is
   Stage 1, because groom grills anyway.
+
+## Natural-language entries
+
+Run `bun "${FACTORY_ROOT}/scripts/entry-route.ts" "<args>"` before the Phase 0
+table. It prints one JSON object, and its `route` decides what happens next:
+
+| `route` | Exit | Do |
+|---------|------|----|
+| `canonical` | 0 | The arguments already match a Phase 0 row. Use them unchanged. |
+| `natural` | 0 | Use its `args` as the arguments. They match a Phase 0 row, so `next-action.ts` and every stop rule apply as for the slash command. |
+| `clarify` | 3 | Ask its `question`, show its `options`, and end the turn. Never pick an option yourself. |
+| `prose` | 0 | Handle the text as Phase 0 says for prose. |
+
+Any other exit code, or output that is not one JSON object with a `route`
+above, stops the entry. Say so and never go on to the full-epic entry.
+
+Plain language maps only onto `status [KEY]`, `sessions [all]`, `help`,
+`doctor` (readiness diagnosis of the installed runtime), `review <iid> [KEY]`,
+and `ship <iid>` (release readiness of a change). A level word is carried over.
+It never maps onto a stage that changes work (build, discover, triage, groom,
+draft, execute, address, archive, retro, improve, auto, init, verify) or onto
+merge, land, or close. Typing the slash verb is the approval for those stages, so a request that names
+one with a key or change number returns a `clarify` that gives the command to
+type.
+
+The script fails closed. Short text is a `clarify` when it names two entries,
+lacks a key or change number the entry needs, carries one the entry does not
+take, holds a word outside the entry's vocabulary, or could mean either
+installed-runtime or release readiness. Short text with no entry word is also a
+`clarify` when it holds a key or change number or asks a question. Long or
+multi-line text, and short text with no such signal, is `prose`, so an idea
+still starts the full-epic entry. The `options` are commands, never numbers,
+and may include `groom <text>` when the text may be an idea. Run a reply to a
+`clarify` through the same script. When it comes back `prose`, such as "yes",
+show the same question and options again and end the turn. That reply never
+starts an entry.
+
+## Workspace resolution
+
+Run `bun "${FACTORY_ROOT}/scripts/workspace-repos.ts" discover "$PWD"` before
+any repository-scoped check, including the Routing checks. Every entry needs it
+except Help. It prints one JSON object:
+
+| `state` | Exit | Do |
+|---------|------|----|
+| `repo` | 0 | Use `repoRoot` as `<repo-root>`. Ask nothing. |
+| `choose` | 3 | Show the `question` as written, ask once, and end the turn. Even one candidate needs the answer. |
+| `none` | 3 | Show the `question`, which asks for the path of an existing local repository. Delivery never clones. |
+| `stop` | 1 | Stop and say the `reason`. |
+
+Any other exit code, or output that is not one JSON object, also stops the
+entry. Run no repository-scoped check.
+
+After the answer, run
+`bun "${FACTORY_ROOT}/scripts/workspace-repos.ts" resolve "$PWD" "<answer>" <listId>`
+with the `listId` from the discovery output. The operator may answer with a
+number, a candidate name, or a path (a leading `~` is the home directory), and
+a path wins even when the session directory is inside a repository. A number is
+valid only with the `listId` of the list the operator saw, so an answer that
+arrives after the workspace changed stops. `repo` prints `repoRoot`. `stop`
+ends the run with its `reason`, and you ask nothing more. The reply goes to
+`resolve`, never to entry detection. After `repo`, run the original arguments
+again through **Natural-language entries** and Phase 0, in `<repoRoot>`.
+
+Ask once per session: keep `repoRoot` and never ask again. The answer selects
+the repository only. Each mutating stage keeps its own confirmation. Run every
+later command, and every stage command you invoke, with `<repoRoot>` as its
+working directory (`cd <repoRoot> &&` when the host does not keep the directory
+between calls), and name `<repoRoot>` in each stage dispatch. A host that
+cannot do that stops and says so. It never runs a stage against the workspace
+folder.
 
 ## Next-action context
 

@@ -110,7 +110,7 @@ const VERB_KEYWORDS: Array<{ pattern: RegExp; verb: string }> = [
 	{ pattern: /\bship\b/i, verb: "ship" },
 ];
 
-function skillRoot(): string {
+export function skillRoot(): string {
 	if (process.env.DELIVERY_SKILL_ROOT) return process.env.DELIVERY_SKILL_ROOT;
 	const factoryRoot = join(import.meta.dir, "..");
 	const installed = join(factoryRoot, "..", "delivery");
@@ -118,7 +118,7 @@ function skillRoot(): string {
 	return join(factoryRoot, "..", "skills", "delivery");
 }
 
-function readSkill(): string {
+export function readSkill(): string {
 	const root = skillRoot();
 	const path = existsSync(join(root, "SKILL.md"))
 		? join(root, "SKILL.md")
@@ -133,7 +133,7 @@ function readNextStepTable(): string {
 	);
 }
 
-function section(doc: string, heading: string): string {
+export function section(doc: string, heading: string): string {
 	const lines = doc.split("\n");
 	const start = lines.indexOf(heading);
 	if (start < 0) throw new Error(`missing section ${heading}`);
@@ -149,13 +149,13 @@ function section(doc: string, heading: string): string {
 	return body.join("\n");
 }
 
-function cells(line: string): string[] {
+export function cells(line: string): string[] {
 	return line
 		.split(/(?<!\\)\|/)
 		.map((cell) => cell.trim().replace(/\\\|/g, "|"));
 }
 
-function knownVerbs(skill: string): Set<string> {
+export function knownVerbs(skill: string): Set<string> {
 	const verbs = new Set<string>();
 	const table = section(skill, "## Phase 0 — Entry detection");
 	for (const line of table.split("\n")) {

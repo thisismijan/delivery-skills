@@ -76,7 +76,10 @@ Keep the lifecycle portable across conforming runtimes.
   A runtime-advertised live frontier candidate can satisfy frontier work. A
   cheaper shadow recommendation is recorded, never dispatched. After each run,
   generate the routing comparison report and rebuild the evaluation corpus from
-  those files. Fast catalogue models stay evaluation-only until
+  those files. Name a model only from the list the runtime advertises, and
+  never infer a name from the catalogue. Register a new exact fast id with
+  `model-catalogue.ts register-fast`. Fast catalogue models stay evaluation-only
+  until
   representative-run scores for the exact candidate clear the 90 percent bar
   and `fast-dispatch.ts promote` is run with `--approve` of that same id.
   Named safety floors block auth, crypto,
