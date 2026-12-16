@@ -1,0 +1,10 @@
+{
+  "workItemKey": "LOCAL-6",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/cursor-cli-provider.ts",
+    "factory/scripts/cursor-cli-provider.test.ts",
+    "factory/scripts/monitor-server.ts",
+    "factory/scripts/monitor-server.test.ts"
+  ]
+}
