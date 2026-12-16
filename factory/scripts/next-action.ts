@@ -84,7 +84,13 @@ export const NextActionContext = z.object({
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 const IID = /^\d+$/;
 const COMMAND_WORD = /^[a-z][a-z0-9-]*$/;
-const ALWAYS_ALLOWED = new Set(["status", "help", "auto", "improve"]);
+const ALWAYS_ALLOWED = new Set([
+	"status",
+	"sessions",
+	"help",
+	"auto",
+	"improve",
+]);
 
 const VERB_KEYWORDS: Array<{ pattern: RegExp; verb: string }> = [
 	{ pattern: /release readiness/i, verb: "ship" },

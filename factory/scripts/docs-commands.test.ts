@@ -7,6 +7,12 @@ import {
 } from "./branch-update";
 import { CHARACTERIZE_INVOCATION } from "./characterize";
 import { SANDBOX_REAP_INVOCATION } from "./sandbox-run";
+import {
+	SESSIONS_FINISH_INVOCATION,
+	SESSIONS_INSPECT_INVOCATION,
+	SESSIONS_RECORD_INVOCATION,
+	SESSIONS_START_INVOCATION,
+} from "./sessions";
 import { SKILL_SIZE_RAISE_INVOCATION } from "./skill-size";
 
 const root = join(import.meta.dir, "..", "..");
@@ -23,6 +29,10 @@ test("the reference shows the real command for each Phase 3 script", () => {
 		BRANCH_PUSH_INVOCATION,
 		SANDBOX_REAP_INVOCATION,
 		SKILL_SIZE_RAISE_INVOCATION,
+		SESSIONS_INSPECT_INVOCATION,
+		SESSIONS_START_INVOCATION,
+		SESSIONS_FINISH_INVOCATION,
+		SESSIONS_RECORD_INVOCATION,
 	]) {
 		expect(reference).toContain(invocation);
 	}

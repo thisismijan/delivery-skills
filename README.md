@@ -92,9 +92,9 @@ reference live under [`docs/README.md`](docs/README.md),
    credentials. `delivery-init.ts` idempotently adds `.delivery/` and `.review/`
    to the target repository's `.gitignore`, then reprints only unresolved
    doctor checks.
-3. Invoke the `delivery` skill with `help`, `doctor`, `init`, or `status`. If the
+3. Invoke the `delivery` skill with `help`, `doctor`, `init`, `status`, or `sessions`. If the
    runtime exposes slash skills, use `/delivery help`, `/delivery doctor`,
-   `/delivery init`, or `/delivery status`.
+   `/delivery init`, `/delivery status`, or `/delivery sessions`.
 
 Read-only stages can run with a smaller capability set. Mutating stages require
 `mutation.guard` with `enforcement: "enforced"`. A missing capability produces a
