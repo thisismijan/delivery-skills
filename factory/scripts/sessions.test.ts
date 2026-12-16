@@ -6,7 +6,10 @@ import { buildObservation, persistObservation } from "./record-routing";
 import { persistSkipBatch } from "./record-skip";
 import { appendUsage, createSpendRecord, writeSpend } from "./run-spend";
 import {
+	evaluateSessions,
+	expectedTierFor,
 	finishSessionDispatch,
+	formatSessionEvaluation,
 	formatSessionsReport,
 	inspectSessions,
 	loadRunSessionDispatches,
@@ -674,6 +677,329 @@ describe("sessions CLI", () => {
 			} finally {
 				rmSync(externalState, { recursive: true, force: true });
 			}
+		});
+	});
+});
+
+describe("retro session model evaluation", () => {
+	test("evaluates completed runs by stage: catches floor breaches, rework, over-provisioning, cost share, review diversity, and unmeasured stages", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			writeFileSync(
+				join(stateRoot, "runs", "run-retro-1.md"),
+				sampleLedger({
+					id: "run-retro-1",
+					title: "Retro Model Evaluation Run",
+					keys: [
+						{
+							key: "RETRO-101",
+							title: "Session eval slice",
+							stage: "6",
+							mr: "!55",
+							status: "[verified !55]",
+						},
+					],
+				}),
+			);
+			writeFileSync(
+				join(stateRoot, "runs", "run-retro-1.run-contract.json"),
+				JSON.stringify({ level: "standard" }),
+			);
+
+			// Create change + 3 green gate runs to trigger execute rework signal.
+			mkdirSync(join(repoRoot, "openspec", "changes", "retro-101-eval"), {
+				recursive: true,
+			});
+			mkdirSync(join(repoRoot, ".review", "retro-101-eval"), {
+				recursive: true,
+			});
+			for (let i = 1; i <= 3; i += 1) {
+				writeFileSync(
+					join(repoRoot, ".review", "retro-101-eval", `green-gate-${i}.json`),
+					JSON.stringify({ passed: i === 3 }),
+				);
+			}
+
+			// 1. Draft: ticket-assessor (defaults to standard) ran cleanly on frontier -> over-provisioned candidate
+			await recordSessionDispatch(stateRoot, "run-retro-1", {
+				id: "eval-draft-assessor",
+				stage: "draft",
+				subagent: "ticket-assessor",
+				model: "claude-opus-4-7",
+				key: "RETRO-101",
+				status: "completed",
+				usage: {
+					source: "tokens",
+					inputTokens: 4000,
+					outputTokens: 1000,
+					costUsd: 0.12,
+				},
+			});
+
+			// 2. Draft: approach-challenger (frontier floor) ran on frontier but failed -> frontier-rework
+			await recordSessionDispatch(stateRoot, "run-retro-1", {
+				id: "eval-draft-challenger",
+				stage: "draft",
+				subagent: "approach-challenger",
+				model: "claude-opus-4-7",
+				tier: "frontier",
+				key: "RETRO-101",
+				status: "failed",
+				usage: {
+					source: "tokens",
+					inputTokens: 6000,
+					outputTokens: 2000,
+					costUsd: 0.18,
+				},
+			});
+
+			// 3. Execute: implementer (standard) failed + 3 green gate runs -> under-provisioned-rework & cost concentration
+			await recordSessionDispatch(stateRoot, "run-retro-1", {
+				id: "eval-exec-impl",
+				stage: "execute",
+				subagent: "implementer",
+				model: "claude-sonnet-4-6",
+				tier: "standard",
+				key: "RETRO-101",
+				status: "failed",
+				usage: {
+					source: "tokens",
+					inputTokens: 45000,
+					outputTokens: 15000,
+					costUsd: 0.55,
+				},
+			});
+
+			// 4. Execute: holdout-reviewer (frontier floor) ran on standard -> HIGH severity floor-breach!
+			await recordSessionDispatch(stateRoot, "run-retro-1", {
+				id: "eval-exec-holdout",
+				stage: "execute",
+				subagent: "holdout-reviewer",
+				model: "claude-sonnet-4-6",
+				key: "RETRO-101",
+				status: "completed",
+			});
+
+			// 5. Review: two review lenses in max.md on a single model family (no tokens) -> single-family-review + unmeasured-stage
+			const reviewHeadDir = join(repoRoot, ".review", "mr-55", "aabbcc112233");
+			mkdirSync(reviewHeadDir, { recursive: true });
+			writeFileSync(
+				join(reviewHeadDir, "max.md"),
+				[
+					"# Max review",
+					"",
+					"### Lens models",
+					"- Lens 1 (Correctness): claude-sonnet-4-6",
+					"- Lens 2 (Security): claude-sonnet-4-6",
+				].join("\n"),
+			);
+
+			// 6. Routing observation with cheaper shadow recommendation and no safety floor on groom.
+			const obs = buildObservation({
+				runId: "run-retro-1",
+				currentModel: "sonnet",
+				currentModelId: "claude-sonnet-4-6",
+				profile: {
+					version: 1,
+					taskId: "retro-groom-search",
+					stage: "groom",
+					workType: "search",
+					risk: "reversible",
+					ambiguity: "low",
+					blastRadius: "local",
+					novelty: "known-pattern",
+					reasoningDepth: "low",
+					verificationStrength: "strong",
+					contextSize: "small",
+					domains: [],
+					reason: ["small reversible codebase lookup"],
+					promotionTriggers: [],
+				},
+				outcome: {
+					gates: [{ name: "search", passed: true }],
+					gatesPassed: true,
+					repairs: 0,
+					escalations: 0,
+					terminal: "continue",
+				},
+				usage: {
+					source: "tokens",
+					inputTokens: 1500,
+					outputTokens: 500,
+					costUsd: 0.02,
+				},
+			});
+			await persistObservation(join(repoRoot, ".delivery", "routing"), obs);
+
+			const report = await evaluateSessions(repoRoot, {
+				target: "RETRO-101",
+			});
+
+			expect(report.runsEvaluated).toHaveLength(1);
+			expect(report.runsEvaluated[0]?.runId).toBe("run-retro-1");
+			expect(report.measurement).toBe("partial");
+			expect(report.stages.map((s) => s.stage)).toEqual([
+				"groom",
+				"draft",
+				"execute",
+				"review",
+			]);
+
+			const kinds = report.findings.map(
+				(f) => `${f.severity}:${f.kind}:${f.stage}`,
+			);
+			expect(kinds).toContain("high:floor-breach:execute");
+			expect(kinds).toContain("medium:under-provisioned-rework:execute");
+			expect(kinds).toContain("medium:frontier-rework:draft");
+			expect(kinds).toContain("medium:over-provisioned-candidate:draft");
+			expect(kinds).toContain("medium:over-provisioned-candidate:groom");
+			expect(kinds).toContain("info:cost-concentration:execute");
+			expect(kinds).toContain("info:single-family-review:review");
+			expect(kinds).toContain("info:unmeasured-stage:review");
+
+			// Findings are sorted high -> medium -> info
+			expect(report.findings[0]?.severity).toBe("high");
+			expect(report.findings[0]?.kind).toBe("floor-breach");
+			// Every cheaper-model candidate requires a paired benchmark
+			const candidates = report.findings.filter(
+				(f) => f.kind === "over-provisioned-candidate",
+			);
+			expect(candidates.length).toBeGreaterThanOrEqual(2);
+			for (const candidate of candidates) {
+				expect(candidate.requiresBenchmark).toBe(true);
+			}
+
+			// Review lens tier was inferred from catalogue as standard (not floor-breached)
+			const reviewStage = report.stages.find((s) => s.stage === "review");
+			expect(reviewStage?.models[0]?.tier).toBe("standard");
+			expect(reviewStage?.models[0]?.family).toBe("claude");
+			expect(reviewStage?.tokens.total).toBeNull();
+
+			const rendered = formatSessionEvaluation(report);
+			expect(rendered).toContain("Session model evaluation (target RETRO-101)");
+			expect(rendered).toContain("Stage-by-stage models:");
+			expect(rendered).toContain("Evaluation findings:");
+			expect(rendered).toContain("[requires paired benchmark]");
+			expect(rendered).toContain("not measured");
+		});
+	});
+
+	test("does not flag over-provisioning on max-level runs or multi-family reviews", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			writeFileSync(
+				join(stateRoot, "runs", "run-max-1.md"),
+				sampleLedger({
+					id: "run-max-1",
+					title: "Max Level Run",
+					keys: [
+						{
+							key: "MAX-1",
+							title: "Hard slice",
+							stage: "6",
+							mr: "!77",
+							status: "[merged !77]",
+						},
+					],
+				}),
+			);
+			writeFileSync(
+				join(stateRoot, "runs", "run-max-1.run-contract.json"),
+				JSON.stringify({ level: "max" }),
+			);
+
+			await recordSessionDispatch(stateRoot, "run-max-1", {
+				id: "max-assessor",
+				stage: "draft",
+				subagent: "ticket-assessor",
+				model: "claude-opus-4-7",
+				key: "MAX-1",
+				status: "completed",
+				usage: { source: "tokens", inputTokens: 2000, outputTokens: 500 },
+			});
+			await recordSessionDispatch(stateRoot, "run-max-1", {
+				id: "max-lens-1",
+				stage: "review",
+				subagent: "review-lens",
+				model: "claude-sonnet-4-6",
+				key: "MAX-1",
+				status: "completed",
+				usage: { source: "tokens", inputTokens: 2000, outputTokens: 500 },
+			});
+			await recordSessionDispatch(stateRoot, "run-max-1", {
+				id: "max-lens-2",
+				stage: "review",
+				subagent: "review-lens",
+				model: "gemini-4-neon-medium",
+				key: "MAX-1",
+				status: "completed",
+				usage: { source: "tokens", inputTokens: 2000, outputTokens: 500 },
+			});
+
+			const report = await evaluateSessions(repoRoot, { target: "run-max-1" });
+			expect(report.measurement).toBe("measured");
+			expect(report.totals.distinctFamilies).toBe(2);
+			expect(
+				report.findings.some((f) => f.kind === "over-provisioned-candidate"),
+			).toBe(false);
+			expect(
+				report.findings.some((f) => f.kind === "single-family-review"),
+			).toBe(false);
+			expect(report.findings.some((f) => f.kind === "floor-breach")).toBe(
+				false,
+			);
+			expect(report.summary.join(" ")).toContain(
+				"No model floor breaches, rework mismatches, or over-provisioning candidates were found.",
+			);
+		});
+	});
+
+	test("reports missing session records honestly and works via CLI evaluate subcommand", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			expect(expectedTierFor("execute", "holdout-reviewer")).toMatchObject({
+				tier: "frontier",
+				isFloor: true,
+			});
+			expect(expectedTierFor("review", "review-lens:security")).toMatchObject({
+				tier: "standard",
+				isFloor: true,
+			});
+			expect(expectedTierFor("execute", "custom-worker")).toBeNull();
+
+			const empty = await runSessionsCli([
+				"evaluate",
+				repoRoot,
+				"MISSING-9",
+				"--json",
+			]);
+			expect(empty.exitCode).toBe(0);
+			const emptyJson = JSON.parse(empty.stdout);
+			expect(emptyJson.totals.dispatches).toBe(0);
+			expect(emptyJson.measurement).toBe("not-measured");
+			expect(emptyJson.summary[0]).toContain(
+				"No session dispatches were recorded",
+			);
+
+			await recordSessionDispatch(stateRoot, "CLI-EVAL-1", {
+				id: "cli-ev-1",
+				stage: "execute",
+				subagent: "holdout-reviewer",
+				model: "claude-opus-4-7",
+				status: "completed",
+				usage: { source: "tokens", inputTokens: 3000, outputTokens: 1000 },
+			});
+
+			const textRun = await runSessionsCli([
+				"evaluate",
+				repoRoot,
+				"CLI-EVAL-1",
+			]);
+			expect(textRun.exitCode).toBe(0);
+			expect(textRun.stdout).toContain(
+				"Session model evaluation (target CLI-EVAL-1)",
+			);
+			expect(textRun.stdout).toContain("claude-opus-4-7 (frontier, claude)");
+
+			const help = await runSessionsCli(["--help"]);
+			expect(help.stdout).toContain("scripts/sessions.ts evaluate");
 		});
 	});
 });
