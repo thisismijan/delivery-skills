@@ -1,0 +1,8 @@
+{
+  "workItemKey": "LOCAL-5",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/codex-cli-provider.ts",
+    "factory/scripts/monitor-server.ts"
+  ]
+}
