@@ -7,7 +7,7 @@ Show Cursor and Grok Build Cloud Agents in the provider-agnostic session monitor
 ## ADDED Requirements
 
 ### Requirement: Cursor Cloud Agents session provider
-The monitor SHALL list Cloud Agents from the Cursor API when `CURSOR_API_KEY` is set, as `cursor-cloud` sessions with runtime `cloud`, duration, task, activity, and tokens or `Unavailable`. It SHALL report `absent` without a network call when the key is unset.
+The monitor SHALL list Cloud Agents from the Cursor API when `CURSOR_API_KEY` is set, as `cursor-cloud` sessions with runtime `cloud`, duration, task, activity, and tokens or `Unavailable`. It SHALL follow `nextCursor` pages up to a bound and report `absent` without a network call when the key is unset.
 
 #### Scenario: Active and finished Cloud Agents are listed with tokens
 - **GIVEN** a valid `CURSOR_API_KEY` and an API returning running and finished agents, one with token counts
@@ -18,6 +18,16 @@ The monitor SHALL list Cloud Agents from the Cursor API when `CURSOR_API_KEY` is
 - **GIVEN** the token usage lookup returns `403` with `feature_unavailable`
 - **WHEN** the provider lists sessions
 - **THEN** the provider stays `available` and tokens show `Unavailable` with a plan reason
+
+#### Scenario: Pagination is followed within a bound
+- **GIVEN** the agent list returns a `nextCursor`, then further pages, one repeating a cursor
+- **WHEN** the provider lists sessions
+- **THEN** agents from later pages are included and paging stops on a repeated cursor or after five pages
+
+#### Scenario: Slow usage endpoint is bounded by one shared deadline
+- **GIVEN** the usage endpoint never answers for several running agents, and finished agents exist
+- **WHEN** the provider lists sessions
+- **THEN** usage is looked up concurrently only for active or idle agents under one shared deadline, then falls back to `Unavailable` tokens without failing or stalling
 
 #### Scenario: Missing key reports absent
 - **GIVEN** `CURSOR_API_KEY` is unset or blank
@@ -31,6 +41,11 @@ The provider SHALL report `failed` on `401`, `403`, or network errors from the a
 - **GIVEN** the agent list returns `401` or the request throws an error containing the key
 - **WHEN** the provider lists sessions
 - **THEN** it returns `failed` with an empty session list and a sanitized message free of the key and its base64 form
+
+#### Scenario: Stop boundary with the monitor UI
+- **GIVEN** LOCAL-3 provides `stopSession` on the provider
+- **WHEN** the monitor is used
+- **THEN** HTTP stop routes and UI `Kill` / `Kill All` controls belong to LOCAL-2, which invokes `stopSession`; LOCAL-3 adds neither
 
 #### Scenario: Remote stop succeeds or fails cleanly
 - **GIVEN** a `cursor-cloud:<agentId>` session id

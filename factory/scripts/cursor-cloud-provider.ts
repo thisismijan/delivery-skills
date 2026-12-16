@@ -11,6 +11,7 @@ export interface CursorCloudProviderOptions {
 	apiBaseUrl?: string;
 	fetchFn?: typeof fetch;
 	timeoutMs?: number;
+	usageTimeoutMs?: number;
 }
 
 const PROVIDER_ID = "cursor-cloud";
@@ -18,6 +19,8 @@ const ID_PREFIX = `${PROVIDER_ID}:`;
 const DEFAULT_API_BASE_URL = "https://api.cursor.com";
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_USAGE_LOOKUPS = 25;
+const MAX_PAGES = 5;
+const DEFAULT_USAGE_TIMEOUT_MS = 1500;
 const NO_KEY_MESSAGE = "CURSOR_API_KEY is not set";
 const FEATURE_UNAVAILABLE_REASON =
 	"Token usage unavailable for this plan (feature_unavailable)";
@@ -135,6 +138,8 @@ export function createCursorCloudProvider(
 		"",
 	);
 	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const usageTimeoutMs =
+		options.usageTimeoutMs ?? Math.min(timeoutMs, DEFAULT_USAGE_TIMEOUT_MS);
 	const readKey = () =>
 		(options.env ?? process.env).CURSOR_API_KEY?.trim() ?? "";
 
@@ -142,6 +147,7 @@ export function createCursorCloudProvider(
 		key: string,
 		path: string,
 		method: "GET" | "POST",
+		signal: AbortSignal = AbortSignal.timeout(timeoutMs),
 	): Promise<Response> =>
 		(options.fetchFn ?? fetch)(`${baseUrl}${path}`, {
 			method,
@@ -149,12 +155,13 @@ export function createCursorCloudProvider(
 				Authorization: `Basic ${Buffer.from(`${key}:`).toString("base64")}`,
 				Accept: "application/json",
 			},
-			signal: AbortSignal.timeout(timeoutMs),
+			signal,
 		});
 
 	async function lookupUsage(
 		key: string,
 		id: string,
+		signal: AbortSignal,
 	): Promise<{ tokens: SessionTokenUsage; featureUnavailable: boolean }> {
 		const unavailable = (reason: string, featureUnavailable = false) => ({
 			tokens: { available: false as const, reason },
@@ -165,6 +172,7 @@ export function createCursorCloudProvider(
 				key,
 				`/v0/agents/${encodeURIComponent(id)}/usage`,
 				"GET",
+				signal,
 			);
 			const text = await res.text();
 			if (res.status === 403 && text.includes("feature_unavailable")) {
@@ -192,36 +200,97 @@ export function createCursorCloudProvider(
 			}
 			const scrub = makeScrubber(key);
 			try {
-				const res = await request(key, "/v0/agents", "GET");
-				if (!res.ok) {
-					return {
-						mode: "failed",
-						message: scrub(
-							res.status === 401 || res.status === 403
-								? `Cursor API rejected the credentials (HTTP ${res.status})`
-								: `Cursor API request failed (HTTP ${res.status})`,
-						),
-						sessions: [],
-					};
+				const agents: unknown[] = [];
+				const seen = new Set<string>();
+				let cursor: string | undefined;
+				let warning: string | undefined;
+				for (let page = 0; page < MAX_PAGES; page++) {
+					const path =
+						cursor === undefined
+							? "/v0/agents"
+							: `/v0/agents?cursor=${encodeURIComponent(cursor)}`;
+					const res = await request(key, path, "GET");
+					if (!res.ok) {
+						if (page > 0) {
+							warning = scrub(
+								`Cursor API page ${page + 1} failed (HTTP ${res.status}); showing partial results`,
+							);
+							break;
+						}
+						return {
+							mode: "failed",
+							message: scrub(
+								res.status === 401 || res.status === 403
+									? `Cursor API rejected the credentials (HTTP ${res.status})`
+									: `Cursor API request failed (HTTP ${res.status})`,
+							),
+							sessions: [],
+						};
+					}
+					const body: unknown = await res.json();
+					const pageAgents = isRecord(body) ? body.agents : undefined;
+					if (!Array.isArray(pageAgents)) {
+						if (page > 0) break;
+						return {
+							mode: "failed",
+							message: "Cursor API returned an unexpected agents payload",
+							sessions: [],
+						};
+					}
+					agents.push(...pageAgents);
+					const next = isRecord(body) ? str(body.nextCursor) : undefined;
+					if (next === undefined || seen.has(next)) break;
+					seen.add(next);
+					cursor = next;
 				}
-				const body: unknown = await res.json();
-				const agents = isRecord(body) ? body.agents : undefined;
-				if (!Array.isArray(agents)) {
-					return {
-						mode: "failed",
-						message: "Cursor API returned an unexpected agents payload",
-						sessions: [],
-					};
-				}
-				let lookups = 0;
-				let usageBlocked = false;
-				const sessions: AgentSession[] = [];
+
+				const rows: {
+					entry: Json;
+					id: string;
+					rawStatus: string | undefined;
+					status: SessionStatus;
+					tokens: SessionTokenUsage | undefined;
+				}[] = [];
 				for (const entry of agents) {
 					if (!isRecord(entry)) continue;
 					const id = str(entry.id);
 					if (id === undefined) continue;
 					const rawStatus = str(entry.status);
-					const status = mapStatus(rawStatus);
+					rows.push({
+						entry,
+						id,
+						rawStatus,
+						status: mapStatus(rawStatus),
+						tokens: tokensFrom(entry),
+					});
+				}
+
+				const lookups = rows
+					.filter(
+						(row) => row.tokens === undefined && row.status !== "finished",
+					)
+					.slice(0, MAX_USAGE_LOOKUPS);
+				if (lookups.length > 0) {
+					const controller = new AbortController();
+					const timer = setTimeout(() => controller.abort(), usageTimeoutMs);
+					try {
+						const results = await Promise.all(
+							lookups.map((row) => lookupUsage(key, row.id, controller.signal)),
+						);
+						lookups.forEach((row, i) => {
+							row.tokens = results[i]?.tokens;
+						});
+					} finally {
+						clearTimeout(timer);
+					}
+				}
+
+				const sessions: AgentSession[] = rows.map((row) => {
+					const { entry, id, rawStatus, status } = row;
+					const tokens: SessionTokenUsage = row.tokens ?? {
+						available: false,
+						reason: NOT_REPORTED_REASON,
+					};
 					const startedMs = Date.parse(str(entry.createdAt) ?? "");
 					const start = Number.isNaN(startedMs) ? now.getTime() : startedMs;
 					const endMs = Date.parse(
@@ -231,24 +300,7 @@ export function createCursorCloudProvider(
 						status === "finished" && !Number.isNaN(endMs)
 							? endMs
 							: now.getTime();
-
-					let tokens = tokensFrom(entry);
-					if (tokens === undefined) {
-						if (usageBlocked) {
-							tokens = {
-								available: false,
-								reason: FEATURE_UNAVAILABLE_REASON,
-							};
-						} else if (lookups < MAX_USAGE_LOOKUPS) {
-							lookups++;
-							const usage = await lookupUsage(key, id);
-							usageBlocked = usage.featureUnavailable;
-							tokens = usage.tokens;
-						} else {
-							tokens = { available: false, reason: NOT_REPORTED_REASON };
-						}
-					}
-					sessions.push({
+					return {
 						id: `${ID_PREFIX}${id}`,
 						provider: PROVIDER_ID,
 						runtime: "cloud",
@@ -266,7 +318,10 @@ export function createCursorCloudProvider(
 							hasTokens: tokens.available,
 							hasLiveActivity: true,
 						},
-					});
+					};
+				});
+				if (warning !== undefined) {
+					return { mode: "available", message: warning, sessions };
 				}
 				return { mode: "available", sessions };
 			} catch (error) {

@@ -390,3 +390,108 @@ test("monitor server registers the cursor-cloud provider by default", async () =
 		if (saved !== undefined) process.env.CURSOR_API_KEY = saved;
 	}
 });
+
+test("usage lookups skip finished agents and run concurrently under one deadline", async () => {
+	const usageCalls: string[] = [];
+	const { fetchFn } = mockFetch((url) => {
+		if (url.pathname === "/v0/agents") {
+			return jsonRes({
+				agents: [
+					{ id: "f1", status: "FINISHED", createdAt: "2026-12-16T11:00:00Z" },
+					{ id: "r1", status: "RUNNING", createdAt: "2026-12-16T11:00:00Z" },
+					{ id: "i1", status: "IDLE", createdAt: "2026-12-16T11:00:00Z" },
+				],
+			});
+		}
+		usageCalls.push(url.pathname);
+		return jsonRes({ totalTokens: 5 });
+	});
+	const result = await createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	}).listSessions(NOW);
+	expect(usageCalls.sort()).toEqual([
+		"/v0/agents/i1/usage",
+		"/v0/agents/r1/usage",
+	]);
+	const finished = result.sessions.find((s) => s.id.endsWith("f1"));
+	expect(finished?.tokens.available).toBe(false);
+});
+
+test("a slow usage endpoint times out within the shared budget without failing", async () => {
+	const fetchFn = ((input: unknown, init?: RequestInit) => {
+		const url = new URL(String(input));
+		if (url.pathname === "/v0/agents") {
+			return Promise.resolve(
+				jsonRes({
+					agents: ["a", "b", "c"].map((id) => ({
+						id,
+						status: "RUNNING",
+						createdAt: "2026-12-16T11:00:00Z",
+					})),
+				}),
+			);
+		}
+		return new Promise<Response>((_resolve, reject) => {
+			init?.signal?.addEventListener("abort", () =>
+				reject(new Error(`aborted ${KEY}`)),
+			);
+		});
+	}) as unknown as typeof fetch;
+	const started = Date.now();
+	const result = await createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+		usageTimeoutMs: 60,
+	}).listSessions(NOW);
+	expect(Date.now() - started).toBeLessThan(500);
+	expect(result.mode).toBe("available");
+	expect(result.sessions).toHaveLength(3);
+	for (const s of result.sessions) {
+		expect(s.tokens.available).toBe(false);
+		expect(s.capabilities.hasTokens).toBe(false);
+	}
+	assertNoLeak(result);
+});
+
+test("follows nextCursor pagination, stops on repeated cursors and caps pages", async () => {
+	const { fetchFn, calls } = mockFetch((url) => {
+		const cursor = url.searchParams.get("cursor");
+		const agent = (id: string) => ({
+			id,
+			status: "FINISHED",
+			createdAt: "2026-12-16T11:00:00Z",
+		});
+		if (cursor === null) {
+			return jsonRes({ agents: [agent("p1")], nextCursor: "c 1" });
+		}
+		if (cursor === "c 1") {
+			return jsonRes({ agents: [agent("p2")], nextCursor: "c2" });
+		}
+		return jsonRes({ agents: [agent("p3")], nextCursor: "c2" });
+	});
+	const result = await createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	}).listSessions(NOW);
+	expect(result.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:p1",
+		"cursor-cloud:p2",
+		"cursor-cloud:p3",
+	]);
+	expect(calls.map((c) => c.url)).toContain(`${BASE}/v0/agents?cursor=c%201`);
+
+	let n = 0;
+	const endless = mockFetch(() =>
+		jsonRes({ agents: [], nextCursor: `n${n++}` }),
+	);
+	await createCursorCloudProvider({
+		env,
+		fetchFn: endless.fetchFn,
+		apiBaseUrl: BASE,
+	}).listSessions(NOW);
+	expect(endless.calls).toHaveLength(5);
+});
