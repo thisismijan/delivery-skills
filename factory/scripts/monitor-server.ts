@@ -4,6 +4,7 @@ import { createClaudeCodeProvider } from "./claude-code-provider";
 import { createCodexCliProvider } from "./codex-cli-provider";
 import { createCursorCliProvider } from "./cursor-cli-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
+import { createCursorIdeProvider } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
 	type AgentSession,
@@ -119,6 +120,7 @@ export function defaultProviders(options: {
 		createClaudeCodeProvider(localOpts),
 		createCodexCliProvider(localOpts),
 		createCursorCliProvider(localOpts),
+		createCursorIdeProvider(),
 	];
 }
 

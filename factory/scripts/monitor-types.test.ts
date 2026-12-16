@@ -224,3 +224,45 @@ test("filterSessions narrows by provider, runtime and runId together", () => {
 	).toEqual(["1"]);
 	expect(filterSessions(all, { provider: "cursor", runId: "r1" })).toEqual([]);
 });
+
+test("aggregateSessions and filterSessions support runtime ide and provider mode degraded", async () => {
+	const snapshot = await aggregateSessions(
+		[
+			provider("cursor-ide", {
+				mode: "degraded",
+				message: "workspace db locked\nretrying",
+				sessions: [
+					session({
+						id: "cursor-ide:c1",
+						provider: "cursor-ide",
+						runtime: "ide",
+						capabilities: {
+							canKill: false,
+							killReason: "Cursor IDE sessions are read-only",
+							hasTokens: false,
+							hasLiveActivity: true,
+						},
+					}),
+				],
+			}),
+			provider("delivery", {
+				mode: "available",
+				sessions: [session({ id: "delivery:r1:W-1", runtime: "local" })],
+			}),
+		],
+		NOW,
+	);
+	expect(MonitorSnapshot.safeParse(snapshot).success).toBe(true);
+	const ideProvider = snapshot.providers.find(
+		(p) => p.provider === "cursor-ide",
+	);
+	expect(ideProvider).toEqual({
+		provider: "cursor-ide",
+		mode: "degraded",
+		message: "workspace db locked retrying",
+		sessionCount: 1,
+	});
+	expect(
+		filterSessions(snapshot.sessions, { runtime: "ide" }).map((s) => s.id),
+	).toEqual(["cursor-ide:c1"]);
+});
