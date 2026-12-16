@@ -26,6 +26,7 @@ export const CURSOR_IDE_TOKEN_REASON =
 
 const SQLITE_MAGIC = "SQLite format 3\0";
 const SQLITE_HEADER_BYTES = 100;
+const MAX_DATE_MS = 8_640_000_000_000_000;
 const DEFAULT_BUSY_TIMEOUT_MS = 250;
 const MAX_BUSY_TIMEOUT_MS = 1000;
 const DEFAULT_ACTIVE_WINDOW_MS = 30 * 60_000;
@@ -97,12 +98,18 @@ interface RawComposer {
 	activity?: string;
 }
 
+interface QueryComposersResult {
+	composers: RawComposer[];
+	malformedRows: number;
+}
+
 interface DbCacheEntry {
 	mtimeMs: number;
 	size: number;
 	walMtimeMs: number | null;
 	walSize: number | null;
 	composers: RawComposer[];
+	malformedRows: number;
 }
 
 export async function refuseCursorIdeStop(): Promise<{
@@ -264,17 +271,30 @@ function decodeBlob(value: unknown): string | null {
 	return null;
 }
 
+function toValidDateMs(ms: number): number | undefined {
+	if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_DATE_MS) return undefined;
+	return Number.isNaN(new Date(ms).getTime()) ? undefined : ms;
+}
+
+function safeIsoTimestamp(ms: number | undefined, fallbackMs: number): string {
+	const valid = ms === undefined ? undefined : toValidDateMs(ms);
+	const chosen = valid ?? toValidDateMs(fallbackMs) ?? 0;
+	return new Date(chosen).toISOString();
+}
+
 function parseTimestampMs(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-		return value < 1e11 ? Math.floor(value * 1000) : Math.floor(value);
+		const ms = value < 1e11 ? Math.floor(value * 1000) : Math.floor(value);
+		return toValidDateMs(ms);
 	}
 	if (typeof value === "string" && value.trim() !== "") {
 		const asNum = Number(value);
 		if (Number.isFinite(asNum) && asNum > 0) {
-			return asNum < 1e11 ? Math.floor(asNum * 1000) : Math.floor(asNum);
+			const ms = asNum < 1e11 ? Math.floor(asNum * 1000) : Math.floor(asNum);
+			return toValidDateMs(ms);
 		}
 		const parsed = Date.parse(value);
-		if (Number.isFinite(parsed)) return parsed;
+		return toValidDateMs(parsed);
 	}
 	return undefined;
 }
@@ -362,7 +382,7 @@ function queryComposersFromDb(
 	db: SqliteLike,
 	busyTimeoutMs: number,
 	maxKvRows: number,
-): RawComposer[] {
+): QueryComposersResult {
 	db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
 	const tableRows = db
 		.query(
@@ -376,6 +396,7 @@ function queryComposersFromDb(
 	);
 
 	const out: RawComposer[] = [];
+	let malformedRows = 0;
 
 	if (tables.has("ItemTable")) {
 		const row = db
@@ -392,34 +413,62 @@ function queryComposersFromDb(
 					}
 				}
 			} catch {
-				// Skip malformed ItemTable composer JSON without failing the DB.
+				malformedRows += 1;
 			}
 		}
 	}
 
 	if (tables.has("cursorDiskKV")) {
-		const rows = db
-			.query(
-				"SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%' LIMIT ?",
-			)
-			.all(maxKvRows) as Array<{ key?: unknown; value?: unknown }>;
+		let rows: Array<{ key?: unknown; value?: unknown }>;
+		try {
+			rows = db
+				.query(
+					`SELECT key, value
+					FROM cursorDiskKV
+					WHERE key LIKE 'composerData:%' AND json_valid(value) = 1
+					ORDER BY COALESCE(
+						CAST(json_extract(value, '$.lastUpdatedAt') AS INTEGER),
+						CAST(json_extract(value, '$.createdAt') AS INTEGER),
+						0
+					) DESC, rowid DESC
+					LIMIT ?`,
+				)
+				.all(maxKvRows) as Array<{ key?: unknown; value?: unknown }>;
+			const invalidRow = db
+				.query(
+					"SELECT COUNT(*) AS count FROM cursorDiskKV WHERE key LIKE 'composerData:%' AND (value IS NULL OR json_valid(value) = 0)",
+				)
+				.get() as { count?: unknown } | null | undefined;
+			if (typeof invalidRow?.count === "number" && invalidRow.count > 0) {
+				malformedRows += invalidRow.count;
+			}
+		} catch {
+			rows = db
+				.query(
+					"SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%' ORDER BY rowid DESC LIMIT ?",
+				)
+				.all(maxKvRows) as Array<{ key?: unknown; value?: unknown }>;
+		}
 		for (const row of rows) {
 			const key = typeof row?.key === "string" ? row.key : "";
 			const fallbackId = key.startsWith("composerData:")
 				? key.slice("composerData:".length)
 				: undefined;
 			const text = decodeBlob(row?.value);
-			if (!text) continue;
+			if (!text) {
+				malformedRows += 1;
+				continue;
+			}
 			try {
 				const composer = parseComposerObject(JSON.parse(text), fallbackId);
 				if (composer) out.push(composer);
 			} catch {
-				// Skip malformed cursorDiskKV composer row without failing healthy rows.
+				malformedRows += 1;
 			}
 		}
 	}
 
-	return out;
+	return { composers: out, malformedRows };
 }
 
 function readDbViaSnapshot(
@@ -430,7 +479,7 @@ function readDbViaSnapshot(
 	busyTimeoutMs: number,
 	maxKvRows: number,
 	openDb: (path: string) => SqliteLike,
-): RawComposer[] {
+): QueryComposersResult {
 	const totalBytes = dbSize + (walInfo?.size ?? 0);
 	if (totalBytes > maxSnapshotBytes) {
 		throw new Error("state.vscdb exceeds read-only snapshot limit");
@@ -440,7 +489,13 @@ function readDbViaSnapshot(
 		const snapPath = join(snapDir, "state.vscdb");
 		copyFileSync(dbPath, snapPath);
 		if (walInfo !== null) {
-			copyFileSync(`${dbPath}-wal`, `${snapPath}-wal`);
+			try {
+				copyFileSync(`${dbPath}-wal`, `${snapPath}-wal`);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+					throw error;
+				}
+			}
 		}
 		const db = openDb(snapPath);
 		try {
@@ -463,7 +518,7 @@ function readComposersFromFile(
 		maxKvRows: number;
 		openDb: (path: string) => SqliteLike;
 	},
-): RawComposer[] {
+): QueryComposersResult {
 	const { isWal } = readHeaderMode(dbPath, fileInfo.size);
 	if (isWal || walInfo !== null) {
 		return readDbViaSnapshot(
@@ -487,10 +542,12 @@ function readComposersFromFile(
 		if (!isRetryableSqliteError(error)) {
 			throw error;
 		}
+		const freshWalInfo = statRegularNonSymlink(`${dbPath}-wal`);
+		const freshDbSize = statRegularNonSymlink(dbPath)?.size ?? fileInfo.size;
 		return readDbViaSnapshot(
 			dbPath,
-			fileInfo.size,
-			walInfo,
+			freshDbSize,
+			freshWalInfo,
 			config.maxSnapshotBytes,
 			config.busyTimeoutMs,
 			config.maxKvRows,
@@ -618,6 +675,7 @@ export function createCursorIdeProvider(
 
 				const cached = cache.get(dbPath);
 				let composers: RawComposer[];
+				let malformedRows = 0;
 				if (
 					cached &&
 					cached.mtimeMs === fileInfo.mtimeMs &&
@@ -626,21 +684,25 @@ export function createCursorIdeProvider(
 					cached.walSize === walSize
 				) {
 					composers = cached.composers;
+					malformedRows = cached.malformedRows;
 					readableCount += 1;
 				} else {
 					try {
-						composers = readComposersFromFile(dbPath, fileInfo, walInfo, {
+						const queried = readComposersFromFile(dbPath, fileInfo, walInfo, {
 							busyTimeoutMs,
 							maxSnapshotBytes,
 							maxKvRows,
 							openDb,
 						});
+						composers = queried.composers;
+						malformedRows = queried.malformedRows;
 						cache.set(dbPath, {
 							mtimeMs: fileInfo.mtimeMs,
 							size: fileInfo.size,
 							walMtimeMs,
 							walSize,
 							composers,
+							malformedRows,
 						});
 						readableCount += 1;
 					} catch (error) {
@@ -654,6 +716,14 @@ export function createCursorIdeProvider(
 					}
 				}
 
+				if (malformedRows > 0) {
+					warnings.push(
+						sanitizeMessage(
+							`Skipped ${malformedRows} malformed composer row(s) in ${labelForDbPath(dbPath)}`,
+						),
+					);
+				}
+
 				for (const item of composers) {
 					const existing = merged.get(item.composerId);
 					merged.set(
@@ -661,6 +731,10 @@ export function createCursorIdeProvider(
 						existing ? mergeComposer(existing, item) : item,
 					);
 				}
+			}
+
+			if (readableCount === 0 && warnings.length === 0) {
+				return { mode: "absent", sessions: [] };
 			}
 
 			if (readableCount === 0 && warnings.length > 0) {
@@ -682,7 +756,10 @@ export function createCursorIdeProvider(
 				const ageMs = nowMs - updatedAtMs;
 				if (ageMs > idleWindowMs) continue;
 
-				const startedAtMs = composer.createdAtMs ?? updatedAtMs;
+				const startedAtMs =
+					toValidDateMs(composer.createdAtMs ?? updatedAtMs) ??
+					toValidDateMs(nowMs) ??
+					0;
 				const isTerminal =
 					composer.status !== undefined &&
 					TERMINAL_STATUSES.has(composer.status);
@@ -702,7 +779,7 @@ export function createCursorIdeProvider(
 						provider: CURSOR_IDE_PROVIDER_ID,
 						runtime: "ide",
 						status,
-						startedAt: new Date(startedAtMs).toISOString(),
+						startedAt: safeIsoTimestamp(startedAtMs, nowMs),
 						durationSeconds: Math.max(
 							0,
 							Math.floor((nowMs - startedAtMs) / 1000),

@@ -645,3 +645,165 @@ test("caches parsed rows by (path, mtimeMs, size) and never caches transient err
 	expect(thirdOk.sessions[0]?.task).toBe("Updated task after edit");
 	expect(openCount).toBe(opensAfterFirstOk + 1);
 });
+
+test("out-of-range timestamps such as createdAt 9e15 do not throw RangeError and fall back cleanly", async () => {
+	const root = tempDir("bad-ts-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(dbPath, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"huge-created": {
+				composerId: "huge-created",
+				name: "Corrupt createdAt chat",
+				createdAt: 9e15,
+				lastUpdatedAt: minutesAgoMs(2),
+			},
+			"huge-updated": {
+				composerId: "huge-updated",
+				name: "Corrupt updatedAt chat",
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: 9e15,
+			},
+			"both-huge": {
+				composerId: "both-huge",
+				name: "Both timestamps invalid",
+				createdAt: 9e15,
+				lastUpdatedAt: 9e15,
+			},
+		},
+	});
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(res.sessions.map((s) => s.id).sort()).toEqual([
+		"cursor-ide:huge-created",
+		"cursor-ide:huge-updated",
+	]);
+	const hugeCreated = byId(res.sessions, "cursor-ide:huge-created");
+	expect(hugeCreated.startedAt).toBe(new Date(minutesAgoMs(2)).toISOString());
+	expect(hugeCreated.durationSeconds).toBe(120);
+	const hugeUpdated = byId(res.sessions, "cursor-ide:huge-updated");
+	expect(hugeUpdated.startedAt).toBe(new Date(minutesAgoMs(10)).toISOString());
+	expect(hugeUpdated.durationSeconds).toBe(600);
+});
+
+test("cursorDiskKV orders composer rows by recency before LIMIT and preserves malformed-row warnings", async () => {
+	const root = tempDir("kv-order-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	const kvComposers: Record<string, unknown> = {
+		// Inserted first (lowest rowid) AND key sorts after "000..." to prove JSON timestamp ORDER BY wins
+		"zzz-recent": {
+			composerId: "zzz-recent",
+			name: "Most recent active composer",
+			createdAt: minutesAgoMs(10),
+			lastUpdatedAt: minutesAgoMs(1),
+		},
+		"bad-json": "{not valid json",
+	};
+	for (let i = 1; i <= 40; i++) {
+		const id = String(i).padStart(4, "0");
+		kvComposers[id] = {
+			composerId: id,
+			name: `Older composer ${id}`,
+			createdAt: minutesAgoMs(100 + i),
+			lastUpdatedAt: minutesAgoMs(50 + i),
+		};
+	}
+	seedStateDb(dbPath, { journalMode: "DELETE", kvComposers });
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		maxKvRows: 5,
+		maxSessions: 5,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("degraded");
+	expect(res.message).toContain("malformed composer row");
+	expect(hasControlChar(res.message)).toBe(false);
+	expect(res.sessions[0]?.id).toBe("cursor-ide:zzz-recent");
+	expect(res.sessions[0]?.task).toBe("Most recent active composer");
+});
+
+test("cursorDiskKV falls back to ORDER BY rowid DESC when json_valid is unavailable", async () => {
+	const root = tempDir("kv-fallback-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	const kvComposers: Record<string, unknown> = {};
+	for (let i = 1; i <= 15; i++) {
+		const id = String(i).padStart(4, "0");
+		kvComposers[id] = {
+			composerId: id,
+			name: `Historical ${id}`,
+			createdAt: minutesAgoMs(90 + i),
+			lastUpdatedAt: minutesAgoMs(40 + i),
+		};
+	}
+	kvComposers["zzz-newest"] = {
+		composerId: "zzz-newest",
+		name: "Newest fallback row",
+		createdAt: minutesAgoMs(5),
+		lastUpdatedAt: minutesAgoMs(1),
+	};
+	seedStateDb(dbPath, { journalMode: "DELETE", kvComposers });
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		maxKvRows: 3,
+		env: {},
+		openDatabase: (path): SqliteLike => {
+			const inner = new Database(path, { readonly: true });
+			return {
+				exec: (sql) => inner.exec(sql),
+				query: (sql) => {
+					if (sql.includes("json_valid")) {
+						throw new Error("SQLITE_ERROR: no such function: json_valid");
+					}
+					return inner.query(sql);
+				},
+				close: () => inner.close(),
+			};
+		},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(res.sessions.some((s) => s.id === "cursor-ide:zzz-newest")).toBe(true);
+});
+
+test("direct open retry falls back to snapshot cleanly when initial open returns SQLITE_BUSY", async () => {
+	const root = tempDir("retry-snap-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(dbPath, {
+		journalMode: "DELETE",
+		itemTableComposers: [
+			{
+				composerId: "busy-1",
+				name: "Recovered via temp snapshot",
+				createdAt: minutesAgoMs(8),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		],
+	});
+	const before = snapshotTree(root);
+
+	let calls = 0;
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+		openDatabase: (path): SqliteLike => {
+			calls += 1;
+			if (path === dbPath) {
+				throw new Error("SQLITE_BUSY: database is locked");
+			}
+			return new Database(path, { readonly: true });
+		},
+	}).listSessions(NOW);
+
+	expect(calls).toBe(2);
+	expect(res.mode).toBe("available");
+	expect(res.sessions[0]?.id).toBe("cursor-ide:busy-1");
+	expect(snapshotTree(root)).toEqual(before);
+});
