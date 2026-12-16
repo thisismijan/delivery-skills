@@ -24,6 +24,12 @@ The pack includes:
   parallel workers and an owner-drawn risk zone map
 - optional native agent installs, where an adapter offers them, that declare
   the judging agents read-only to the host
+- tiered host profiles (`read-only` vs `full-lifecycle`) with handoff briefs
+  so read-only desktop and chat runtimes run discovery, grooming, status, and
+  review briefing safely while mutating stages require a verified denial hook
+- multi-repo workspace discovery (`workspace-repos.ts`), deterministic
+  plain-language entry routing (`entry-route.ts`), and read-only structured
+  view exports (`view-export.ts` for `status`, `review`, and `readiness`)
 
 ## Install
 
@@ -107,10 +113,15 @@ A host can run this pack when it can:
 - Load skills from the installed directory.
 - Read and write the target repository, including `.delivery/` and `.review/`.
 - Run subprocesses for deterministic gates (tests, verdicts, ledgers).
-- Enforce a mutation boundary before any mutating stage. Without that, read-only
-  stages still run and mutating stages stop closed.
+- Enforce a mutation boundary before any mutating stage. Hosts declare either
+  a `read-only` profile (running discovery, grooming, status, and review
+  briefing, and printing a handoff brief when a mutating stage is requested)
+  or a `full-lifecycle` profile backed by a verified denial hook.
 - Dispatch isolated mutating agents with an explicit working directory and
-  environment. This is required to run independent tickets concurrently.
+  environment (`worker.dispatch`). `local-worktree` runs host-managed parallel
+  git worktrees on the same machine; `remote-worker` fails closed unless a
+  verified remote reconciliation adapter is registered. This is required to
+  run independent tickets concurrently.
 - Confirm a repository work-item provider. Local files need no service.
   Continuous groom needs create and link support from a selected remote
   provider after plan approval. Missing providers stop at that boundary and
@@ -152,7 +163,9 @@ or changes work-item status is never used.
 
 ## Use
 
-In the target repository:
+In the target repository (or in a parent workspace holding several git
+repositories, where `workspace-repos.ts` lists candidates and asks you to pick
+one):
 
 ```text
 /delivery <idea, PRD path, or epic key>
@@ -162,7 +175,12 @@ In the target repository:
 ```
 
 `/delivery` invokes the stage skills through delivery descriptors. Slash names
-are packaging sugar for hosts that load skills that way.
+are packaging sugar for hosts that load skills that way. Plain-language prompts
+such as "what is the status of this run?" or "groom this idea" are routed
+deterministically by `entry-route.ts`, while ambiguous requests ask one
+clarifying question instead of guessing. When your host supports visual
+artifacts, you can ask for run status, a code review, or release readiness as
+a structured view built from read-only `scripts/view-export.ts`.
 
 ## Levels
 
@@ -425,10 +443,13 @@ approves a new plan version.
 
 Parallel workers never race to edit the shared run ledger. Each writes a
 key-specific journal; the coordinator validates those journals against git and
-the forge, then records the completed wave in one compare-and-swap update. If
-the runtime cannot provide isolated mutating workers, delivery stops with
-runnable fan-out commands rather than silently processing independent tickets
-sequentially.
+the forge, then records the completed wave in one compare-and-swap update.
+Dispatch follows the host's `worker.dispatch` capability: `local-worktree`
+supports host-managed same-VM git worktrees (with or without a container
+sandbox), while `remote-worker` fails closed until a verified remote
+reconciliation adapter is registered. If the runtime cannot provide isolated
+mutating workers, delivery stops with runnable fan-out commands rather than
+silently processing independent tickets sequentially.
 
 A worker's journal is also its heartbeat. A worker whose journal has not
 changed for `WORKER_IDLE_MINUTES` is stopped as idle; one whose journal already
@@ -609,8 +630,12 @@ are not writing the code.
   approving a change, release risk, and skill install stop for you. Everything else
   continues.
 - **When it does stop, decide before you see a preferred answer.** The brief
-  opens with evidence, options, and trade-offs. The recommendation comes after
-  you pick, with a chance to switch.
+  opens with evidence, options, and trade-offs. When a host renders the options
+  in a clickable choice widget, neither the widget nor the surrounding text
+  shows a recommended label, default, pre-selected choice, or leading phrasing
+  before you pick. The recommendation comes after you pick (in the next turn),
+  followed by a keep-or-switch confirmation whenever a widget pick or a
+  disagreement occurred.
 - **Ground every trade-off in this codebase.** An escalated question names the
   module, file, or domain term the choice will touch.
 - **Keep a decision log.** Grooming writes `decisions.md` for both agent-owned
@@ -807,7 +832,9 @@ ambiguous match stops the run instead of guessing.
   exact model identifiers the current runtime advertises into
   `.delivery/routing/model-inventory.json`. The workflow still names the
   required capability (standard or frontier). The catalogue then picks an
-  exact advertised identifier for that capability.   Diagnostic shadow profiling
+  exact advertised identifier for that capability. On a single-model host that
+  advertises only one model, delivery runs safely on that model while doctor
+  explicitly reports single-model inventory rather than inventing fake tiers.   Diagnostic shadow profiling
   defaults off. Set `ROUTING_PROFILING=always` to collect evaluation evidence;
   only then is a cheaper shadow recommendation recorded, never dispatched.
   Run spend (`BUDGET_MODE`, default `report`) tracks labelled usage without
@@ -874,6 +901,11 @@ ambiguous match stops the run instead of guessing.
   current code, committed before the change's own tests.
 - **A moved branch is never overwritten.** Every scripted push uses a lease on
   the head delivery last read.
+- **Native PR tool mutations are guarded and reconciled.** `commit-guard.ts`
+  blocks human-owned close and malformed status mutations on host-native PR
+  tools (such as `ManagePullRequest`), and `change-publication.ts` reconciles
+  existing open branch changes so native PR creation and forge-provider
+  publication never open duplicate draft MRs or PRs.
 - **Judges are declared read-only to the host.** Where an adapter installs the
   agents natively, every agent without write or command tools is declared
   read-only, so a host that enforces its declarations keeps a judge from

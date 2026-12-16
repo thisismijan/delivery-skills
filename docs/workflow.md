@@ -2,7 +2,11 @@
 
 `/delivery` is the only command to remember. It routes into stage skills,
 records state under the target repository's `.delivery/runs/`, and stops for
-operator-owned decisions. The live cheat-sheet is `/delivery help`, from
+operator-owned decisions. Plain-language requests (such as "what is the status?"
+or "groom this idea") are routed deterministically by `entry-route.ts`, and
+starting in a multi-repo parent workspace uses `workspace-repos.ts` to discover
+git repositories and ask you to pick one when multiple candidates exist. The
+live cheat-sheet is `/delivery help`, from
 `skills/delivery/reference/help.md`.
 
 ## Path
@@ -21,7 +25,10 @@ operator-owned decisions. The live cheat-sheet is `/delivery help`, from
 5. **Auto.** `/delivery auto <key>` creates approved items, fans out
    independent tickets into isolated worktrees (at most `maxParallelWorktrees`
    at a time, default 4, 2 at `min` and 8 at `max`, override with
-   `MAX_PARALLEL_WORKTREES`), then drafts, builds, and reviews each ticket as
+   `MAX_PARALLEL_WORKTREES`) using the host's `worker.dispatch` capability
+   (`local-worktree` host-managed worktrees on the same machine; `remote-worker`
+   fails closed unless a verified remote reconciliation adapter is registered),
+   then drafts, builds, and reviews each ticket as
    [Review loop](#review-loop) describes, and monitors the exact-head
    pipeline without polling.
 6. **You approve; auto lands.** Approve the change on the forge. Under
@@ -362,20 +369,37 @@ pass. The command and its exit codes are in [reference.md](reference.md#structur
 
 ## Host difference
 
+- **Tiered profiles:** every installed runtime carries a `read-only` or
+  `full-lifecycle` profile in `runtime-manifest.json`. A `read-only` host runs
+  discovery, triage, grooming, status, doctor, and read-only review briefings,
+  and prints a structured handoff brief (naming the target host capability and
+  exact next command) when a mutating stage is requested.
 - **Claude Code:** mutating stages run after the adapter verifies its
   PreToolUse hook and you reload the session.
+- **Claude Desktop:** installs cleanly with `adapters/claude-desktop/install.sh`
+  (no Claude CLI, daemon restart, or preload). Without a local Code hook file
+  it runs the `read-only` profile. With a local Code hook file it verifies the
+  denial hook, installs native read-only judging agents into the linked agents
+  folder when present, and enables `full-lifecycle`.
 - **Codex:** mutating stages run after the adapter verifies its `hooks.json`
   `PreToolUse` hook, you reload Codex, and you trust the hook in `/hooks`.
 - **Cursor:** mutating stages run after the adapter verifies `hooks.json` and
-  you reload Cursor. The optional plugin install
-  (`adapters/cursor/install-plugin.sh`) also declares the judging agents
-  read-only and keeps stage skills from starting unless asked. Until doctor shows Mutation guard as ready, only
-  read-only discovery, diagnosis, and review briefing run. Do not merge,
-  close, force-push, hard-reset, or mutate tracker state from the agent.
+  you reload Cursor. On fresh Cursor Cloud Agent VMs where skills are mounted
+  from the shared user store (`/cursor/stores/user/skills`) without a VM-local
+  `~/.cursor/hooks.json`, run `bun "$FACTORY_ROOT/scripts/cursor-store-hook.ts" bootstrap "$FACTORY_ROOT"`
+  to install and verify the VM-local hook before mutating stages. The optional
+  plugin install (`adapters/cursor/install-plugin.sh`) also declares the
+  judging agents read-only and keeps stage skills from starting unless asked.
+  Until doctor shows Mutation guard as ready, only read-only discovery,
+  diagnosis, and review briefing run. Do not merge, close, force-push,
+  hard-reset, or mutate tracker state from the agent.
 - **Session tools:** if the host exposes GitHub, GitLab, or Atlassian MCP
   tools, `/delivery doctor` records them and later stages prefer those tools
   for mapped operations. Merge, close, approve, and work-item status stay
-  unused even when the host offers them.
+  unused even when the host offers them. Native PR tools such as
+  `ManagePullRequest` are also guarded against close/malformed status mutations
+  and reconciled against existing branch changes so duplicate draft PRs/MRs are
+  not opened.
 
 ## Stops that always need a human
 
