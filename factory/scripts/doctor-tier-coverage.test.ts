@@ -473,3 +473,168 @@ test("doctor covers future family-pattern models and custom mapped or env-overri
 		await rm(cwd, { recursive: true, force: true });
 	}
 });
+
+async function tierCheckFor(
+	models: string[],
+	env: Record<string, string | undefined> = {},
+) {
+	const cwd = await mkdtemp(join(tmpdir(), "doctor-tiers-single-"));
+	try {
+		await writeModelInventory(
+			cwd,
+			{
+				version: 1,
+				recordedAt: "2026-12-16T14:30:00.000Z",
+				models,
+			},
+			"cursor",
+		);
+		return await modelTierCoverageDoctorCheck({
+			cwd,
+			factoryRoot: FACTORY_ROOT,
+			runtime: runtimeForHost("cursor"),
+			env,
+		});
+	} finally {
+		await rm(cwd, { recursive: true, force: true });
+	}
+}
+
+test("a single advertised frontier model reports ready and says one model covers both tiers", async () => {
+	const check = await tierCheckFor(["claude-opus-5-5-high"]);
+	expect(check).toMatchObject({
+		category: "Ready now",
+		name: "Model tier coverage",
+		required: false,
+		ok: true,
+	});
+	expect(check.detail).toContain("frontier=claude-opus-5-5-high");
+	expect(check.detail).toContain("standard=claude-opus-5-5-high");
+	expect(check.detail).toContain(
+		"single-model inventory: claude-opus-5-5-high covers frontier and standard",
+	);
+});
+
+test("a single standard model is not ready, names the model, and offers no downgrade", async () => {
+	const check = await tierCheckFor(["claude-sonnet-5-5-medium"]);
+	expect(check).toMatchObject({
+		category: "Needs setup",
+		name: "Model tier coverage",
+		ok: false,
+	});
+	expect(check.detail).toContain("missing required tier: frontier");
+	expect(check.detail).toContain("covered: standard=claude-sonnet-5-5-medium");
+	expect(check.detail).toContain(
+		"single-model inventory advertises only claude-sonnet-5-5-medium",
+	);
+	expect(check.detail).toContain("standard-tier model");
+	expect(check.detail).toContain("frontier safety floor is never lowered");
+	expect(check.detail).toContain(
+		"advertise a frontier model on this host and record it in .delivery/routing/model-inventory.cursor.json",
+	);
+	expect(check.detail).not.toContain("model-catalogue.ts map");
+	expect(check.detail).not.toContain("DELIVERY_FRONTIER_MODEL");
+});
+
+test("a single fast model is not ready for frontier or standard", async () => {
+	const check = await tierCheckFor(["haiku"]);
+	expect(check).toMatchObject({ category: "Needs setup", ok: false });
+	expect(check.detail).toContain("missing required tiers: frontier, standard");
+	expect(check.detail).toContain(
+		"single-model inventory advertises only haiku",
+	);
+	expect(check.detail).toContain("fast-tier model");
+	expect(check.detail).toContain(
+		"advertise a frontier model on this host and record it in .delivery/routing/model-inventory.cursor.json",
+	);
+	expect(check.detail).not.toContain("model-catalogue.ts map");
+});
+
+test("multi-model and opaque single-model gaps keep the mapping remedy and no single-model note", async () => {
+	const multi = await tierCheckFor(["claude-sonnet-5-5-medium", "haiku"]);
+	expect(multi).toMatchObject({ category: "Needs setup", ok: false });
+	expect(multi.detail).toContain("missing required tier: frontier");
+	expect(multi.detail).toContain(
+		"update .delivery/routing/model-inventory.cursor.json or map a custom advertised model with 'model-catalogue.ts map <frontier|standard> <id>'",
+	);
+	expect(multi.detail).not.toContain("single-model");
+
+	const opaque = await tierCheckFor(["corp-azure-prod"]);
+	expect(opaque.ok).toBe(false);
+	expect(opaque.detail).toContain("model-catalogue.ts map");
+	expect(opaque.detail).not.toContain("single-model");
+
+	const readyMulti = await tierCheckFor([
+		"claude-opus-5-5-high",
+		"claude-sonnet-5-5-medium",
+	]);
+	expect(readyMulti.ok).toBe(true);
+	expect(readyMulti.detail).toContain("frontier=claude-opus-5-5-high");
+	expect(readyMulti.detail).toContain("standard=claude-sonnet-5-5-medium");
+	expect(readyMulti.detail).not.toContain("single-model");
+});
+
+test("the single-model note needs exactly one distinct advertised id", async () => {
+	for (const models of [
+		["claude-opus-5-5-high", "claude-opus-5-5-high"],
+		[" claude-opus-5-5-high "],
+	]) {
+		const single = await tierCheckFor(models);
+		expect(single.ok).toBe(true);
+		expect(single.detail).toContain(
+			"single-model inventory: claude-opus-5-5-high covers frontier and standard",
+		);
+	}
+	// Two frontier models resolve both tiers to the same id but are not a single-model inventory.
+	const pair = await tierCheckFor(["claude-opus-5-5-high", "opus"]);
+	expect(pair.ok).toBe(true);
+	expect(pair.detail).toContain("frontier=claude-opus-5-5-high");
+	expect(pair.detail).not.toContain("single-model");
+});
+
+test("explicit overrides on a single lower-tier model keep the operator-owned generic text", async () => {
+	const frontierPinned = await tierCheckFor(["claude-sonnet-5-5-medium"], {
+		DELIVERY_FRONTIER_MODEL: "claude-sonnet-5-5-medium",
+		DELIVERY_STANDARD_MODEL: "not-advertised",
+	});
+	expect(frontierPinned.ok).toBe(false);
+	expect(frontierPinned.detail).toContain("missing required tier: standard");
+	expect(frontierPinned.detail).toContain(
+		"covered: frontier=claude-sonnet-5-5-medium",
+	);
+	expect(frontierPinned.detail).not.toContain("safety floor is never lowered");
+	expect(frontierPinned.detail).toContain("model-catalogue.ts map");
+
+	const bothPinned = await tierCheckFor(["haiku"], {
+		DELIVERY_FRONTIER_MODEL: "haiku",
+		DELIVERY_STANDARD_MODEL: "haiku",
+	});
+	expect(bothPinned.ok).toBe(true);
+	expect(bothPinned.detail).toContain("frontier=haiku, standard=haiku");
+	expect(bothPinned.detail).not.toContain("single-model");
+
+	// Without an override the same inventory still fails closed.
+	const unpinned = await tierCheckFor(["haiku"]);
+	expect(unpinned.ok).toBe(false);
+	expect(unpinned.detail).toContain("safety floor is never lowered");
+});
+
+test("an override that does not cover frontier keeps the fail-closed remedy on a single lower-tier model", async () => {
+	for (const env of [
+		{ DELIVERY_STANDARD_MODEL: "claude-sonnet-5-5-medium" },
+		{
+			DELIVERY_FRONTIER_MODEL: "not-advertised",
+			DELIVERY_STANDARD_MODEL: "claude-sonnet-5-5-medium",
+		},
+	]) {
+		const check = await tierCheckFor(["claude-sonnet-5-5-medium"], env);
+		expect(check.ok).toBe(false);
+		expect(check.detail).toContain("missing required tier: frontier");
+		expect(check.detail).toContain(
+			"covered: standard=claude-sonnet-5-5-medium",
+		);
+		expect(check.detail).toContain("frontier safety floor is never lowered");
+		expect(check.detail).toContain("advertise a frontier model on this host");
+		expect(check.detail).not.toContain("model-catalogue.ts map");
+	}
+});

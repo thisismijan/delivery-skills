@@ -1017,6 +1017,53 @@ export async function unmapModelOverride(
 	return { path, overrides: next };
 }
 
+export interface LowerTierOnlyInventory {
+	model: string;
+	kind: "standard" | "fast";
+	detail: string;
+}
+
+// The one distinct, non-empty model id a host inventory advertises, if any.
+export function singleAdvertisedModel(
+	inventory: ModelInventory,
+): string | undefined {
+	const distinct = new Set(
+		inventory.models.map((model) => model.trim()).filter(Boolean),
+	);
+	return distinct.size === 1 ? [...distinct][0] : undefined;
+}
+
+function lowerTierKind(
+	catalogue: ModelCatalogue,
+	model: string,
+): LowerTierOnlyInventory["kind"] | undefined {
+	if (isFastInCatalogue(catalogue, normalizeModelSlug(model))) return "fast";
+	const classified = classifyAdvertisedModel(model, catalogue);
+	if (classified?.standard && !classified.frontier) return "standard";
+	return undefined;
+}
+
+// A host that advertises exactly one model, and that model is positively a
+// standard or fast model, can never satisfy the frontier tier. The failure says
+// so and never offers to pin or map the weaker model upward. Opaque ids the
+// catalogue cannot classify stay on the generic remedy.
+export function describeLowerTierOnlyInventory(
+	catalogue: ModelCatalogue,
+	inventory: ModelInventory,
+	options: { inventoryPath?: string } = {},
+): LowerTierOnlyInventory | undefined {
+	const model = singleAdvertisedModel(inventory);
+	if (model === undefined) return undefined;
+	const kind = lowerTierKind(catalogue, model);
+	if (!kind) return undefined;
+	const where = options.inventoryPath ?? "the host model inventory";
+	return {
+		model,
+		kind,
+		detail: `single-model inventory advertises only ${model}, a ${kind}-tier model; the frontier safety floor is never lowered; remedy: advertise a frontier model on this host and record it in ${where}`,
+	};
+}
+
 export function resolveAvailableModel(
 	catalogue: ModelCatalogue,
 	tier: ModelTier,
@@ -1205,6 +1252,13 @@ export function resolveAvailableModel(
 				availability: evalOnly.candidate.availability,
 			};
 		}
+	}
+
+	const lowerTierOnly = describeLowerTierOnlyInventory(catalogue, inventory);
+	if (lowerTierOnly && (tier === "frontier" || lowerTierOnly.kind === "fast")) {
+		throw new Error(
+			`no live ${tier} model is available; ${lowerTierOnly.detail}`,
+		);
 	}
 
 	const availableCandidates = tierCandidates

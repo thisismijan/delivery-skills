@@ -27,6 +27,7 @@ import {
 	MODEL_INVENTORY_PATH,
 	type ModelCatalogue,
 	ModelFamily,
+	describeLowerTierOnlyInventory,
 	envModelOverrides,
 	familyOf,
 	loadModelCatalogue,
@@ -35,6 +36,7 @@ import {
 	modelInventoryRelativePath,
 	modelOverridesRelativePath,
 	resolveAvailableModel,
+	singleAdvertisedModel,
 } from "./model-catalogue";
 import { credentialState, toolsForProvider } from "./provider-contract";
 import {
@@ -495,6 +497,9 @@ export async function modelTierCoverageDoctorCheck(options: {
 	const covered: string[] = [];
 	const missing: string[] = [];
 	const tierErrors: string[] = [];
+	const resolvedModels: Partial<
+		Record<(typeof REQUIRED_MODEL_TIERS)[number], string>
+	> = {};
 	try {
 		for (const tier of REQUIRED_MODEL_TIERS) {
 			try {
@@ -513,6 +518,7 @@ export async function modelTierCoverageDoctorCheck(options: {
 					preferFamily && resolvedFamily !== preferFamily
 						? ` (fallback from ${preferFamily})`
 						: "";
+				resolvedModels[tier] = resolved.model;
 				covered.push(`${tier}=${resolved.model}${familyNote}`);
 			} catch (error) {
 				missing.push(tier);
@@ -548,17 +554,33 @@ export async function modelTierCoverageDoctorCheck(options: {
 			covered.length > 0 ? ` (covered: ${covered.join(", ")})` : "";
 		const overrideNote =
 			tierErrors.length > 0 ? `; ${tierErrors.join("; ")}` : "";
+		const lowerTierOnly = missing.includes("frontier")
+			? describeLowerTierOnlyInventory(catalogue, loaded.inventory, {
+					inventoryPath: expectedPath,
+				})
+			: undefined;
+		const remedy = lowerTierOnly
+			? lowerTierOnly.detail
+			: `update ${expectedPath} or map a custom advertised model with 'model-catalogue.ts map <frontier|standard> <id>'`;
 		return setup(
 			"Model tier coverage",
-			`${prefix}missing required tier${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}${coveredNote}${overrideNote}; update ${expectedPath} or map a custom advertised model with 'model-catalogue.ts map <frontier|standard> <id>'`,
+			`${prefix}missing required tier${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}${coveredNote}${overrideNote}; ${remedy}`,
 		);
 	}
+	const only = singleAdvertisedModel(loaded.inventory);
+	const singleModelNote =
+		only !== undefined &&
+		describeLowerTierOnlyInventory(catalogue, loaded.inventory) === undefined &&
+		resolvedModels.frontier?.trim() === only &&
+		resolvedModels.standard?.trim() === only
+			? `; single-model inventory: ${only} covers frontier and standard`
+			: "";
 	const fallbackHint = loaded.fallback
 		? `; record ${expectedPath} for host isolation`
 		: "";
 	return ready(
 		"Model tier coverage",
-		`${prefix}${covered.join(", ")}${fallbackHint}`,
+		`${prefix}${covered.join(", ")}${singleModelNote}${fallbackHint}`,
 	);
 }
 

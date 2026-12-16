@@ -1,0 +1,8 @@
+{
+  "workItemKey": "DSK-3",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/model-catalogue.ts",
+    "factory/scripts/doctor.ts"
+  ]
+}

@@ -1109,3 +1109,180 @@ test("explicit env and repo model overrides unblock arbitrary custom models with
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+const singleInventory = (models: string[]) => ({
+	version: 1 as const,
+	recordedAt: "2026-12-16T14:30:00.000Z",
+	models,
+});
+
+const FRONTIER_REMEDY =
+	"advertise a frontier model on this host and record it in the host model inventory";
+
+function frontierFailure(
+	catalogue: Awaited<ReturnType<typeof loadModelCatalogue>>,
+	models: string[],
+	tier: "frontier" | "standard" = "frontier",
+): string {
+	try {
+		resolveAvailableModel(catalogue, tier, singleInventory(models));
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	throw new Error(`${tier} unexpectedly resolved for ${models.join(", ")}`);
+}
+
+test("a single advertised frontier model resolves both frontier and standard to it", async () => {
+	const catalogue = await loadModelCatalogue();
+	for (const model of [
+		"claude-opus-5-5-high",
+		"gemini-4-neon-xhigh",
+		"gpt-6.3-astra-high",
+		"muse-wonder-1.0-high",
+		"openai/gpt-7",
+	]) {
+		for (const tier of ["frontier", "standard"] as const) {
+			expect(
+				resolveAvailableModel(catalogue, tier, singleInventory([model])),
+			).toMatchObject({ tier, model, availability: "live" });
+		}
+	}
+	// A duplicate entry of the same id is still one advertised model.
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"standard",
+			singleInventory(["claude-opus-5-5-high", "claude-opus-5-5-high"]),
+		).model,
+	).toBe("claude-opus-5-5-high");
+	// A preferred family the single model does not belong to never blocks coverage.
+	for (const tier of ["frontier", "standard"] as const) {
+		expect(
+			resolveAvailableModel(
+				catalogue,
+				tier,
+				singleInventory(["claude-opus-5-5-high"]),
+				{ preferFamily: "gemini" },
+			).model,
+		).toBe("claude-opus-5-5-high");
+	}
+});
+
+test("a single standard model fails closed on frontier with an advertise-a-frontier-model remedy", async () => {
+	const catalogue = await loadModelCatalogue();
+	const message = frontierFailure(catalogue, ["claude-sonnet-5-5-medium"]);
+	expect(message).toContain("no live frontier model is available;");
+	expect(message).toContain(
+		"single-model inventory advertises only claude-sonnet-5-5-medium",
+	);
+	expect(message).toContain("standard-tier model");
+	expect(message).toContain("frontier safety floor is never lowered");
+	expect(message).toContain(FRONTIER_REMEDY);
+	expect(message).not.toContain("DELIVERY_FRONTIER_MODEL");
+	expect(message).not.toContain("model-catalogue.ts map");
+	// The same model still covers the standard tier.
+	expect(
+		resolveAvailableModel(
+			catalogue,
+			"standard",
+			singleInventory(["claude-sonnet-5-5-medium"]),
+		).model,
+	).toBe("claude-sonnet-5-5-medium");
+	// Duplicates of the same id are still one model.
+	expect(
+		frontierFailure(catalogue, [
+			"claude-sonnet-5-5-medium",
+			"claude-sonnet-5-5-medium",
+		]),
+	).toContain(FRONTIER_REMEDY);
+});
+
+test("a single fast model satisfies neither frontier nor standard", async () => {
+	const catalogue = await loadModelCatalogue();
+	for (const tier of ["frontier", "standard"] as const) {
+		const message = frontierFailure(catalogue, ["haiku"], tier);
+		expect(message).toContain(`no live ${tier} model is available;`);
+		expect(message).toContain("single-model inventory advertises only haiku");
+		expect(message).toContain("fast-tier model");
+		expect(message).toContain("frontier safety floor is never lowered");
+		expect(message).toContain(FRONTIER_REMEDY);
+		expect(message).not.toContain("DELIVERY_");
+		expect(message).not.toContain("model-catalogue.ts map");
+	}
+});
+
+test("no lone standard or fast catalogue model ever satisfies frontier", async () => {
+	const catalogue = await loadModelCatalogue();
+	const frontierIds = new Set(
+		catalogueModels(catalogue, "frontier").flatMap((candidate) => [
+			candidate.id,
+			...candidate.aliases,
+		]),
+	);
+	let checked = 0;
+	for (const tier of ["standard", "fast"] as const) {
+		for (const candidate of catalogueModels(catalogue, tier)) {
+			for (const id of [candidate.id, ...candidate.aliases]) {
+				// Bare slugs listed under both tiers are intentionally frontier (see the GPT 6.x test).
+				if (frontierIds.has(id)) continue;
+				checked += 1;
+				const message = frontierFailure(catalogue, [id]);
+				expect(message).toContain(`advertises only ${id}`);
+				expect(message).toContain(`${tier}-tier model`);
+				expect(message).toContain(FRONTIER_REMEDY);
+			}
+		}
+	}
+	expect(checked).toBeGreaterThan(20);
+});
+
+test("multi-model and unrecognised single-model failures keep the override remedy", async () => {
+	const catalogue = await loadModelCatalogue();
+	const legacy =
+		"no live frontier model is available; advertised models do not match any frontier catalogue entry or family pattern; set DELIVERY_FRONTIER_MODEL=<advertised-id> or run 'model-catalogue.ts map frontier <advertised-id>'";
+	expect(
+		frontierFailure(catalogue, ["claude-sonnet-5-5-medium", "haiku"]),
+	).toBe(legacy);
+	expect(
+		frontierFailure(catalogue, [
+			"claude-sonnet-5-5-medium",
+			"gemini-4-argon-medium",
+		]),
+	).toBe(legacy);
+	expect(frontierFailure(catalogue, ["corp-azure-prod"])).toBe(legacy);
+	expect(frontierFailure(catalogue, [])).toBe(legacy);
+});
+
+test("multi-model inventories keep tier selection and family preference with a lone frontier model present", async () => {
+	const catalogue = await loadModelCatalogue();
+	const mixed = singleInventory([
+		"claude-opus-5-5-high",
+		"claude-sonnet-5-5-medium",
+		"gemini-4-neon-xhigh",
+		"gemini-4-argon-medium",
+	]);
+	expect(resolveAvailableModel(catalogue, "frontier", mixed).model).toBe(
+		"claude-opus-5-5-high",
+	);
+	expect(resolveAvailableModel(catalogue, "standard", mixed).model).toBe(
+		"claude-sonnet-5-5-medium",
+	);
+	expect(
+		resolveAvailableModel(catalogue, "frontier", mixed, {
+			preferFamily: "gemini",
+		}).model,
+	).toBe("gemini-4-neon-xhigh");
+	expect(
+		resolveAvailableModel(catalogue, "standard", mixed, {
+			preferFamily: "gemini",
+		}).model,
+	).toBe("gemini-4-argon-medium");
+	// Two frontier models from one family are not a single-model inventory.
+	const twoOpus = singleInventory(["claude-opus-5-5-high", "opus"]);
+	expect(resolveAvailableModel(catalogue, "frontier", twoOpus).model).toBe(
+		"claude-opus-5-5-high",
+	);
+	expect(resolveAvailableModel(catalogue, "standard", twoOpus).model).toBe(
+		"claude-opus-5-5-high",
+	);
+});
