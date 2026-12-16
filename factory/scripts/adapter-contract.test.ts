@@ -205,3 +205,114 @@ test("named-host compatibility wrappers live with their adapters", () => {
 		/--cursor|--claude|--codex|--store|--all/,
 	);
 });
+
+const ADAPTER_DISPATCH = {
+	id: "worker.dispatch",
+	available: true,
+	mode: "native",
+	dispatch: "local-worktree",
+};
+
+function adapterDoc(extra: unknown[], base = COMPLETE_CAPABILITIES) {
+	return { name: "sample", version: 1, capabilities: [...base, ...extra] };
+}
+
+test("an adapter declares host-managed worker dispatch", () => {
+	const doc = adapterDoc([ADAPTER_DISPATCH]);
+	expect(validateAdapterManifest(doc, "sample")).toEqual([]);
+	const runtime = parseRuntimeManifest(adapterRuntimeManifest(doc, "sample"));
+	expect(runtime.capabilities["worker.dispatch"]).toMatchObject({
+		available: true,
+		mode: "native",
+		invocation: "adapter:sample:worker.dispatch",
+		dispatch: "local-worktree",
+	});
+});
+
+test("an adapter can name a reconciliation adapter on a remote entry", () => {
+	const doc = adapterDoc([
+		{
+			...ADAPTER_DISPATCH,
+			mode: "provider",
+			dispatch: "remote-worker",
+			reconciliation: { adapter: "sample-adapter" },
+		},
+	]);
+	expect(validateAdapterManifest(doc, "sample")).toEqual([]);
+	const runtime = parseRuntimeManifest(adapterRuntimeManifest(doc, "sample"));
+	expect(runtime.capabilities["worker.dispatch"]).toMatchObject({
+		mode: "adapter",
+		dispatch: "remote-worker",
+		reconciliation: { adapter: "sample-adapter" },
+	});
+});
+
+test("a misplaced adapter dispatch field is rejected", () => {
+	const errors = (extra: unknown[]) =>
+		validateAdapterManifest(adapterDoc(extra), "sample").join("\n");
+	expect(errors([{ ...ADAPTER_DISPATCH, dispatch: "anywhere" }])).toMatch(
+		/dispatch/,
+	);
+	expect(
+		errors([
+			{ ...ADAPTER_DISPATCH, reconciliation: { adapter: "sample-adapter" } },
+		]),
+	).toMatch(/reconciliation/);
+	expect(
+		errors([
+			{ ...ADAPTER_DISPATCH, dispatch: "remote-worker", reconciliation: {} },
+		]),
+	).toMatch(/reconciliation/);
+	const withDispatchField = COMPLETE_CAPABILITIES.map((capability) =>
+		capability.id === "process.run"
+			? { ...capability, dispatch: "local-worktree" }
+			: capability,
+	);
+	expect(
+		validateAdapterManifest(
+			adapterDoc([], withDispatchField as never),
+			"sample",
+		).join("\n"),
+	).toMatch(/dispatch/);
+});
+
+test("an adapter entry the manifest would reject is rejected", () => {
+	const errors = (entry: unknown) =>
+		validateAdapterManifest(adapterDoc([entry]), "sample").join("\n");
+	expect(
+		errors({ id: "worker.dispatch", available: true, mode: "native" }),
+	).toMatch(/dispatch/);
+	expect(
+		errors({
+			id: "worker.dispatch",
+			available: false,
+			mode: "unavailable",
+			dispatch: "local-worktree",
+		}),
+	).toMatch(/dispatch/);
+	expect(
+		errors({
+			id: "worker.dispatch",
+			available: false,
+			mode: "unavailable",
+			dispatch: undefined,
+			reconciliation: { adapter: "sample-adapter" },
+		}),
+	).toMatch(/reconciliation/);
+	expect(errors({ ...ADAPTER_DISPATCH, mode: "unenforced" })).toMatch(/mode/);
+});
+
+test("an adapter without the worker dispatch entry stays valid", () => {
+	expect(
+		validateAdapterManifest(
+			{ name: "sample", version: 1, capabilities: COMPLETE_CAPABILITIES },
+			"sample",
+		),
+	).toEqual([]);
+	const runtime = adapterRuntimeManifest(
+		{ name: "sample", version: 1, capabilities: COMPLETE_CAPABILITIES },
+		"sample",
+	);
+	expect(runtime.capabilities["worker.dispatch"]).toBeUndefined();
+	expect(ADAPTER_CAPABILITY_IDS).not.toContain("worker.dispatch");
+});

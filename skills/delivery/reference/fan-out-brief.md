@@ -27,6 +27,28 @@ START       git worktree add --detach <path> <full-base-sha> && cd <path> && /de
 
 Under `auto`, `START` ends with `/delivery auto <KEY>` instead.
 
+## Host-dispatched workers
+
+When the dispatch gate (`reference/auto-fan-out.md`) reports `hostDispatch`,
+the host starts the worker itself, so add two one-line fields after `START`:
+
+```
+WORKTREE    <absolute path of the worker's worktree>
+JOURNAL     <state-root>/workers/<run-id>/<KEY>.md
+```
+
+Both paths are absolute and normalized, and may hold spaces. Lint the brief
+with the host-dispatch option and the two pins:
+
+```
+bun "${FACTORY_ROOT}/scripts/brief-lint.ts" check <brief.md> --host-dispatch --workers-dir <state-root>/workers/<run-id> --repo-root <repoRoot>
+```
+
+`--workers-dir` makes `JOURNAL` exactly `<workers-dir>/<KEY>.md`, the file the
+watch reads. `--repo-root` refuses a worktree that is the primary checkout. A
+pin without `--host-dispatch` is a usage error. Without the option, the two
+fields are optional and are not judged.
+
 ## Advisory worker returns
 
 A research or diagnosis worker returns `{ summary, facts, evidencePaths,

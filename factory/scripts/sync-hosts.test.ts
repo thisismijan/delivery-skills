@@ -777,6 +777,38 @@ test("a store installed before manifests recorded an adapter is still synced and
 	});
 });
 
+test("a nested reconciliation adapter name never replaces the manifest adapter", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const nested = {
+			"worker.dispatch": {
+				available: true,
+				mode: "adapter",
+				invocation: "host.worker.remote",
+				dispatch: "remote-worker",
+				reconciliation: { adapter: "codex" },
+			},
+		};
+		await writeFile(
+			join(hosts.store, "_factory", "runtime-manifest.json"),
+			JSON.stringify({ version: 1, capabilities: nested }),
+		);
+		await writeFile(
+			join(hosts.desktop, "_factory", "runtime-manifest.json"),
+			JSON.stringify({
+				version: 1,
+				adapter: "claude-code",
+				capabilities: nested,
+			}),
+		);
+		const result = await runSync(["--dry-run"], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).not.toContain("manifest adapter is codex");
+		expect(result.stdout).toContain("Targets: 4");
+		expect(result.stdout).toMatch(/claude-code.*desktop/);
+	});
+});
+
 test("syncs every discovered target from one checkout and verifies manifest, constitution, and hooks", async () => {
 	await withTempRoot(async (root) => {
 		const hosts = await layoutHosts(root);

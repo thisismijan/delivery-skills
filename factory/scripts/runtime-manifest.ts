@@ -13,9 +13,15 @@ export const CAPABILITY_IDS = [
 	"mutation.guard",
 	"usage.read",
 ] as const;
-export type CapabilityId = (typeof CAPABILITY_IDS)[number];
+export const OPTIONAL_CAPABILITY_IDS = ["worker.dispatch"] as const;
+export type CapabilityId =
+	| (typeof CAPABILITY_IDS)[number]
+	| (typeof OPTIONAL_CAPABILITY_IDS)[number];
 
-export const CapabilityId = z.enum(CAPABILITY_IDS);
+export const CapabilityId = z.enum([
+	...CAPABILITY_IDS,
+	...OPTIONAL_CAPABILITY_IDS,
+]);
 
 export const CapabilityMode = z.enum(["native", "adapter", "unavailable"]);
 export type CapabilityMode = z.infer<typeof CapabilityMode>;
@@ -27,11 +33,20 @@ export const MutationEnforcement = z.enum([
 ]);
 export type MutationEnforcement = z.infer<typeof MutationEnforcement>;
 
+export const WORKER_DISPATCH_MODES = [
+	"local-worktree",
+	"remote-worker",
+] as const;
+export type WorkerDispatchMode = (typeof WORKER_DISPATCH_MODES)[number];
+
 export const HOST_PROFILES = ["read-only", "full-lifecycle"] as const;
 export type HostProfile = (typeof HOST_PROFILES)[number];
 
 export const HOST_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 export const HostId = z.string().regex(HOST_ID_PATTERN);
+
+export const WorkerReconciliation = z.object({ adapter: HostId }).strict();
+export type WorkerReconciliation = z.infer<typeof WorkerReconciliation>;
 
 export const CapabilityDescriptor = z
 	.object({
@@ -41,6 +56,8 @@ export const CapabilityDescriptor = z
 		provider: HostId.optional(),
 		enforcement: MutationEnforcement.optional(),
 		models: z.array(z.string().min(1)).optional(),
+		dispatch: z.enum(WORKER_DISPATCH_MODES).optional(),
+		reconciliation: WorkerReconciliation.optional(),
 	})
 	.strict()
 	.superRefine((descriptor, ctx) => {
@@ -94,6 +111,53 @@ export const RuntimeManifest = z
 					path: ["capabilities", id, "provider"],
 					message,
 				});
+			}
+		}
+		for (const [id, descriptor] of Object.entries(manifest.capabilities)) {
+			const issue = (field: string, message: string) =>
+				ctx.addIssue({
+					code: "custom",
+					path: ["capabilities", id, field],
+					message,
+				});
+			if (id !== "worker.dispatch") {
+				if (descriptor.dispatch !== undefined) {
+					issue("dispatch", "only worker.dispatch may declare a dispatch mode");
+				}
+				if (descriptor.reconciliation !== undefined) {
+					issue(
+						"reconciliation",
+						"only worker.dispatch may declare a reconciliation adapter",
+					);
+				}
+				continue;
+			}
+			if (!descriptor.available) {
+				if (descriptor.dispatch !== undefined) {
+					issue(
+						"dispatch",
+						"an unavailable worker.dispatch cannot declare a dispatch mode",
+					);
+				}
+				if (descriptor.reconciliation !== undefined) {
+					issue(
+						"reconciliation",
+						"an unavailable worker.dispatch cannot declare a reconciliation adapter",
+					);
+				}
+				continue;
+			}
+			if (descriptor.dispatch === undefined) {
+				issue("dispatch", "an available worker.dispatch needs a dispatch mode");
+			}
+			if (
+				descriptor.reconciliation !== undefined &&
+				descriptor.dispatch !== "remote-worker"
+			) {
+				issue(
+					"reconciliation",
+					"only a remote-worker dispatch may name a reconciliation adapter",
+				);
 			}
 		}
 	});
@@ -206,6 +270,8 @@ const MISSING_REMEDIES: Record<CapabilityId, string> = {
 		"Configure an enforceable mutation boundary, then advertise mutation.guard with enforced mode in the runtime manifest.",
 	"usage.read":
 		"Configure a host that can report its session usage, then advertise usage.read in the runtime manifest; until then spend is recorded as a labelled dispatch estimate.",
+	"worker.dispatch":
+		"Declare how parallel workers are placed with worker.dispatch in the host's adapter file (dispatch local-worktree, or remote-worker with a verified reconciliation adapter), or advertise agent.dispatch for plain worktree workers.",
 };
 
 export function parseRuntimeManifest(input: unknown): RuntimeManifest {

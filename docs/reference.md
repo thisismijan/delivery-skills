@@ -848,7 +848,8 @@ packet; an empty diff file fails, because a review needs the complete diff.
 
 `runtime-manifest.json`: `process.run`, `agent.dispatch`, `model.inventory`,
 `forge.change`, `tracker.item`, `review.publish`, `mutation.guard`,
-`usage.read`.
+`usage.read`. The optional `worker.dispatch` capability is listed apart,
+because a manifest that omits it stays valid.
 
 The optional `adapter` field names the adapter chosen with
 `install.sh --adapter <name>` and is left out when none was chosen.
@@ -862,6 +863,43 @@ to full lifecycle; only a verified mutation guard does that. A reinstall with
 `available: false` until a host can fill it in. When it is unavailable, spend
 recording falls back to a labelled dispatch estimate, and an `enforce` budget
 in `usd` or `tokens` pauses at the next check.
+
+## Worker dispatch
+
+`worker.dispatch` is optional. It tells `auto` how parallel workers are placed.
+An available entry carries one `dispatch` mode: `local-worktree` (the host
+starts workers in worktrees on the same machine, with no container sandbox) or
+`remote-worker` (workers run on other machines). A `remote-worker` entry may
+carry `reconciliation: { adapter: <host id> }`. A `worker.dispatch` entry that
+is not available counts as absent. `auto` still requires `agent.dispatch`,
+because the stage subagents need it on every host.
+
+A host declares the capability in its adapter file, for example
+`{ "id": "worker.dispatch", "available": true, "mode": "native", "dispatch": "local-worktree" }`.
+A reinstall regenerates `runtime-manifest.json` from the adapter file, so a hand
+edit of the installed manifest does not survive it.
+
+```text
+bun "$FACTORY_ROOT/scripts/worker-dispatch.ts" check <repoRoot> [<runtime-manifest.json>]
+```
+
+The gate prints one JSON decision with `mode` `container-sandbox`,
+`local-worktree`, or `remote-worker`. A confirmed usable sandbox wins over a
+`local-worktree` declaration. Exit codes: `0` ok, `3` capability refusal, `1`
+confirmed sandbox that cannot run (an unreadable manifest also exits `1`, with
+a message on stderr only), `2` usage. Exit `3` of the gate is separate from
+`sandbox-run.ts check`, where `3` means no sandbox was confirmed.
+
+A reconciliation adapter is verified only when its id is in
+`VERIFIED_RECONCILIATION_ADAPTERS` in `scripts/worker-dispatch.ts`. A manifest,
+an overlay, or an adapter file can name one and cannot verify it. The set is
+empty, so a `remote-worker` declaration always stops the fan-out with
+`remote-worker dispatch has no verified remote reconciliation adapter` and
+never falls back to serial or local execution.
+
+For host-dispatched workers, `brief-lint.ts check <brief.md> --host-dispatch
+[--workers-dir <dir>] [--repo-root <dir>]` also requires a `WORKTREE` and a
+`JOURNAL` field (see `skills/delivery/reference/fan-out-brief.md`).
 
 ## Forge command
 
