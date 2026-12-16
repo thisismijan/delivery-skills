@@ -1,0 +1,15 @@
+{
+  "workItemKey": "DSK-9",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/workspace-repos.ts",
+    "factory/scripts/entry-route.ts",
+    "factory/scripts/next-action.ts",
+    "skills/delivery/SKILL.md",
+    "skills/delivery/reference/entries.md",
+    "skills/delivery/reference/orchestration.md",
+    "factory/scripts/entry-route-heldout.test.ts",
+    "factory/skill-size-ceilings.json",
+    "docs/reference.md"
+  ]
+}

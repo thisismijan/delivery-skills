@@ -1008,6 +1008,36 @@ affected gates. For a merged revision, it creates a new reviewed recovery
 change. It never retries provider jobs, reverts, or writes to the default
 branch.
 
+## Entry routing and workspace resolution
+
+Two scripts run before the conductor's repository checks. They are read-only,
+they write no file, and they never clone a repository.
+
+```
+scripts/workspace-repos.ts discover <cwd>
+scripts/workspace-repos.ts resolve <cwd> [<pick> [<listId>]]
+scripts/entry-route.ts "<args>"
+```
+
+`discover` prints `state` `repo` (exit 0) when `<cwd>` is a work tree root, or
+a subdirectory of one that holds no other repository. It prints `choose` or
+`none` (exit 3) with a candidate list (the enclosing work tree first), a
+`listId`, and one question when `<cwd>` is not inside a work tree or is a
+subdirectory that holds other repositories. It prints `stop` (exit 1) for a
+linked work tree whose git directory is gone. It lists repositories up to two levels below `<cwd>`, skips
+hidden folders, `node_modules`, `vendor`, `dist`, `build`, and `target`, never
+follows symbolic links, and stops at 25. `resolve` takes the operator's number
+(with the `listId` that was shown), name, or path, and prints `repo` (exit 0) or
+`stop` (exit 1). A usage error exits 2.
+
+`entry-route.ts` maps a short plain-language request onto the arguments of a
+Phase 0 entry: `status`, `sessions`, `help`, `doctor`, `review <iid> [KEY]`, or
+`ship <iid>`. It prints `route` `canonical`, `natural`, or `prose` (exit 0), or
+`clarify` with one question and a list of commands (exit 3). A usage error exits 2
+and any internal error exits 1. It never routes
+plain language to a stage that changes work, merge, land, or close. Ambiguous
+or incomplete input is a `clarify`.
+
 ## Session tools
 
 `/delivery doctor` writes `.delivery/runtime/mcp-inventory.<host>.json` (or
