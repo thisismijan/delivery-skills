@@ -266,3 +266,61 @@ test("Kill All shows the filter summary stored with the rendered snapshot even i
 	expect(dialog.textContent).not.toContain("typed-later");
 	expect(dialog.byClass("target-id").map((n) => n.textContent)).toEqual(["A"]);
 });
+
+test("dashboard includes ide runtime option, keeps Cursor IDE Kill disabled, and skips Cursor IDE rows in Kill All", async () => {
+	const ideSession: AgentSession = {
+		id: "cursor-ide:ide-1",
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "active",
+		startedAt: "2026-10-29T11:30:00.000Z",
+		durationSeconds: 1800,
+		task: "Cursor IDE composer chat",
+		currentActivity: "Editing monitor-ui.ts",
+		tokens: {
+			available: false,
+			reason: "Cursor IDE state.vscdb does not expose per-session token counts",
+		},
+		capabilities: {
+			canKill: false,
+			killReason: "Cursor IDE sessions are read-only",
+			hasTokens: false,
+			hasLiveActivity: true,
+		},
+	};
+
+	// Cursor IDE only -> Kill button disabled with read-only tooltip, Kill All disabled
+	const solo = boot([ideSession]);
+	await settle();
+	expect(solo.html).toContain('<option value="ide">ide</option>');
+	const soloButtons = solo.node("cards").byClass("kill-btn");
+	expect(soloButtons).toHaveLength(1);
+	expect(soloButtons[0]?.disabled).toBe(true);
+	expect(soloButtons[0]?.title).toBe("Cursor IDE sessions are read-only");
+	expect(solo.node("kill-all").disabled).toBe(true);
+
+	// Mixed with killable worker -> Kill All skips the Cursor IDE row and sends only the killable id
+	const mixed = boot([session("delivery:r1:W-1", true), ideSession], () => ({
+		stopped: 1,
+		skipped: 0,
+		failed: 0,
+		results: [],
+	}));
+	await settle();
+	const mixedButtons = mixed.node("cards").byClass("kill-btn");
+	expect(mixedButtons[0]?.disabled).toBe(false);
+	expect(mixedButtons[1]?.disabled).toBe(true);
+	expect(mixedButtons[1]?.title).toBe("Cursor IDE sessions are read-only");
+
+	mixed.node("kill-all").click();
+	const dialog = mixed.node("confirm-dialog");
+	expect(dialog.hidden).toBe(false);
+	expect(dialog.textContent).toMatch(/1 read-only/);
+	expect(dialog.byClass("target-id").map((n) => n.textContent)).toEqual([
+		"delivery:r1:W-1",
+	]);
+	dialog.byClass("confirm-yes")[0]?.click();
+	await settle();
+	expect(mixed.posts).toHaveLength(1);
+	expect(mixed.posts[0]?.body).toEqual({ targetIds: ["delivery:r1:W-1"] });
+});

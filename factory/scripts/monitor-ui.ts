@@ -367,6 +367,7 @@ export function renderMonitorHtml(): string {
 <option value="">all runtimes</option>
 <option value="local">local</option>
 <option value="cloud">cloud</option>
+<option value="ide">ide</option>
 </select>
 <input id="filter-runId" type="search" placeholder="delivery runId" aria-label="Delivery runId filter">
 </div>

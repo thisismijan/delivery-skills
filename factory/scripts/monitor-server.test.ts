@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import {
 	mkdirSync,
@@ -9,6 +10,10 @@ import {
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+	CURSOR_IDE_KILL_REASON,
+	createCursorIdeProvider,
+} from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
 	type MonitorServerHandle,
@@ -233,6 +238,7 @@ test("the default delivery provider serves workers from the state root", async (
 		"claude-code",
 		"codex-cli",
 		"cursor-cli",
+		"cursor-ide",
 	]);
 	expect(defaultProviders({ repoRoot }).map((p) => p.id)).toEqual([
 		"delivery",
@@ -240,6 +246,7 @@ test("the default delivery provider serves workers from the state root", async (
 		"claude-code",
 		"codex-cli",
 		"cursor-cli",
+		"cursor-ide",
 	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",
@@ -648,4 +655,75 @@ test("dashboard script never uses HTML-injecting APIs", async () => {
 	]) {
 		expect(html).not.toContain(banned);
 	}
+});
+
+test("Cursor IDE sessions filter by runtime=ide and are skipped by both per-agent Kill and Kill All", async () => {
+	const cursorDir = tempRepo();
+	const dbPath = join(cursorDir, "globalStorage", "state.vscdb");
+	mkdirSync(join(cursorDir, "globalStorage"), { recursive: true });
+	const db = new Database(dbPath);
+	db.exec(
+		"CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);",
+	);
+	db.query("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
+		"composer.composerData",
+		JSON.stringify({
+			allComposers: [
+				{
+					composerId: "ide-1",
+					name: "Cursor IDE composer chat",
+					subtitle: "Reviewing diff",
+					createdAt: NOW.getTime() - 10 * 60_000,
+					lastUpdatedAt: NOW.getTime() - 60_000,
+				},
+			],
+		}),
+	);
+	db.close();
+
+	const stops: string[] = [];
+	const handle = start([
+		stoppable("fake", [killable("fake:1")], stops),
+		createCursorIdeProvider({ storageRoot: cursorDir, env: {} }),
+	]);
+
+	const ideOnly = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions?runtime=ide`)).json(),
+	);
+	expect(ideOnly.sessions).toHaveLength(1);
+	expect(ideOnly.sessions[0]).toMatchObject({
+		id: "cursor-ide:ide-1",
+		provider: "cursor-ide",
+		runtime: "ide",
+		tokens: { available: false },
+		capabilities: {
+			canKill: false,
+			killReason: CURSOR_IDE_KILL_REASON,
+			hasTokens: false,
+		},
+	});
+
+	const singleKill = await post(
+		handle,
+		`/api/sessions/${encodeURIComponent("cursor-ide:ide-1")}/kill`,
+		{},
+	);
+	expect(singleKill.status).toBe(200);
+	expect(await singleKill.json()).toEqual({
+		id: "cursor-ide:ide-1",
+		ok: false,
+		status: "skipped",
+		message: CURSOR_IDE_KILL_REASON,
+	});
+	expect(stops).toEqual([]);
+
+	const killAllRes = await post(handle, "/api/sessions/kill-all", {
+		targetIds: ["fake:1", "cursor-ide:ide-1"],
+	});
+	expect(killAllRes.status).toBe(200);
+	const killAllBody = await killAllRes.json();
+	expect(killAllBody.stopped).toBe(1);
+	expect(killAllBody.skipped).toBe(1);
+	expect(killAllBody.failed).toBe(0);
+	expect(stops).toEqual(["fake:1"]);
 });

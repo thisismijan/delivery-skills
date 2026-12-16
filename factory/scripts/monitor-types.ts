@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SessionRuntime = z.enum(["local", "cloud"]);
+export const SessionRuntime = z.enum(["local", "cloud", "ide"]);
 export type SessionRuntime = z.infer<typeof SessionRuntime>;
 
 export const SessionStatus = z.enum(["active", "idle", "finished"]);
@@ -51,7 +51,13 @@ export const AgentSession = z.object({
 });
 export type AgentSession = z.infer<typeof AgentSession>;
 
-export const ProviderMode = z.enum(["available", "absent", "failed"]);
+export const ProviderMode = z.enum([
+	"available",
+	"degraded",
+	"absent",
+	"failed",
+]);
+export type ProviderMode = z.infer<typeof ProviderMode>;
 
 export const SessionProviderStatus = z.object({
 	provider: z.string(),
@@ -71,7 +77,7 @@ export type MonitorSnapshot = z.infer<typeof MonitorSnapshot>;
 export interface SessionProvider {
 	id: string;
 	listSessions(now: Date): Promise<{
-		mode: "available" | "absent" | "failed";
+		mode: ProviderMode;
 		message?: string;
 		sessions: AgentSession[];
 	}>;
