@@ -121,7 +121,14 @@ function seedStateDb(dbPath: string, opts: SeedOptions = {}): Database | null {
 	if (opts.keepWriterOpen) {
 		return db;
 	}
+	if (mode === "WAL") {
+		db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+	}
 	db.close();
+	if (mode === "WAL") {
+		rmSync(`${dbPath}-wal`, { force: true });
+		rmSync(`${dbPath}-shm`, { force: true });
+	}
 	return null;
 }
 
@@ -806,4 +813,109 @@ test("direct open retry falls back to snapshot cleanly when initial open returns
 	expect(res.mode).toBe("available");
 	expect(res.sessions[0]?.id).toBe("cursor-ide:busy-1");
 	expect(snapshotTree(root)).toEqual(before);
+});
+
+test("large live WAL state.vscdb exceeding maxSnapshotBytes reads directly read-only when -wal and -shm already exist", async () => {
+	const root = tempDir("live-big-wal-");
+	const dbDir = join(root, "globalStorage");
+	const dbPath = join(dbDir, "state.vscdb");
+	const writer = seedStateDb(dbPath, {
+		journalMode: "WAL",
+		kvComposers: {
+			"big-live-1": {
+				composerId: "big-live-1",
+				name: "Initial title",
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(3),
+			},
+		},
+		keepWriterOpen: true,
+	}) as Database;
+	try {
+		writer.query("UPDATE cursorDiskKV SET value = ? WHERE key = ?").run(
+			JSON.stringify({
+				composerId: "big-live-1",
+				name: "Live uncheckpointed big WAL chat",
+				subtitle: "Active edit",
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(1),
+			}),
+			"composerData:big-live-1",
+		);
+		const filesBefore = readdirSync(dbDir).sort();
+		expect(filesBefore).toEqual([
+			"state.vscdb",
+			"state.vscdb-shm",
+			"state.vscdb-wal",
+		]);
+		const before = snapshotTree(root);
+
+		const res = await createCursorIdeProvider({
+			storageRoot: root,
+			maxSnapshotBytes: 1024,
+			env: {},
+		}).listSessions(NOW);
+
+		expect(res.mode).toBe("available");
+		expect(res.sessions.map((s) => s.id)).toEqual(["cursor-ide:big-live-1"]);
+		expect(res.sessions[0]?.task).toBe("Live uncheckpointed big WAL chat");
+		expect(readdirSync(dbDir).sort()).toEqual(filesBefore);
+		const after = snapshotTree(root);
+		expect(after[dbPath]).toBe(before[dbPath]);
+		expect(after[`${dbPath}-wal`]).toBe(before[`${dbPath}-wal`]);
+	} finally {
+		writer.close();
+	}
+});
+
+test("reports live context token counts from contextTokensUsed or promptTokenBreakdown when present", async () => {
+	const root = tempDir("ide-tokens-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(dbPath, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"tok-direct": {
+				composerId: "tok-direct",
+				name: "Direct context tokens",
+				contextTokensUsed: 132451,
+				createdAt: minutesAgoMs(20),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+			"tok-breakdown": {
+				composerId: "tok-breakdown",
+				name: "Breakdown fallback tokens",
+				promptTokenBreakdown: { totalUsedTokens: 48200, maxTokens: 300000 },
+				createdAt: minutesAgoMs(20),
+				lastUpdatedAt: minutesAgoMs(2),
+			},
+			"tok-none": {
+				composerId: "tok-none",
+				name: "Zero or missing tokens",
+				contextTokensUsed: 0,
+				createdAt: minutesAgoMs(20),
+				lastUpdatedAt: minutesAgoMs(3),
+			},
+		},
+	});
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	const direct = byId(res.sessions, "cursor-ide:tok-direct");
+	expect(direct.tokens).toEqual({ available: true, totalTokens: 132451 });
+	expect(direct.capabilities.hasTokens).toBe(true);
+
+	const breakdown = byId(res.sessions, "cursor-ide:tok-breakdown");
+	expect(breakdown.tokens).toEqual({ available: true, totalTokens: 48200 });
+	expect(breakdown.capabilities.hasTokens).toBe(true);
+
+	const none = byId(res.sessions, "cursor-ide:tok-none");
+	expect(none.tokens).toEqual({
+		available: false,
+		reason: CURSOR_IDE_TOKEN_REASON,
+	});
+	expect(none.capabilities.hasTokens).toBe(false);
 });

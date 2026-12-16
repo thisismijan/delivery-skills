@@ -6,6 +6,7 @@ import { resolveStateRoot } from "./improvement-state";
 import {
 	type AgentSession,
 	type SessionProvider,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 import { assertSafeRunId, readSpend } from "./run-spend";
@@ -364,6 +365,29 @@ export function createDeliveryWorkerProvider(options: {
 							: sandbox.ok
 								? undefined
 								: sandbox.reason;
+					let attention: AgentSession["attention"];
+					if (
+						state !== "finished" &&
+						status !== undefined &&
+						/\b(blocked|needs[-_\s]?input|waiting|awaiting[-_\s]?approval|needs[-_\s]?approval|paused)\b/i.test(
+							status,
+						)
+					) {
+						attention = {
+							state: "needs_input",
+							reason: sanitizeMessage(`Worker needs input (${status})`),
+						};
+					} else if (state === "finished") {
+						attention = {
+							state: "finished_unviewed",
+							reason: sanitizeMessage(
+								status
+									? `Worker finished (${status}) — not yet viewed`
+									: "Worker finished — not yet viewed",
+							),
+						};
+					}
+					const repo = normalizeRepoName(options.repoRoot);
 					sessions.push({
 						id: `delivery:${runId}:${worker.key}`,
 						provider: "delivery",
@@ -373,6 +397,8 @@ export function createDeliveryWorkerProvider(options: {
 						durationSeconds: Math.max(0, durationSeconds),
 						task: row?.title || worker.key,
 						currentActivity,
+						...(repo === undefined ? {} : { repo }),
+						...(attention === undefined ? {} : { attention }),
 						tokens,
 						capabilities: {
 							canKill: killable,

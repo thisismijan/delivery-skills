@@ -324,3 +324,198 @@ test("dashboard includes ide runtime option, keeps Cursor IDE Kill disabled, and
 	expect(mixed.posts).toHaveLength(1);
 	expect(mixed.posts[0]?.body).toEqual({ targetIds: ["delivery:r1:W-1"] });
 });
+
+test("groups agents by session/run/subagent batch and scopes Kill All to active status and token filters", async () => {
+	const sessions: AgentSession[] = [
+		session("delivery:r1:W-1", true, {
+			status: "active",
+			task: "Implement API",
+			tokens: { available: true, totalTokens: 12000 },
+			capabilities: {
+				canKill: true,
+				hasTokens: true,
+				hasLiveActivity: true,
+			},
+			delivery: { runId: "run-alpha", key: "W-1", sandboxed: true },
+		}),
+		session("delivery:r1:W-2", true, {
+			status: "finished",
+			task: "Old finished worker",
+			delivery: { runId: "run-alpha", key: "W-2", sandboxed: true },
+		}),
+		{
+			id: "cursor-ide:task-0_tool_batch1234abcd",
+			provider: "cursor-ide",
+			runtime: "ide",
+			status: "idle",
+			startedAt: "2026-10-29T11:30:00.000Z",
+			durationSeconds: 900,
+			task: "Explore codebase",
+			currentActivity: "Updated 15m ago",
+			tokens: { available: false, reason: "none" },
+			capabilities: {
+				canKill: false,
+				killReason: "Cursor IDE sessions are read-only",
+				hasTokens: false,
+				hasLiveActivity: true,
+			},
+		},
+		{
+			id: "cursor-ide:task-1_tool_batch1234abcd",
+			provider: "cursor-ide",
+			runtime: "ide",
+			status: "idle",
+			startedAt: "2026-10-29T11:30:00.000Z",
+			durationSeconds: 900,
+			task: "Search tests",
+			currentActivity: "Updated 15m ago",
+			tokens: { available: false, reason: "none" },
+			capabilities: {
+				canKill: false,
+				killReason: "Cursor IDE sessions are read-only",
+				hasTokens: false,
+				hasLiveActivity: true,
+			},
+		},
+	];
+
+	const { node, posts } = boot(sessions, () => ({
+		stopped: 1,
+		skipped: 0,
+		failed: 0,
+		results: [],
+	}));
+	await settle();
+
+	// 4 agents collapse into 2 session groups: Delivery run run-alpha + Cursor IDE subagents batch123
+	const groups = node("cards").byClass("group");
+	expect(groups).toHaveLength(2);
+	expect(node("kpi-groups").textContent).toBe("2");
+	expect(groups[0]?.textContent).toContain("Delivery run run-alpha");
+	expect(groups[1]?.textContent).toContain("Cursor IDE subagents batch123");
+
+	// Filter to Active status only -> narrows visible sessions and Kill All targets
+	node("status-active").click();
+	expect(node("kpi-sessions").textContent).toBe("1");
+	expect(node("cards").byClass("kill-btn")).toHaveLength(1);
+
+	node("kill-all").click();
+	const dialog = node("confirm-dialog");
+	expect(dialog.textContent).toContain("status=active");
+	expect(dialog.byClass("target-id").map((n) => n.textContent)).toEqual([
+		"delivery:r1:W-1",
+	]);
+	dialog.byClass("confirm-yes")[0]?.click();
+	await settle();
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.body).toEqual({ targetIds: ["delivery:r1:W-1"] });
+
+	// Reset filters restores all 4 sessions
+	node("filter-reset").click();
+	expect(node("kpi-sessions").textContent).toBe("4");
+});
+
+test("Emergency Stop modal supports presets and target toggles and posts to /api/emergency-stop", async () => {
+	const { node, posts } = boot(
+		[session("delivery:r1:W-1", true), session("cursor-ide:c1", false)],
+		() => ({
+			stopped: 2,
+			skipped: 0,
+			failed: 0,
+			results: [
+				{
+					id: "delivery:r1:W-1",
+					category: "session",
+					ok: true,
+					status: "stopped",
+					message: "Stopped",
+				},
+				{
+					id: "worker:600",
+					category: "worker",
+					ok: true,
+					status: "stopped",
+					message: "Stopped cursor-agent-worker (delivery)",
+				},
+			],
+		}),
+	);
+	await settle();
+
+	node("emergency-stop").click();
+	const dialog = node("confirm-dialog");
+	expect(dialog.hidden).toBe(false);
+	expect(dialog.textContent).toContain("Emergency Stop");
+
+	// Click Nuclear preset to select every target
+	const nuclearBtn = dialog
+		.find((n) => n.tag === "button" && n.textContent.includes("Nuclear"))
+		.at(0);
+	nuclearBtn?.click();
+
+	const executeBtn = dialog
+		.find(
+			(n) => n.tag === "button" && n.textContent === "Execute Emergency Stop",
+		)
+		.at(0);
+	executeBtn?.click();
+	await settle();
+
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/emergency-stop");
+	expect(posts[0]?.body).toEqual({
+		sessions: true,
+		workers: true,
+		claudeDesktop: true,
+		cursorIde: true,
+		force: false,
+	});
+	expect(node("result-banner").hidden).toBe(false);
+	expect(node("result-banner").textContent).toContain("Stopped: 2");
+	expect(node("result-banner").textContent).toContain("worker:600");
+});
+
+test("renders Needs input and Unviewed attention states, filters them, and dismisses Unviewed via Mark viewed", async () => {
+	const { node } = boot([
+		session("claude-code:ask-1", true, {
+			provider: "claude-code",
+			status: "active",
+			attention: {
+				state: "needs_input",
+				reason: "Waiting for user response (AskUserQuestion)",
+			},
+		}),
+		session("cursor-cloud:done-1", false, {
+			provider: "cursor-cloud",
+			runtime: "cloud",
+			status: "finished",
+			attention: {
+				state: "finished_unviewed",
+				reason: "Finished (FINISHED) — not yet viewed",
+			},
+		}),
+	]);
+	await settle();
+
+	expect(node("kpi-attention").textContent).toBe("2");
+	expect(node("count-needs-input").textContent).toBe("1");
+	expect(node("count-unviewed").textContent).toBe("1");
+	expect(node("cards").textContent).toContain("Needs input");
+	expect(node("cards").textContent).toContain("Unviewed");
+
+	// Filter to Needs input only
+	node("filter-needs-input").click();
+	expect(node("kpi-sessions").textContent).toBe("1");
+	expect(node("cards").textContent).toContain("claude-code:ask-1");
+
+	// Switch to Unviewed and mark viewed
+	node("filter-unviewed").click();
+	expect(node("kpi-sessions").textContent).toBe("1");
+	const markBtn = node("cards").byClass("view-btn")[0];
+	expect(markBtn?.textContent).toBe("Mark viewed");
+	markBtn?.click();
+
+	expect(node("count-unviewed").textContent).toBe("0");
+	expect(node("kpi-attention").textContent).toBe("1");
+	expect(node("kpi-sessions").textContent).toBe("0");
+});

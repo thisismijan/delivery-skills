@@ -3,6 +3,7 @@ import {
 	type SessionProvider,
 	type SessionStatus,
 	type SessionTokenUsage,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 
@@ -112,6 +113,44 @@ function taskOf(agent: Json, id: string): string {
 	);
 }
 
+const UNVIEWED_FINISH_WINDOW_MS = 24 * 60 * 60 * 1000;
+const CLOUD_NEEDS_INPUT_STATUSES = new Set([
+	"WAITING",
+	"WAITING_FOR_INPUT",
+	"NEEDS_INPUT",
+	"AWAITING_INPUT",
+	"AWAITING_APPROVAL",
+	"NEEDS_APPROVAL",
+	"BLOCKED",
+	"PAUSED",
+]);
+
+function attentionOf(
+	rawStatus: string | undefined,
+	status: AgentSession["status"],
+	endMs: number,
+	nowMs: number,
+): AgentSession["attention"] {
+	const upper = (rawStatus ?? "").toUpperCase();
+	if (CLOUD_NEEDS_INPUT_STATUSES.has(upper)) {
+		return {
+			state: "needs_input",
+			reason: `Cloud agent waiting for input (${upper})`,
+		};
+	}
+	if (
+		status === "finished" &&
+		nowMs - endMs >= 0 &&
+		nowMs - endMs <= UNVIEWED_FINISH_WINDOW_MS
+	) {
+		return {
+			state: "finished_unviewed",
+			reason: `Finished (${upper || "FINISHED"}) — not yet viewed`,
+		};
+	}
+	return undefined;
+}
+
 function activityOf(agent: Json, rawStatus: string | undefined): string {
 	const target = isRecord(agent.target) ? agent.target : {};
 	const branch = str(target.branchName);
@@ -158,14 +197,26 @@ export function createCursorCloudProvider(
 			signal,
 		});
 
+	let usageRouteNotFound = false;
+	let lastKey = "";
+
 	async function lookupUsage(
 		key: string,
 		id: string,
 		signal: AbortSignal,
-	): Promise<{ tokens: SessionTokenUsage; featureUnavailable: boolean }> {
-		const unavailable = (reason: string, featureUnavailable = false) => ({
+	): Promise<{
+		tokens: SessionTokenUsage;
+		featureUnavailable: boolean;
+		notFound: boolean;
+	}> {
+		const unavailable = (
+			reason: string,
+			featureUnavailable = false,
+			notFound = false,
+		) => ({
 			tokens: { available: false as const, reason },
 			featureUnavailable,
+			notFound,
 		});
 		try {
 			const res = await request(
@@ -176,7 +227,10 @@ export function createCursorCloudProvider(
 			);
 			const text = await res.text();
 			if (res.status === 403 && text.includes("feature_unavailable")) {
-				return unavailable(FEATURE_UNAVAILABLE_REASON, true);
+				return unavailable(FEATURE_UNAVAILABLE_REASON, true, false);
+			}
+			if (res.status === 404) {
+				return unavailable(NOT_REPORTED_REASON, false, true);
 			}
 			if (!res.ok) return unavailable(NOT_REPORTED_REASON);
 			return {
@@ -185,6 +239,7 @@ export function createCursorCloudProvider(
 					reason: NOT_REPORTED_REASON,
 				},
 				featureUnavailable: false,
+				notFound: false,
 			};
 		} catch {
 			return unavailable(NOT_REPORTED_REASON);
@@ -197,6 +252,10 @@ export function createCursorCloudProvider(
 			const key = readKey();
 			if (key === "") {
 				return { mode: "absent", message: NO_KEY_MESSAGE, sessions: [] };
+			}
+			if (key !== lastKey) {
+				lastKey = key;
+				usageRouteNotFound = false;
 			}
 			const scrub = makeScrubber(key);
 			try {
@@ -265,11 +324,13 @@ export function createCursorCloudProvider(
 					});
 				}
 
-				const lookups = rows
-					.filter(
-						(row) => row.tokens === undefined && row.status !== "finished",
-					)
-					.slice(0, MAX_USAGE_LOOKUPS);
+				const lookups = usageRouteNotFound
+					? []
+					: rows
+							.filter(
+								(row) => row.tokens === undefined && row.status !== "finished",
+							)
+							.slice(0, MAX_USAGE_LOOKUPS);
 				if (lookups.length > 0) {
 					const controller = new AbortController();
 					const timer = setTimeout(() => controller.abort(), usageTimeoutMs);
@@ -280,6 +341,9 @@ export function createCursorCloudProvider(
 						lookups.forEach((row, i) => {
 							row.tokens = results[i]?.tokens;
 						});
+						if (results.every((r) => r.notFound)) {
+							usageRouteNotFound = true;
+						}
 					} finally {
 						clearTimeout(timer);
 					}
@@ -300,6 +364,9 @@ export function createCursorCloudProvider(
 						status === "finished" && !Number.isNaN(endMs)
 							? endMs
 							: now.getTime();
+					const source = isRecord(entry.source) ? entry.source : {};
+					const repo = normalizeRepoName(str(source.repository));
+					const attention = attentionOf(rawStatus, status, end, now.getTime());
 					return {
 						id: `${ID_PREFIX}${id}`,
 						provider: PROVIDER_ID,
@@ -309,6 +376,8 @@ export function createCursorCloudProvider(
 						durationSeconds: Math.max(0, Math.floor((end - start) / 1000)),
 						task: scrub(taskOf(entry, id)),
 						currentActivity: scrub(activityOf(entry, rawStatus)),
+						...(repo === undefined ? {} : { repo: scrub(repo) }),
+						...(attention === undefined ? {} : { attention }),
 						tokens,
 						capabilities: {
 							canKill: status !== "finished",

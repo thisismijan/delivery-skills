@@ -1,55 +1,730 @@
 const STYLE = `
-:root{color-scheme:dark;--bg:#0b0e14;--glass:rgba(255,255,255,.045);--line:rgba(255,255,255,.09);--text:#e6e9ef;--muted:#8b93a5;--green:#3ddc97;--amber:#f5b942;--grey:#6b7385;--red:#ff6b6b;--blue:#6ea8fe;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+:root{
+  color-scheme:light;
+  --paper:#F2F4F7;
+  --surface:#FFFFFF;
+  --well:#E8EDF3;
+  --line:#DCE2EA;
+  --line-strong:#C5CFD9;
+  --ink:#131922;
+  --slate:#526071;
+  --muted:#738294;
+  --signal-live:#0E8A5F;
+  --signal-live-bg:#E6F6EF;
+  --signal-idle:#B7791F;
+  --signal-idle-bg:#FDF5E6;
+  --signal-stop:#C53030;
+  --signal-stop-bg:#FCECEC;
+  --accent:#1D4ED8;
+  --accent-bg:#EAF0FF;
+  --sans:ui-sans-serif,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
 *{box-sizing:border-box}
-body{margin:0;padding:16px 20px;background:radial-gradient(1200px 600px at 10% -10%,#1a2236 0,var(--bg) 60%) fixed;color:var(--text);font:13px/1.4 system-ui,-apple-system,Segoe UI,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:12px;align-items:stretch;margin-bottom:12px}
-.kpi{background:var(--glass);border:1px solid var(--line);border-radius:10px;padding:8px 14px;min-width:130px;backdrop-filter:blur(10px)}
-.kpi .label{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.08em}
-.kpi .value{font:600 22px var(--mono)}
-.kpi .value.small{font-size:13px;padding-top:7px}
-.spacer{flex:1}
-.controls{display:flex;gap:8px;align-items:center}
-button,select,input{background:var(--glass);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 10px;font:inherit}
-button{cursor:pointer}
-button:hover{border-color:var(--blue)}
-label.toggle{display:flex;gap:6px;align-items:center;color:var(--muted);cursor:pointer}
-.filters{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+body{
+  margin:0;
+  background:var(--paper);
+  color:var(--ink);
+  font:13.5px/1.45 var(--sans);
+  -webkit-font-smoothing:antialiased;
+}
+.shell{
+  max-width:1360px;
+  margin:0 auto;
+  padding:20px 24px 48px;
+}
+.topbar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  padding-bottom:14px;
+}
+.brand{
+  display:flex;
+  align-items:baseline;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.brand h1{
+  margin:0;
+  font-size:20px;
+  font-weight:650;
+  letter-spacing:-0.02em;
+  color:var(--ink);
+}
+.live-stamp{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font:12px var(--mono);
+  color:var(--slate);
+  font-variant-numeric:tabular-nums;
+}
+.pulse{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--signal-live);
+  box-shadow:0 0 0 3px var(--signal-live-bg);
+}
+.controls{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+button,select,input{
+  font:inherit;
+  color:var(--ink);
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  border-radius:7px;
+  padding:6px 11px;
+  line-height:1.3;
+}
+button{
+  cursor:pointer;
+  font-weight:500;
+  transition:background-color .12s ease,border-color .12s ease,color .12s ease;
+}
+button:hover:not(:disabled){
+  background:var(--well);
+  border-color:#9FB0C2;
+}
+button:focus-visible,select:focus-visible,input:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:1px;
+}
+button.danger{
+  color:var(--signal-stop);
+  border-color:#E7B5B5;
+  background:var(--surface);
+}
+button.danger:hover:not(:disabled){
+  background:var(--signal-stop-bg);
+  border-color:var(--signal-stop);
+}
+button.ghost{
+  background:transparent;
+  border-color:transparent;
+  color:var(--slate);
+  padding:6px 8px;
+}
+button.ghost:hover:not(:disabled){
+  background:var(--well);
+  color:var(--ink);
+}
+button:disabled{
+  opacity:.42;
+  cursor:not-allowed;
+}
+label.toggle{
+  display:inline-flex;
+  gap:6px;
+  align-items:center;
+  color:var(--slate);
+  font-size:12.5px;
+  cursor:pointer;
+  padding:5px 8px;
+  border-radius:7px;
+}
+label.toggle input{
+  margin:0;
+  padding:0;
+  accent-color:var(--ink);
+}
+
+/* Unified horizontal telemetry rail */
+.telemetry{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:stretch;
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:10px;
+  margin-bottom:14px;
+  overflow:hidden;
+}
+.kpi{
+  padding:11px 18px;
+  border-right:1px solid var(--line);
+  min-width:118px;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+}
+.kpi .label{
+  color:var(--slate);
+  font-size:12px;
+  font-weight:500;
+}
+.kpi .value{
+  font:650 22px/1.15 var(--sans);
+  letter-spacing:-0.02em;
+  font-variant-numeric:tabular-nums;
+  margin-top:2px;
+}
+.kpi .value.live{color:var(--signal-live)}
+.kpi .value.tokens-val{font-family:var(--mono);font-size:19px}
+.provider-strip{
+  flex:1;
+  min-width:240px;
+  padding:10px 14px;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+}
+.provider-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 9px;
+  border-radius:6px;
+  border:1px solid var(--line);
+  background:var(--paper);
+  font-size:12px;
+  color:var(--slate);
+  cursor:pointer;
+}
+.provider-chip:hover{
+  border-color:var(--line-strong);
+  color:var(--ink);
+}
+.provider-chip.selected{
+  background:var(--ink);
+  border-color:var(--ink);
+  color:#FFFFFF;
+}
+.provider-chip .p-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:var(--muted);
+}
+.provider-chip.available .p-dot{background:var(--signal-live)}
+.provider-chip.degraded .p-dot{background:var(--signal-idle)}
+.provider-chip.failed .p-dot{background:var(--signal-stop)}
+.provider-chip .p-count{
+  font:600 11.5px var(--mono);
+  font-variant-numeric:tabular-nums;
+  opacity:.85;
+}
+
+/* Notices & action banner */
 .notices{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
-.notice{border:1px solid var(--line);border-left:3px solid var(--amber);background:var(--glass);border-radius:8px;padding:6px 10px;font-size:12px}
-.notice.failed{border-left-color:var(--red)}
-.notice b{font-family:var(--mono)}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:10px}
-.card{background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:10px 12px;backdrop-filter:blur(10px);display:flex;flex-direction:column;gap:6px}
-.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.dot{width:9px;height:9px;border-radius:50%;background:var(--grey)}
-.dot.active{background:var(--green);box-shadow:0 0 8px var(--green)}
-.dot.idle{background:var(--amber)}
-.duration{margin-left:auto;font:600 14px var(--mono)}
-.task{font-weight:600;font-size:14px;overflow-wrap:anywhere}
-.activity{color:var(--muted);overflow-wrap:anywhere}
-.pill{font:11px var(--mono);border:1px solid var(--line);border-radius:999px;padding:1px 8px;color:var(--muted)}
-.pill.provider{color:var(--blue)}
-.pill.tokens{color:var(--green)}
-.pill.unavailable{opacity:.7;cursor:help;border-style:dashed}
-.pill.on{color:var(--green);border-color:rgba(61,220,151,.4)}
-.pill.off{opacity:.5;text-decoration:line-through}
-button.danger{border-color:rgba(255,107,107,.5);color:var(--red)}
-button:disabled{opacity:.4;cursor:not-allowed}
-.card .actions{display:flex;justify-content:flex-end}
-.banner{border:1px solid var(--line);border-left:3px solid var(--blue);background:var(--glass);border-radius:8px;padding:6px 10px;margin-bottom:12px;font-family:var(--mono);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.dialog-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;z-index:10}
+.notices:empty{margin-bottom:0}
+.notice{
+  border:1px solid var(--line);
+  border-left:3px solid var(--signal-idle);
+  background:var(--signal-idle-bg);
+  border-radius:7px;
+  padding:7px 12px;
+  font-size:12.5px;
+  color:var(--ink);
+}
+.notice.failed{
+  border-left-color:var(--signal-stop);
+  background:var(--signal-stop-bg);
+}
+.notice b{font-family:var(--mono);font-size:12px}
+.banner{
+  border:1px solid var(--line);
+  border-left:3px solid var(--accent);
+  background:var(--accent-bg);
+  border-radius:7px;
+  padding:8px 12px;
+  margin-bottom:12px;
+  font:12px/1.45 var(--mono);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  color:var(--ink);
+}
+
+/* Filter & grouping toolbar */
+.toolbar{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:10px 12px;
+  margin-bottom:16px;
+  display:flex;
+  flex-direction:column;
+  gap:9px;
+}
+.toolbar-row{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+.segmented{
+  display:inline-flex;
+  background:var(--well);
+  padding:3px;
+  border-radius:8px;
+  gap:2px;
+}
+.seg-btn{
+  border:none;
+  background:transparent;
+  color:var(--slate);
+  padding:4px 10px;
+  border-radius:6px;
+  font-size:12.5px;
+  font-weight:500;
+}
+.seg-btn:hover:not(:disabled){
+  background:rgba(255,255,255,.55);
+  color:var(--ink);
+}
+.seg-btn.active{
+  background:var(--surface);
+  color:var(--ink);
+  box-shadow:0 1px 2px rgba(19,25,34,.08);
+}
+.seg-count{
+  font:11px var(--mono);
+  color:var(--muted);
+  margin-left:4px;
+  font-variant-numeric:tabular-nums;
+}
+.search-input{
+  flex:1;
+  min-width:170px;
+}
+#filter-repo{
+  max-width:195px;
+  text-overflow:ellipsis;
+}
+.runid-input{
+  width:140px;
+  font-family:var(--mono);
+  font-size:12px;
+}
+.chip-toggle{
+  background:var(--paper);
+  border:1px solid var(--line-strong);
+  color:var(--slate);
+  font-size:12px;
+  padding:5px 10px;
+  border-radius:7px;
+}
+.chip-toggle.on{
+  background:var(--accent-bg);
+  border-color:var(--accent);
+  color:var(--accent);
+}
+.toolbar-spacer{flex:1}
+.field-inline{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:12.5px;
+  color:var(--slate);
+}
+
+/* Grouped session ledgers */
+.groups{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+}
+.group{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:10px;
+  overflow:hidden;
+}
+.group-header{
+  width:100%;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:10px;
+  padding:10px 14px;
+  background:#F8FAFC;
+  border:none;
+  border-bottom:1px solid var(--line);
+  border-radius:0;
+  text-align:left;
+}
+.group-header:hover:not(:disabled){
+  background:#F1F5F9;
+}
+.group.collapsed .group-header{
+  border-bottom:none;
+}
+.group-caret{
+  font:600 11px var(--mono);
+  color:var(--muted);
+  width:14px;
+  display:inline-block;
+  text-align:center;
+}
+.group-title{
+  font-weight:650;
+  font-size:14px;
+  letter-spacing:-0.01em;
+  color:var(--ink);
+}
+.group-meta{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  margin-left:auto;
+}
+.tag{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:11.5px;
+  padding:2px 8px;
+  border-radius:5px;
+  border:1px solid var(--line);
+  background:var(--surface);
+  color:var(--slate);
+  font-variant-numeric:tabular-nums;
+}
+.tag.mono{font-family:var(--mono)}
+.tag.live{
+  background:var(--signal-live-bg);
+  border-color:#B7E4D1;
+  color:var(--signal-live);
+  font-weight:600;
+}
+.tag.idle{
+  background:var(--signal-idle-bg);
+  border-color:#ECD6A8;
+  color:var(--signal-idle);
+}
+.tag.needs-input{
+  background:#FEF3C7;
+  border-color:#F59E0B;
+  color:#B45309;
+  font-weight:600;
+}
+.tag.unviewed{
+  background:#EEF2FF;
+  border-color:#A5B4FC;
+  color:#4338CA;
+  font-weight:600;
+}
+.kpi .value.attention-val{color:#B45309}
+.view-btn{
+  padding:4px 9px;
+  font-size:11.5px;
+  color:#4338CA;
+  border-color:#C7D2FE;
+  background:#EEF2FF;
+}
+.view-btn:hover:not(:disabled){
+  background:#E0E7FF;
+  border-color:#818CF8;
+}
+.tag.provider{
+  color:var(--accent);
+  background:var(--accent-bg);
+  border-color:#C7D8FE;
+  font-family:var(--mono);
+}
+.tag.repo{
+  color:var(--ink);
+  background:var(--well);
+  border-color:var(--line-strong);
+  font-family:var(--mono);
+  font-weight:500;
+}
+.tag.tokens{
+  background:var(--signal-live-bg);
+  border-color:#B7E4D1;
+  color:var(--signal-live);
+  font-family:var(--mono);
+  font-weight:600;
+}
+.tag.unavailable{
+  border-style:dashed;
+  color:var(--muted);
+  cursor:help;
+}
+.group-rows{
+  display:flex;
+  flex-direction:column;
+}
+.group.collapsed .group-rows{
+  display:none;
+}
+
+/* Individual agent flight-strip row */
+.card{
+  display:grid;
+  grid-template-columns:4px minmax(0,1fr) auto;
+  gap:0 14px;
+  align-items:center;
+  padding:11px 14px 11px 0;
+  border-bottom:1px solid var(--line);
+}
+.card:last-child{border-bottom:none}
+.status-rail{
+  align-self:stretch;
+  background:var(--line-strong);
+  border-radius:0 2px 2px 0;
+}
+.status-rail.active{background:var(--signal-live)}
+.status-rail.idle{background:var(--signal-idle)}
+.status-rail.needs_input{background:#D97706}
+.status-rail.finished_unviewed{background:#4F46E5}
+.card-main{
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+}
+.card-top{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:8px;
+}
+.task{
+  font-weight:600;
+  font-size:14px;
+  color:var(--ink);
+  overflow-wrap:anywhere;
+  max-width:74ch;
+}
+.activity{
+  color:var(--slate);
+  font-size:12.5px;
+  overflow-wrap:anywhere;
+  max-width:78ch;
+}
+.card-sub{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  margin-top:2px;
+}
+.cap{
+  font:11px var(--mono);
+  color:var(--muted);
+  padding:1px 6px;
+  border-radius:4px;
+  background:var(--paper);
+}
+.cap.on{color:var(--signal-live);background:var(--signal-live-bg)}
+.cap.off{opacity:.65}
+.card-right{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  justify-content:flex-end;
+}
+.duration{
+  font:600 12.5px var(--mono);
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+  min-width:58px;
+  text-align:right;
+}
+.kill-btn{
+  padding:4px 10px;
+  font-size:12px;
+}
+
+/* Modal confirmation */
+.dialog-backdrop{
+  position:fixed;
+  inset:0;
+  background:rgba(19,25,34,.45);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  z-index:20;
+  padding:16px;
+}
 .dialog-backdrop[hidden]{display:none}
-.dialog{background:#141a26;border:1px solid var(--line);border-radius:12px;padding:16px 18px;max-width:560px;width:90%;max-height:80vh;overflow:auto;display:flex;flex-direction:column;gap:8px}
-.dialog h2{margin:0;font-size:15px}
-.dialog ul{margin:0;padding-left:18px;font:12px var(--mono)}
-.dialog .buttons{display:flex;gap:8px;justify-content:flex-end}
-.empty{color:var(--muted);padding:24px;text-align:center}
+.dialog{
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  border-radius:12px;
+  padding:18px 20px;
+  max-width:560px;
+  width:100%;
+  max-height:80vh;
+  overflow:auto;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  box-shadow:0 18px 40px rgba(19,25,34,.18);
+}
+.dialog h2{
+  margin:0;
+  font-size:16px;
+  font-weight:650;
+  letter-spacing:-0.01em;
+}
+.dialog ul{
+  margin:0;
+  padding:8px 12px 8px 26px;
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:7px;
+  font:12px/1.5 var(--mono);
+}
+.dialog .buttons{
+  display:flex;
+  gap:8px;
+  justify-content:flex-end;
+  margin-top:4px;
+}
+button.estop{
+  background:var(--signal-stop);
+  border-color:var(--signal-stop);
+  color:#FFFFFF;
+  font-weight:600;
+}
+button.estop:hover:not(:disabled){
+  background:#A91E1E;
+  border-color:#A91E1E;
+}
+.estop-presets{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+}
+.estop-list{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.estop-option{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  padding:9px 11px;
+  border:1px solid var(--line);
+  border-radius:8px;
+  background:var(--paper);
+  cursor:pointer;
+}
+.estop-option.warn{
+  border-color:#F1B6B6;
+  background:var(--signal-stop-bg);
+}
+.estop-option input{
+  margin-top:3px;
+}
+.estop-option-body{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+}
+.estop-option-title{
+  font-weight:600;
+  font-size:13px;
+  color:var(--ink);
+}
+.estop-option-desc{
+  font-size:12px;
+  color:var(--slate);
+}
+.empty{
+  background:var(--surface);
+  border:1px dashed var(--line-strong);
+  border-radius:10px;
+  color:var(--slate);
+  padding:32px 20px;
+  text-align:center;
+  font-size:13.5px;
+}
+@media (max-width:760px){
+  .shell{padding:14px 12px 36px}
+  .card{grid-template-columns:4px minmax(0,1fr);gap:8px 10px}
+  .card-right{grid-column:2;justify-content:flex-start}
+  .duration{text-align:left;min-width:0}
+  .kpi{min-width:96px;padding:9px 12px}
+}
+@media (prefers-reduced-motion:reduce){
+  button{transition:none}
+}
 `;
 
 const SCRIPT = `
 "use strict";
-var state = { timer: null, snapshot: null, filterSummary: "", reqId: 0, controller: null };
+var state = {
+  timer: null,
+  autoRefresh: true,
+  snapshot: null,
+  serverFilterSummary: "",
+  reqId: 0,
+  controller: null,
+  statusFilter: "",
+  repoFilter: "",
+  searchText: "",
+  tokensOnly: false,
+  killableOnly: false,
+  attentionFilter: "",
+  viewedKeys: (function () {
+    try {
+      if (typeof localStorage === "undefined") return {};
+      var raw = localStorage.getItem("delivery-monitor:viewed");
+      return raw ? JSON.parse(raw) : {};
+    } catch (_) {
+      return {};
+    }
+  })(),
+  groupBy: "session",
+  collapsed: {}
+};
 var $ = function (id) { return document.getElementById(id); };
+
+function sessionViewKey(s) {
+  return s.id + "|" + s.startedAt + "|" + s.status + "|" + s.currentActivity;
+}
+
+function saveViewedKeys() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem("delivery-monitor:viewed", JSON.stringify(state.viewedKeys));
+    }
+  } catch (_) {}
+}
+
+function effectiveAttention(s) {
+  if (!s.attention) return null;
+  if (s.attention.state === "finished_unviewed" && state.viewedKeys[sessionViewKey(s)]) {
+    return null;
+  }
+  return s.attention;
+}
+
+function markSessionViewed(s) {
+  state.viewedKeys[sessionViewKey(s)] = Date.now();
+  saveViewedKeys();
+  renderView();
+}
+
+function markAllViewed() {
+  var list = state.snapshot ? state.snapshot.sessions : [];
+  var changed = false;
+  list.forEach(function (s) {
+    var att = effectiveAttention(s);
+    if (att && att.state === "finished_unviewed") {
+      state.viewedKeys[sessionViewKey(s)] = Date.now();
+      changed = true;
+    }
+  });
+  if (changed) {
+    saveViewedKeys();
+    renderView();
+  }
+}
 
 function el(tag, className, text) {
   var node = document.createElement(tag);
@@ -60,8 +735,10 @@ function el(tag, className, text) {
 
 function formatDuration(seconds) {
   var s = Math.max(0, Math.floor(seconds));
-  var h = Math.floor(s / 3600);
+  var d = Math.floor(s / 86400);
+  var h = Math.floor((s % 86400) / 3600);
   var m = Math.floor((s % 3600) / 60);
+  if (d > 0) return d + "d " + h + "h";
   return h > 0 ? h + "h " + m + "m" : m + "m " + (s % 60) + "s";
 }
 
@@ -69,72 +746,138 @@ function formatTokens(n) {
   return n.toLocaleString("en-US");
 }
 
-function pill(text, className, title) {
-  var node = el("span", "pill" + (className ? " " + className : ""), text);
+function tag(text, className, title) {
+  var node = el("span", "tag" + (className ? " " + className : ""), text);
   if (title) node.title = title;
   return node;
 }
 
-function renderNotices(providers) {
-  var box = $("notices");
-  box.replaceChildren();
-  providers.forEach(function (p) {
-    if (p.mode === "available" && !p.message) return;
-    var notice = el("div", "notice" + (p.mode === "failed" ? " failed" : ""));
-    notice.appendChild(el("b", "", p.provider));
-    notice.appendChild(el("span", "", " " + p.mode + (p.message ? ": " + p.message : "")));
-    box.appendChild(notice);
+function providerLabel(id) {
+  var map = {
+    "cursor-cloud": "Cursor Cloud",
+    "cursor-ide": "Cursor IDE",
+    "cursor-cli": "Cursor CLI",
+    "claude-code": "Claude Code",
+    "claude-desktop": "Claude Desktop",
+    "codex-cli": "Codex CLI",
+    "delivery": "Delivery workers"
+  };
+  return map[id] || id;
+}
+
+function extractBranch(activity) {
+  if (!activity) return "";
+  var match = /\\(branch ([^,)]+)/.exec(activity);
+  return match && match[1] ? match[1].trim() : "";
+}
+
+function sessionGroupInfo(s, mode) {
+  if (mode === "flat") {
+    return { key: "flat:all", title: "All matching agents", badge: "" };
+  }
+  if (mode === "repo") {
+    return s.repo
+      ? { key: "repo:" + s.repo, title: s.repo, badge: "repo" }
+      : { key: "repo:unassigned", title: "No repository detected", badge: "" };
+  }
+  if (mode === "provider") {
+    return { key: "provider:" + s.provider, title: providerLabel(s.provider), badge: s.runtime };
+  }
+  if (mode === "status") {
+    var labels = { active: "Active agents", idle: "Idle agents", finished: "Finished agents" };
+    return { key: "status:" + s.status, title: labels[s.status] || s.status, badge: s.status };
+  }
+  if (s.delivery && s.delivery.runId) {
+    return {
+      key: "delivery:" + s.delivery.runId,
+      title: "Delivery run " + s.delivery.runId,
+      badge: s.repo || "run"
+    };
+  }
+  if (s.provider === "claude-desktop") {
+    return {
+      key: "claude-desktop:" + (s.repo || "general"),
+      title: s.repo ? "Claude Desktop (" + s.repo + ")" : "Claude Desktop",
+      badge: "desktop"
+    };
+  }
+  if (s.provider === "cursor-ide") {
+    var rawId = s.id.indexOf("cursor-ide:") === 0 ? s.id.slice(11) : s.id;
+    var batch = /^task-\\d+_tool_(.+)$/.exec(rawId);
+    if (batch && batch[1]) {
+      return {
+        key: "ide-batch:" + batch[1],
+        title: "Cursor IDE subagents " + batch[1].slice(0, 8),
+        badge: s.repo || "ide"
+      };
+    }
+    return {
+      key: "ide:chats" + (s.repo ? ":" + s.repo : ""),
+      title: s.repo ? "Cursor IDE (" + s.repo + ")" : "Cursor IDE chats",
+      badge: "ide"
+    };
+  }
+  if (s.provider === "cursor-cloud") {
+    var branch = extractBranch(s.currentActivity);
+    if (s.repo && branch) {
+      return {
+        key: "cloud:" + s.repo + ":" + branch,
+        title: s.repo + " (" + branch + ")",
+        badge: "cloud"
+      };
+    }
+    if (s.repo) {
+      return {
+        key: "cloud:" + s.repo,
+        title: s.repo,
+        badge: "cloud"
+      };
+    }
+    if (branch) {
+      return {
+        key: "cloud-branch:" + branch,
+        title: "Cursor Cloud (" + branch + ")",
+        badge: "cloud"
+      };
+    }
+    return { key: "cloud:general", title: "Cursor Cloud", badge: "cloud" };
+  }
+  return {
+    key: "provider:" + s.provider + (s.repo ? ":" + s.repo : ""),
+    title: s.repo ? providerLabel(s.provider) + " (" + s.repo + ")" : providerLabel(s.provider),
+    badge: s.runtime
+  };
+}
+
+function visibleSessions() {
+  var list = state.snapshot ? state.snapshot.sessions : [];
+  var q = state.searchText.trim().toLowerCase();
+  return list.filter(function (s) {
+    if (state.statusFilter && s.status !== state.statusFilter) return false;
+    if (state.repoFilter && (s.repo || "") !== state.repoFilter) return false;
+    if (state.tokensOnly && !s.tokens.available) return false;
+    if (state.killableOnly && !s.capabilities.canKill) return false;
+    if (state.attentionFilter) {
+      var att = effectiveAttention(s);
+      if (!att || att.state !== state.attentionFilter) return false;
+    }
+    if (q) {
+      var hay = [
+        s.id,
+        s.task,
+        s.currentActivity,
+        s.repo || "",
+        s.provider,
+        s.runtime,
+        s.delivery ? s.delivery.runId + " " + s.delivery.key + " " + (s.delivery.mr || "") : ""
+      ].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
   });
 }
 
-function renderCard(s) {
-  var card = el("div", "card");
-  var top = el("div", "row");
-  top.appendChild(el("span", "dot " + s.status));
-  top.appendChild(pill(s.provider, "provider"));
-  top.appendChild(pill(s.runtime));
-  top.appendChild(pill(s.status));
-  top.appendChild(el("span", "duration", formatDuration(s.durationSeconds)));
-  card.appendChild(top);
-  card.appendChild(el("div", "task", s.task));
-  card.appendChild(el("div", "activity", s.currentActivity));
-
-  var meta = el("div", "row");
-  if (s.tokens.available) {
-    meta.appendChild(pill(formatTokens(s.tokens.totalTokens) + " tokens", "tokens"));
-  } else {
-    meta.appendChild(pill("Unavailable", "unavailable", s.tokens.reason));
-  }
-  if (s.delivery) {
-    var d = s.delivery;
-    var label = d.runId + " / " + d.key + (d.mr ? " " + d.mr : "");
-    if (d.runTokens !== undefined) label += " (run " + formatTokens(d.runTokens) + ")";
-    meta.appendChild(pill(label, "", ".delivery/ run / key"));
-  }
-  card.appendChild(meta);
-
-  var caps = el("div", "row");
-  ["canKill", "hasTokens", "hasLiveActivity"].forEach(function (name) {
-    var on = s.capabilities[name];
-    var title = name === "canKill" && s.capabilities.killReason ? s.capabilities.killReason : "";
-    caps.appendChild(pill(name, on ? "on" : "off", title));
-  });
-  card.appendChild(caps);
-
-  var actions = el("div", "actions");
-  var kill = el("button", "kill-btn danger", "Kill");
-  kill.type = "button";
-  if (!s.capabilities.canKill) {
-    kill.disabled = true;
-    kill.title = s.capabilities.killReason || "This session cannot be killed";
-  }
-  kill.addEventListener("click", function () { confirmKillOne(s); });
-  actions.appendChild(kill);
-  card.appendChild(actions);
-  return card;
-}
-
-function filterSummary() {
+function serverFilterParts() {
   var parts = [];
   var provider = $("filter-provider").value;
   var runtime = $("filter-runtime").value;
@@ -142,7 +885,207 @@ function filterSummary() {
   if (provider) parts.push("provider=" + provider);
   if (runtime) parts.push("runtime=" + runtime);
   if (runId) parts.push("runId=" + runId);
+  return parts;
+}
+
+function activeFilterSummary() {
+  var parts = state.serverFilterSummary ? [state.serverFilterSummary] : [];
+  if (state.statusFilter) parts.push("status=" + state.statusFilter);
+  if (state.repoFilter) parts.push("repo=" + state.repoFilter);
+  if (state.searchText.trim()) parts.push("search=" + state.searchText.trim());
+  if (state.tokensOnly) parts.push("tokensOnly=true");
+  if (state.killableOnly) parts.push("killableOnly=true");
+  if (state.attentionFilter) parts.push("attention=" + state.attentionFilter);
   return "Filter: " + (parts.length ? parts.join(", ") : "none (all sessions)");
+}
+
+function renderNotices(providers) {
+  var box = $("notices");
+  box.replaceChildren();
+  providers.forEach(function (p) {
+    if (p.mode === "available" && !p.message) return;
+    if (p.mode === "absent" && !p.message) return;
+    var notice = el("div", "notice" + (p.mode === "failed" ? " failed" : ""));
+    notice.appendChild(el("b", "", p.provider));
+    notice.appendChild(el("span", "", " " + p.mode + (p.message ? ": " + p.message : "")));
+    box.appendChild(notice);
+  });
+}
+
+function renderProviderStrip(providers) {
+  var strip = $("provider-strip");
+  if (!strip) return;
+  strip.replaceChildren();
+  var activeProvider = $("filter-provider").value;
+  providers.forEach(function (p) {
+    var selected = activeProvider === p.provider;
+    var btn = el("button", "provider-chip " + p.mode + (selected ? " selected" : ""));
+    btn.type = "button";
+    if (p.message) btn.title = p.message;
+    btn.appendChild(el("span", "p-dot"));
+    btn.appendChild(el("span", "", p.provider));
+    btn.appendChild(el("span", "p-count", String(p.sessionCount)));
+    btn.addEventListener("click", function () {
+      var select = $("filter-provider");
+      select.value = select.value === p.provider ? "" : p.provider;
+      refresh();
+    });
+    strip.appendChild(btn);
+  });
+}
+
+function renderStatusCounts(allSessions) {
+  var counts = { "": allSessions.length, active: 0, idle: 0, finished: 0 };
+  allSessions.forEach(function (s) {
+    if (counts[s.status] !== undefined) counts[s.status] += 1;
+  });
+  ["all", "active", "idle", "finished"].forEach(function (key) {
+    var btn = $("status-" + key);
+    if (!btn) return;
+    var statusValue = key === "all" ? "" : key;
+    btn.className = "seg-btn" + (state.statusFilter === statusValue ? " active" : "");
+    var countNode = $("count-" + key);
+    if (countNode) countNode.textContent = String(counts[statusValue]);
+  });
+}
+
+function renderCard(s) {
+  var att = effectiveAttention(s);
+  var card = el("div", "card");
+  card.appendChild(el("div", "status-rail " + (att ? att.state : s.status)));
+
+  var main = el("div", "card-main");
+  var top = el("div", "card-top");
+  top.appendChild(el("div", "task", s.task));
+  if (att) {
+    top.appendChild(
+      tag(
+        att.state === "needs_input" ? "Needs input" : "Unviewed",
+        att.state === "needs_input" ? "needs-input" : "unviewed",
+        att.reason
+      )
+    );
+  }
+  if (s.repo) top.appendChild(tag(s.repo, "repo", "Repository"));
+  top.appendChild(tag(s.provider, "provider"));
+  top.appendChild(tag(s.runtime, "mono"));
+  top.appendChild(tag(s.status, s.status === "active" ? "live" : (s.status === "idle" ? "idle" : "")));
+  main.appendChild(top);
+
+  main.appendChild(el("div", "activity", s.currentActivity));
+
+  var sub = el("div", "card-sub");
+  if (s.delivery) {
+    var d = s.delivery;
+    var label = d.runId + " / " + d.key + (d.mr ? " " + d.mr : "");
+    if (d.runTokens !== undefined) label += " (run " + formatTokens(d.runTokens) + ")";
+    sub.appendChild(tag(label, "mono", ".delivery/ run / key"));
+  }
+  ["canKill", "hasTokens", "hasLiveActivity"].forEach(function (name) {
+    var on = s.capabilities[name];
+    var title = name === "canKill" && s.capabilities.killReason ? s.capabilities.killReason : "";
+    var capNode = el("span", "cap " + (on ? "on" : "off"), name);
+    if (title) capNode.title = title;
+    sub.appendChild(capNode);
+  });
+  main.appendChild(sub);
+  card.appendChild(main);
+
+  var right = el("div", "card-right");
+  if (s.tokens.available) {
+    right.appendChild(tag(formatTokens(s.tokens.totalTokens) + " tokens", "tokens"));
+  } else {
+    right.appendChild(tag("Unavailable", "unavailable", s.tokens.reason));
+  }
+  right.appendChild(el("span", "duration", formatDuration(s.durationSeconds)));
+
+  if (att && att.state === "finished_unviewed") {
+    var viewedBtn = el("button", "view-btn", "Mark viewed");
+    viewedBtn.type = "button";
+    viewedBtn.title = "Dismiss unviewed badge for this result";
+    viewedBtn.addEventListener("click", function () { markSessionViewed(s); });
+    right.appendChild(viewedBtn);
+  }
+
+  var kill = el("button", "kill-btn danger", "Kill");
+  kill.type = "button";
+  if (!s.capabilities.canKill) {
+    kill.disabled = true;
+    kill.title = s.capabilities.killReason || "This session cannot be killed";
+  }
+  kill.addEventListener("click", function () { confirmKillOne(s); });
+  right.appendChild(kill);
+
+  card.appendChild(right);
+  return card;
+}
+
+function buildGroups(sessions) {
+  var order = [];
+  var map = {};
+  sessions.forEach(function (s) {
+    var info = sessionGroupInfo(s, state.groupBy);
+    if (!map[info.key]) {
+      map[info.key] = {
+        key: info.key,
+        title: info.title,
+        badge: info.badge,
+        sessions: [],
+        activeCount: 0,
+        needsInputCount: 0,
+        unviewedCount: 0,
+        tokens: 0
+      };
+      order.push(map[info.key]);
+    }
+    var g = map[info.key];
+    g.sessions.push(s);
+    if (s.status === "active") g.activeCount += 1;
+    var att = effectiveAttention(s);
+    if (att && att.state === "needs_input") g.needsInputCount += 1;
+    if (att && att.state === "finished_unviewed") g.unviewedCount += 1;
+    if (s.tokens.available) g.tokens += s.tokens.totalTokens;
+  });
+  return order;
+}
+
+function renderGroup(group) {
+  var isCollapsed = !!state.collapsed[group.key];
+  var section = el("section", "group" + (isCollapsed ? " collapsed" : ""));
+
+  var header = el("button", "group-header");
+  header.type = "button";
+  var caret = el("span", "group-caret", isCollapsed ? ">" : "v");
+  header.appendChild(caret);
+  header.appendChild(el("span", "group-title", group.title));
+  if (group.badge) header.appendChild(tag(group.badge, "mono"));
+
+  var meta = el("span", "group-meta");
+  if (group.needsInputCount > 0) {
+    meta.appendChild(tag(group.needsInputCount + " needs input", "needs-input"));
+  }
+  if (group.unviewedCount > 0) {
+    meta.appendChild(tag(group.unviewedCount + " unviewed", "unviewed"));
+  }
+  if (group.activeCount > 0) {
+    meta.appendChild(tag(group.activeCount + " active", "live"));
+  }
+  if (group.tokens > 0) {
+    meta.appendChild(tag(formatTokens(group.tokens) + " tokens", "tokens"));
+  }
+  meta.appendChild(tag(group.sessions.length + (group.sessions.length === 1 ? " agent" : " agents"), "mono"));
+  header.appendChild(meta);
+
+  header.addEventListener("click", function () {
+    state.collapsed[group.key] = !state.collapsed[group.key];
+    renderView();
+  });
+  section.appendChild(header);
+
+  var rows = el("div", "group-rows");
+  group.sessions.forEach(function (s) { rows.appendChild(renderCard(s)); });
+  section.appendChild(rows);
+  return section;
 }
 
 function closeDialog() {
@@ -206,7 +1149,7 @@ function reportOutcome(promise) {
       ? { stopped: data.stopped, skipped: data.skipped, failed: data.failed }
       : { stopped: data.status === "stopped" ? 1 : 0, skipped: data.status === "skipped" ? 1 : 0, failed: data.status === "failed" ? 1 : 0 };
     var details = results
-      .filter(function (r) { return r.status && r.status !== "stopped"; })
+      .filter(function (r) { return r.status && (r.status !== "stopped" || (r.category && r.category !== "session")); })
       .map(function (r) { return r.id + " " + r.status + ": " + r.message; });
     showResult(counts, details);
   }).catch(function (err) {
@@ -216,7 +1159,7 @@ function reportOutcome(promise) {
 
 function confirmKillOne(s) {
   openDialog(
-    "Kill this session?",
+    "Stop this agent?",
     ["Session: " + s.id, "Task: " + s.task],
     [],
     "Kill",
@@ -227,7 +1170,7 @@ function confirmKillOne(s) {
 }
 
 function killTargets() {
-  var sessions = state.snapshot ? state.snapshot.sessions : [];
+  var sessions = visibleSessions();
   return {
     ids: sessions.filter(function (s) { return s.capabilities.canKill; }).map(function (s) { return s.id; }),
     readOnly: sessions.filter(function (s) { return !s.capabilities.canKill; }).length
@@ -240,7 +1183,7 @@ function confirmKillAll() {
   var ids = targets.ids.slice();
   openDialog(
     "Kill " + ids.length + " session" + (ids.length === 1 ? "" : "s") + "?",
-    [state.filterSummary, targets.readOnly + " read-only session(s) will be skipped", "Only these exact sessions will be stopped:"],
+    [activeFilterSummary(), targets.readOnly + " read-only session(s) will be skipped", "Only these exact sessions will be stopped:"],
     ids,
     "Kill All",
     function () {
@@ -249,23 +1192,218 @@ function confirmKillAll() {
   );
 }
 
-function render(snapshot, summary) {
-  state.snapshot = snapshot;
-  state.filterSummary = summary;
-  var sessions = snapshot.sessions;
+function confirmEmergencyStop() {
+  var dialog = $("confirm-dialog");
+  var box = el("div", "dialog");
+  box.appendChild(el("h2", "", "Emergency Stop"));
+  box.appendChild(el("div", "activity", "Choose which layers to stop immediately. Targets apply globally across all repos and providers."));
+
+  var allKillable = state.snapshot
+    ? state.snapshot.sessions.filter(function (s) { return s.capabilities.canKill; }).length
+    : 0;
+
+  var checks = {};
+  var defs = [
+    {
+      key: "sessions",
+      checked: true,
+      warn: false,
+      title: "Killable agent sessions (" + allKillable + " currently detected)",
+      desc: "Stops all CLI sessions (claude-code, cursor-cli, codex-cli), live Cursor Cloud agents, and sandboxed delivery workers."
+    },
+    {
+      key: "workers",
+      checked: true,
+      warn: false,
+      title: "Workspace & desktop agent workers",
+      desc: "Kills cursor-agent-worker helpers and active Claude Desktop child claude runners while keeping the desktop apps open."
+    },
+    {
+      key: "claudeDesktop",
+      checked: false,
+      warn: true,
+      title: "Quit Claude Desktop (Claude.app)",
+      desc: "Shuts down the Claude Desktop app and all open local/Cowork tabs."
+    },
+    {
+      key: "cursorIde",
+      checked: false,
+      warn: true,
+      title: "Quit Cursor IDE (Cursor.app)",
+      desc: "Nuclear option: shuts down Cursor IDE and closes all open Cursor windows and agent chats."
+    },
+    {
+      key: "force",
+      checked: false,
+      warn: false,
+      title: "Force kill (SIGKILL immediately)",
+      desc: "Skip graceful SIGTERM shutdown wait for local workers and desktop apps."
+    }
+  ];
+
+  var yes = el("button", "estop", "Execute Emergency Stop");
+  yes.type = "button";
+  function syncConfirmState() {
+    var anyTarget = Boolean(
+      (checks.sessions && checks.sessions.checked) ||
+      (checks.workers && checks.workers.checked) ||
+      (checks.claudeDesktop && checks.claudeDesktop.checked) ||
+      (checks.cursorIde && checks.cursorIde.checked)
+    );
+    yes.disabled = !anyTarget;
+  }
+
+  var presets = el("div", "estop-presets");
+  var presetSafe = el("button", "ghost", "Preset: Agents + Workers");
+  presetSafe.type = "button";
+  presetSafe.addEventListener("click", function () {
+    checks.sessions.checked = true;
+    checks.workers.checked = true;
+    checks.claudeDesktop.checked = false;
+    checks.cursorIde.checked = false;
+    syncConfirmState();
+  });
+  var presetNuclear = el("button", "danger", "Preset: Nuclear (Everything)");
+  presetNuclear.type = "button";
+  presetNuclear.addEventListener("click", function () {
+    checks.sessions.checked = true;
+    checks.workers.checked = true;
+    checks.claudeDesktop.checked = true;
+    checks.cursorIde.checked = true;
+    syncConfirmState();
+  });
+  presets.appendChild(presetSafe);
+  presets.appendChild(presetNuclear);
+  box.appendChild(presets);
+
+  var list = el("div", "estop-list");
+  defs.forEach(function (def) {
+    var row = el("label", "estop-option" + (def.warn ? " warn" : ""));
+    var input = el("input");
+    input.type = "checkbox";
+    input.checked = def.checked;
+    input.value = def.key;
+    input.addEventListener("change", syncConfirmState);
+    checks[def.key] = input;
+    var body = el("div", "estop-option-body");
+    body.appendChild(el("div", "estop-option-title", def.title));
+    body.appendChild(el("div", "estop-option-desc", def.desc));
+    row.appendChild(input);
+    row.appendChild(body);
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+
+  var buttons = el("div", "buttons");
+  var no = el("button", "", "Cancel");
+  no.type = "button";
+  no.addEventListener("click", function () { dialog.hidden = true; });
+  yes.addEventListener("click", function () {
+    dialog.hidden = true;
+    reportOutcome(postJson("/api/emergency-stop", {
+      sessions: Boolean(checks.sessions.checked),
+      workers: Boolean(checks.workers.checked),
+      claudeDesktop: Boolean(checks.claudeDesktop.checked),
+      cursorIde: Boolean(checks.cursorIde.checked),
+      force: Boolean(checks.force.checked)
+    }));
+  });
+  buttons.appendChild(no);
+  buttons.appendChild(yes);
+  box.appendChild(buttons);
+  dialog.replaceChildren(box);
+  syncConfirmState();
+  dialog.hidden = false;
+}
+
+function syncToggleButtons() {
+  var tokBtn = $("filter-tokens");
+  if (tokBtn) tokBtn.className = "chip-toggle" + (state.tokensOnly ? " on" : "");
+  var killBtn = $("filter-killable");
+  if (killBtn) killBtn.className = "chip-toggle" + (state.killableOnly ? " on" : "");
+  var inputBtn = $("filter-needs-input");
+  if (inputBtn) inputBtn.className = "chip-toggle" + (state.attentionFilter === "needs_input" ? " on" : "");
+  var unviewedBtn = $("filter-unviewed");
+  if (unviewedBtn) unviewedBtn.className = "chip-toggle" + (state.attentionFilter === "finished_unviewed" ? " on" : "");
+}
+
+function renderView() {
+  if (!state.snapshot) return;
+  var all = state.snapshot.sessions;
+  var sessions = visibleSessions();
+  var groups = buildGroups(sessions);
+
   var active = sessions.filter(function (s) { return s.status === "active"; }).length;
-  var tokens = sessions.reduce(function (sum, s) {
+  var needsInputTotal = 0;
+  var unviewedTotal = 0;
+  all.forEach(function (s) {
+    var att = effectiveAttention(s);
+    if (att && att.state === "needs_input") needsInputTotal += 1;
+    if (att && att.state === "finished_unviewed") unviewedTotal += 1;
+  });
+  var kpiAttention = $("kpi-attention");
+  if (kpiAttention) {
+    kpiAttention.textContent = String(needsInputTotal + unviewedTotal);
+    kpiAttention.title = needsInputTotal + " needs input | " + unviewedTotal + " finished unviewed";
+  }
+  var countInput = $("count-needs-input");
+  if (countInput) countInput.textContent = String(needsInputTotal);
+  var countUnviewed = $("count-unviewed");
+  if (countUnviewed) countUnviewed.textContent = String(unviewedTotal);
+  var markAllBtn = $("mark-all-viewed");
+  if (markAllBtn) markAllBtn.disabled = unviewedTotal === 0;
+  var sessionTokens = sessions.reduce(function (sum, s) {
     return sum + (s.tokens.available ? s.tokens.totalTokens : 0);
   }, 0);
+  var monthly = state.snapshot.monthlyTokens;
+  var activeProvider = $("filter-provider").value;
+  var kpiTokensLabel = $("kpi-tokens-label");
+  var kpiTokensNode = $("kpi-tokens");
+  if (monthly) {
+    if (kpiTokensLabel) kpiTokensLabel.textContent = "Tokens (" + monthly.monthLabel + ")";
+    var scopedMonthly = activeProvider
+      ? monthly.byProvider
+          .filter(function (p) { return p.provider === activeProvider; })
+          .reduce(function (sum, p) { return sum + p.totalTokens; }, 0)
+      : monthly.totalTokens;
+    kpiTokensNode.textContent = formatTokens(scopedMonthly);
+    var breakdown = monthly.byProvider
+      .map(function (p) { return p.provider + ": " + formatTokens(p.totalTokens) + " (" + p.sessionCount + " sessions)"; })
+      .join(" | ");
+    kpiTokensNode.title = monthly.monthLabel + (breakdown ? " - " + breakdown : " - no recorded tokens yet");
+  } else {
+    if (kpiTokensLabel) kpiTokensLabel.textContent = "Tokens (month)";
+    kpiTokensNode.textContent = formatTokens(sessionTokens);
+    kpiTokensNode.title = "";
+  }
   $("kpi-active").textContent = String(active);
   $("kpi-sessions").textContent = String(sessions.length);
-  $("kpi-tokens").textContent = formatTokens(tokens);
-  $("kpi-updated").textContent = new Date(snapshot.generatedAt).toLocaleTimeString();
+  var kpiGroups = $("kpi-groups");
+  if (kpiGroups) kpiGroups.textContent = String(groups.length);
+  $("kpi-updated").textContent = new Date(state.snapshot.generatedAt).toLocaleTimeString();
+
+  renderStatusCounts(all);
+  renderProviderStrip(state.snapshot.providers);
+  syncToggleButtons();
+
+  var cards = $("cards");
+  cards.replaceChildren();
+  if (sessions.length === 0) {
+    cards.appendChild(el("div", "empty", all.length === 0 ? "No active or recent agent sessions found." : "No sessions match the current filters. Clear a filter to see all " + all.length + " sessions."));
+  } else {
+    groups.forEach(function (g) { cards.appendChild(renderGroup(g)); });
+  }
+  $("kill-all").disabled = killTargets().ids.length === 0;
+}
+
+function render(snapshot, serverSummary) {
+  state.snapshot = snapshot;
+  state.serverFilterSummary = serverSummary;
   renderNotices(snapshot.providers);
 
   var select = $("filter-provider");
   var current = select.value;
-  select.replaceChildren(el("option", "", "all providers"));
+  select.replaceChildren(el("option", "", "All providers"));
   select.firstChild.value = "";
   snapshot.providers.forEach(function (p) {
     var option = el("option", "", p.provider);
@@ -274,11 +1412,28 @@ function render(snapshot, summary) {
   });
   select.value = current;
 
-  var cards = $("cards");
-  cards.replaceChildren();
-  if (sessions.length === 0) cards.appendChild(el("div", "empty", "No sessions match."));
-  sessions.forEach(function (s) { cards.appendChild(renderCard(s)); });
-  $("kill-all").disabled = killTargets().ids.length === 0;
+  var repoSelect = $("filter-repo");
+  if (repoSelect) {
+    var seenRepos = {};
+    var repos = [];
+    snapshot.sessions.forEach(function (s) {
+      if (s.repo && !seenRepos[s.repo]) {
+        seenRepos[s.repo] = true;
+        repos.push(s.repo);
+      }
+    });
+    repos.sort();
+    repoSelect.replaceChildren(el("option", "", "All repos"));
+    repoSelect.firstChild.value = "";
+    repos.forEach(function (r) {
+      var opt = el("option", "", r);
+      opt.value = r;
+      repoSelect.appendChild(opt);
+    });
+    repoSelect.value = state.repoFilter;
+  }
+
+  renderView();
 }
 
 function query() {
@@ -293,13 +1448,33 @@ function query() {
   return text ? "?" + text : "";
 }
 
+function scheduleNext() {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = state.autoRefresh ? setTimeout(refresh, 3000) : null;
+}
+
 function refresh() {
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
   var reqId = ++state.reqId;
-  var summary = filterSummary();
+  var serverSummary = serverFilterParts().join(", ");
   if (state.controller) state.controller.abort();
   var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   state.controller = controller;
+  if (!state.snapshot) {
+    var cards = $("cards");
+    if (cards && !cards.firstChild) {
+      cards.replaceChildren(el("div", "empty", "Loading sessions..."));
+    }
+  }
   var opts = controller ? { cache: "no-store", signal: controller.signal } : { cache: "no-store" };
+  function settle() {
+    if (reqId !== state.reqId) return;
+    state.controller = null;
+    scheduleNext();
+  }
   return fetch("/api/sessions" + query(), opts)
     .then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -307,7 +1482,8 @@ function refresh() {
     })
     .then(function (data) {
       if (reqId !== state.reqId) return;
-      render(data, summary);
+      render(data, serverSummary);
+      settle();
     })
     .catch(function (err) {
       if (reqId !== state.reqId || (err && err.name === "AbortError")) return;
@@ -317,23 +1493,127 @@ function refresh() {
       notice.appendChild(el("b", "", "monitor"));
       notice.appendChild(el("span", "", " refresh failed: " + err.message));
       box.appendChild(notice);
+      settle();
     });
 }
 
 function setAutoRefresh(on) {
-  if (state.timer) clearInterval(state.timer);
-  state.timer = on ? setInterval(refresh, 3000) : null;
+  state.autoRefresh = !!on;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  if (state.autoRefresh && !state.controller) {
+    scheduleNext();
+  }
 }
 
 $("refresh").addEventListener("click", refresh);
 $("kill-all").addEventListener("click", confirmKillAll);
+var estopBtn = $("emergency-stop");
+if (estopBtn) estopBtn.addEventListener("click", confirmEmergencyStop);
 $("auto-refresh").addEventListener("change", function (e) { setAutoRefresh(e.target.checked); });
 ["filter-provider", "filter-runtime"].forEach(function (id) {
   $(id).addEventListener("change", refresh);
 });
 $("filter-runId").addEventListener("input", refresh);
+
+["all", "active", "idle", "finished"].forEach(function (key) {
+  var btn = $("status-" + key);
+  if (!btn) return;
+  btn.addEventListener("click", function () {
+    state.statusFilter = key === "all" ? "" : key;
+    renderView();
+  });
+});
+
+var searchInput = $("filter-search");
+if (searchInput) {
+  searchInput.addEventListener("input", function () {
+    state.searchText = searchInput.value;
+    renderView();
+  });
+}
+
+var tokToggle = $("filter-tokens");
+if (tokToggle) {
+  tokToggle.addEventListener("click", function () {
+    state.tokensOnly = !state.tokensOnly;
+    renderView();
+  });
+}
+
+var killToggle = $("filter-killable");
+if (killToggle) {
+  killToggle.addEventListener("click", function () {
+    state.killableOnly = !state.killableOnly;
+    renderView();
+  });
+}
+
+var needsInputToggle = $("filter-needs-input");
+if (needsInputToggle) {
+  needsInputToggle.addEventListener("click", function () {
+    state.attentionFilter = state.attentionFilter === "needs_input" ? "" : "needs_input";
+    renderView();
+  });
+}
+
+var unviewedToggle = $("filter-unviewed");
+if (unviewedToggle) {
+  unviewedToggle.addEventListener("click", function () {
+    state.attentionFilter = state.attentionFilter === "finished_unviewed" ? "" : "finished_unviewed";
+    renderView();
+  });
+}
+
+var markAllViewedBtn = $("mark-all-viewed");
+if (markAllViewedBtn) {
+  markAllViewedBtn.addEventListener("click", markAllViewed);
+}
+
+var repoSelect = $("filter-repo");
+if (repoSelect) {
+  repoSelect.addEventListener("change", function () {
+    state.repoFilter = repoSelect.value || "";
+    renderView();
+  });
+}
+
+var groupSelect = $("group-by");
+if (groupSelect) {
+  groupSelect.addEventListener("change", function () {
+    state.groupBy = groupSelect.value || "session";
+    state.collapsed = {};
+    renderView();
+  });
+}
+
+var resetBtn = $("filter-reset");
+if (resetBtn) {
+  resetBtn.addEventListener("click", function () {
+    state.statusFilter = "";
+    state.repoFilter = "";
+    state.searchText = "";
+    state.tokensOnly = false;
+    state.killableOnly = false;
+    state.attentionFilter = "";
+    if (searchInput) searchInput.value = "";
+    if (repoSelect) repoSelect.value = "";
+    var needsServer = $("filter-provider").value !== "" || $("filter-runtime").value !== "" || $("filter-runId").value !== "";
+    $("filter-provider").value = "";
+    $("filter-runtime").value = "";
+    $("filter-runId").value = "";
+    if (needsServer) {
+      refresh();
+    } else {
+      renderView();
+    }
+  });
+}
+
+state.autoRefresh = $("auto-refresh").checked;
 refresh();
-setAutoRefresh($("auto-refresh").checked);
 `;
 
 export function renderMonitorHtml(): string {
@@ -346,32 +1626,75 @@ export function renderMonitorHtml(): string {
 <style>${STYLE}</style>
 </head>
 <body>
-<header>
-<div class="kpi"><div class="label">Active</div><div class="value" id="kpi-active">0</div></div>
-<div class="kpi"><div class="label">Sessions</div><div class="value" id="kpi-sessions">0</div></div>
-<div class="kpi"><div class="label">Tokens</div><div class="value" id="kpi-tokens">0</div></div>
-<div class="kpi"><div class="label">Updated</div><div class="value small" id="kpi-updated">-</div></div>
-<div class="spacer"></div>
+<div class="shell">
+<header class="topbar">
+<div class="brand">
+<h1>Agent session monitor</h1>
+<span class="live-stamp"><span class="pulse"></span>Updated <span id="kpi-updated">-</span></span>
+</div>
 <div class="controls">
+<label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
 <button id="refresh" type="button">Refresh</button>
 <button id="kill-all" class="danger" type="button" disabled>Kill All</button>
-<label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
+<button id="emergency-stop" class="estop" type="button">Emergency Stop</button>
 </div>
 </header>
+
+<section class="telemetry" aria-label="Session telemetry">
+<div class="kpi"><div class="label">Active</div><div class="value live" id="kpi-active">0</div></div>
+<div class="kpi"><div class="label">Attention</div><div class="value attention-val" id="kpi-attention">0</div></div>
+<div class="kpi"><div class="label">Sessions</div><div class="value" id="kpi-sessions">0</div></div>
+<div class="kpi"><div class="label">Groups</div><div class="value" id="kpi-groups">0</div></div>
+<div class="kpi"><div class="label" id="kpi-tokens-label">Tokens (month)</div><div class="value tokens-val" id="kpi-tokens">0</div></div>
+<div class="provider-strip" id="provider-strip" aria-label="Provider status"></div>
+</section>
+
 <div class="notices" id="notices"></div>
 <div class="banner" id="result-banner" role="status" hidden></div>
 <div class="dialog-backdrop" id="confirm-dialog" role="dialog" aria-modal="true" hidden></div>
-<div class="filters">
-<select id="filter-provider" aria-label="Provider filter"><option value="">all providers</option></select>
+
+<section class="toolbar" aria-label="Filters and grouping">
+<div class="toolbar-row">
+<div class="segmented" role="group" aria-label="Status filter">
+<button id="status-all" class="seg-btn active" type="button">All<span class="seg-count" id="count-all">0</span></button>
+<button id="status-active" class="seg-btn" type="button">Active<span class="seg-count" id="count-active">0</span></button>
+<button id="status-idle" class="seg-btn" type="button">Idle<span class="seg-count" id="count-idle">0</span></button>
+<button id="status-finished" class="seg-btn" type="button">Finished<span class="seg-count" id="count-finished">0</span></button>
+</div>
+<input id="filter-search" class="search-input" type="search" placeholder="Search task, repo, activity, branch, or session ID" aria-label="Search sessions">
+<select id="filter-repo" aria-label="Repository filter"><option value="">All repos</option></select>
+<select id="filter-provider" aria-label="Provider filter"><option value="">All providers</option></select>
 <select id="filter-runtime" aria-label="Runtime filter">
-<option value="">all runtimes</option>
+<option value="">All runtimes</option>
 <option value="local">local</option>
 <option value="cloud">cloud</option>
 <option value="ide">ide</option>
+<option value="desktop">desktop</option>
 </select>
-<input id="filter-runId" type="search" placeholder="delivery runId" aria-label="Delivery runId filter">
+<input id="filter-runId" class="runid-input" type="search" placeholder="Delivery runId" aria-label="Delivery runId filter">
 </div>
-<main class="cards" id="cards"></main>
+<div class="toolbar-row">
+<label class="field-inline">Group by
+<select id="group-by" aria-label="Group sessions by">
+<option value="session">Session / run</option>
+<option value="repo">Repository</option>
+<option value="provider">Provider</option>
+<option value="status">Status</option>
+<option value="flat">Flat list</option>
+</select>
+</label>
+<button id="filter-tokens" class="chip-toggle" type="button">With tokens</button>
+<button id="filter-killable" class="chip-toggle" type="button">Killable only</button>
+<button id="filter-needs-input" class="chip-toggle" type="button">Needs input<span class="seg-count" id="count-needs-input">0</span></button>
+<button id="filter-unviewed" class="chip-toggle" type="button">Unviewed<span class="seg-count" id="count-unviewed">0</span></button>
+<span class="toolbar-spacer"></span>
+<button id="mark-all-viewed" class="ghost" type="button" disabled>Mark all viewed</button>
+<button id="filter-reset" class="ghost" type="button">Reset filters</button>
+</div>
+</section>
+
+<main class="groups" id="cards"></main>
+</div>
 <script>${SCRIPT}</script>
 </body>
 </html>

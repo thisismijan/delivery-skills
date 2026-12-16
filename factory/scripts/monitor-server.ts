@@ -1,11 +1,23 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createClaudeCodeProvider } from "./claude-code-provider";
+import { createClaudeDesktopProvider } from "./claude-desktop-provider";
 import { createCodexCliProvider } from "./codex-cli-provider";
 import { createCursorCliProvider } from "./cursor-cli-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createCursorIdeProvider } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
+import {
+	type EmergencyStopExecutor,
+	EmergencyStopRequest,
+	type EmergencyStopResultItem,
+	createEmergencyStopExecutor,
+} from "./monitor-emergency-stop";
+import {
+	type MonthlyTokenReader,
+	createMonthlyTokenReader,
+	summarizeSnapshotMonthlyTokens,
+} from "./monitor-monthly-tokens";
 import {
 	type AgentSession,
 	type SessionFilter,
@@ -118,6 +130,7 @@ export function defaultProviders(options: {
 		createDeliveryWorkerProvider(localOpts),
 		createCursorCloudProvider(),
 		createClaudeCodeProvider(localOpts),
+		createClaudeDesktopProvider(),
 		createCodexCliProvider(localOpts),
 		createCursorCliProvider(localOpts),
 		createCursorIdeProvider(),
@@ -128,6 +141,8 @@ export function startMonitorServer(options: {
 	repoRoot: string;
 	stateRoot?: string;
 	providers?: readonly SessionProvider[];
+	monthlyTokensReader?: MonthlyTokenReader;
+	emergencyStopExecutor?: EmergencyStopExecutor;
 	host?: string;
 	port?: number;
 	now?: () => Date;
@@ -146,11 +161,19 @@ export function startMonitorServer(options: {
 				? {}
 				: { stateRoot: options.stateRoot }),
 		});
+	const monthlyReader: MonthlyTokenReader =
+		options.monthlyTokensReader ??
+		(options.providers === undefined
+			? createMonthlyTokenReader()
+			: { read: summarizeSnapshotMonthlyTokens });
+	const emergencyStop: EmergencyStopExecutor =
+		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
 
 	const server = Bun.serve({
 		hostname: LOOPBACK,
 		port: options.port ?? DEFAULT_PORT,
+		idleTimeout: 30,
 		async fetch(request) {
 			if (!LOOPBACK_HOST.test(request.headers.get("host") ?? "")) {
 				return json({ error: "Forbidden host" }, 403);
@@ -164,6 +187,59 @@ export function startMonitorServer(options: {
 				const type = request.headers.get("content-type") ?? "";
 				if (type.split(";")[0]?.trim().toLowerCase() !== "application/json") {
 					return json({ error: "Content-Type must be application/json" }, 415);
+				}
+				if (url.pathname === "/api/emergency-stop") {
+					let body: unknown;
+					try {
+						body = await request.json();
+					} catch {
+						return json({ error: "Invalid JSON body" }, 400);
+					}
+					const parsed = EmergencyStopRequest.safeParse(body);
+					if (!parsed.success) {
+						return json({ error: "Invalid emergency stop options" }, 400);
+					}
+					const opts = parsed.data;
+					if (
+						!opts.sessions &&
+						!opts.workers &&
+						!opts.claudeDesktop &&
+						!opts.cursorIde
+					) {
+						return json(
+							{ error: "Select at least one Emergency Stop target" },
+							400,
+						);
+					}
+					const results: EmergencyStopResultItem[] = [];
+					if (opts.sessions) {
+						const snapshot = await aggregateSessions(providers, now());
+						const killable = snapshot.sessions.filter(
+							(s) => s.capabilities.canKill,
+						);
+						for (const session of killable) {
+							const outcome = await killSession(
+								providers,
+								snapshot.sessions,
+								session.id,
+							);
+							results.push({ ...outcome, category: "session" });
+						}
+					}
+					const systemResults = await emergencyStop.stopSystemTargets(opts);
+					results.push(...systemResults);
+					const count = (status: KillStatus) =>
+						results.filter((r) => r.status === status).length;
+					return json(
+						{
+							stopped: count("stopped"),
+							skipped: count("skipped"),
+							failed: count("failed"),
+							results,
+						},
+						200,
+						{ "Cache-Control": "no-store" },
+					);
 				}
 				if (url.pathname === "/api/sessions/kill-all") {
 					let body: unknown;
@@ -233,11 +309,14 @@ export function startMonitorServer(options: {
 					}
 					filter.runtime = parsed.data;
 				}
-				const snapshot = await aggregateSessions(providers, now());
+				const currentNow = now();
+				const snapshot = await aggregateSessions(providers, currentNow);
+				const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
 				return json(
 					{
 						...snapshot,
 						sessions: filterSessions(snapshot.sessions, filter),
+						monthlyTokens,
 					},
 					200,
 					{ "Cache-Control": "no-store" },

@@ -9,6 +9,7 @@ import {
 	type AgentSession,
 	type DeliverySessionMeta,
 	type SessionProvider,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 import { assertSafeRunId } from "./run-spend";
@@ -786,6 +787,7 @@ export function createCodexCliProvider(
 						? undefined
 						: await linkDelivery(stateRoot, links, proc.cwd ?? log.cwd);
 				const counters = parsed.tokens;
+				const repo = normalizeRepoName(proc.cwd ?? log.cwd);
 				sessions.push({
 					id: `${PROVIDER_ID}:${log.id}`,
 					provider: PROVIDER_ID,
@@ -798,6 +800,7 @@ export function createCodexCliProvider(
 					),
 					task: parsed.task ?? parsed.responseTask ?? "Codex session",
 					currentActivity: parsed.activity ?? "Waiting for first event",
+					...(repo === undefined ? {} : { repo }),
 					tokens: counters
 						? {
 								available: true,

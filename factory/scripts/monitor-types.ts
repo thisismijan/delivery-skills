@@ -1,10 +1,22 @@
 import { z } from "zod";
 
-export const SessionRuntime = z.enum(["local", "cloud", "ide"]);
+export const SessionRuntime = z.enum(["local", "cloud", "ide", "desktop"]);
 export type SessionRuntime = z.infer<typeof SessionRuntime>;
 
 export const SessionStatus = z.enum(["active", "idle", "finished"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
+
+export const SessionAttentionState = z.enum([
+	"needs_input",
+	"finished_unviewed",
+]);
+export type SessionAttentionState = z.infer<typeof SessionAttentionState>;
+
+export const SessionAttention = z.object({
+	state: SessionAttentionState,
+	reason: z.string(),
+});
+export type SessionAttention = z.infer<typeof SessionAttention>;
 
 export const SessionCapabilities = z.object({
 	canKill: z.boolean(),
@@ -45,6 +57,8 @@ export const AgentSession = z.object({
 	durationSeconds: z.number(),
 	task: z.string(),
 	currentActivity: z.string(),
+	repo: z.string().optional(),
+	attention: SessionAttention.optional(),
 	tokens: SessionTokenUsage,
 	capabilities: SessionCapabilities,
 	delivery: DeliverySessionMeta.optional(),
@@ -67,10 +81,30 @@ export const SessionProviderStatus = z.object({
 });
 export type SessionProviderStatus = z.infer<typeof SessionProviderStatus>;
 
+export const MonthlyProviderTokens = z.object({
+	provider: z.string(),
+	totalTokens: z.number(),
+	inputTokens: z.number().optional(),
+	outputTokens: z.number().optional(),
+	cacheReadTokens: z.number().optional(),
+	cacheWriteTokens: z.number().optional(),
+	sessionCount: z.number(),
+});
+export type MonthlyProviderTokens = z.infer<typeof MonthlyProviderTokens>;
+
+export const MonthlyTokenSummary = z.object({
+	month: z.string(),
+	monthLabel: z.string(),
+	totalTokens: z.number(),
+	byProvider: z.array(MonthlyProviderTokens),
+});
+export type MonthlyTokenSummary = z.infer<typeof MonthlyTokenSummary>;
+
 export const MonitorSnapshot = z.object({
 	generatedAt: z.string(),
 	providers: z.array(SessionProviderStatus),
 	sessions: z.array(AgentSession),
+	monthlyTokens: MonthlyTokenSummary.optional(),
 });
 export type MonitorSnapshot = z.infer<typeof MonitorSnapshot>;
 
@@ -104,6 +138,51 @@ export function sanitizeMessage(raw: string): string {
 	return text.length > MAX_MESSAGE_LENGTH
 		? `${text.slice(0, MAX_MESSAGE_LENGTH - 3)}...`
 		: text;
+}
+
+const GENERIC_REPO_SEGMENTS = new Set(["workspace", "agent", "root", "home"]);
+
+export function normalizeRepoName(raw: string | undefined): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	const trimmed = raw.trim();
+	if (!trimmed) return undefined;
+
+	if (/^https?:\/\//i.test(trimmed)) {
+		try {
+			const url = new URL(trimmed);
+			const path = url.pathname
+				.replace(/^\/+|\/+$/g, "")
+				.replace(/\.git$/i, "");
+			if (!path) return undefined;
+			const parts = path.split("/").filter(Boolean);
+			const label =
+				parts.length >= 2 ? parts.slice(-2).join("/") : (parts[0] ?? "");
+			return label ? sanitizeMessage(label) : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	let path = trimmed;
+	if (/^file:\/\//i.test(path)) {
+		try {
+			path = decodeURIComponent(new URL(path).pathname);
+		} catch {
+			return undefined;
+		}
+	} else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+		try {
+			path = decodeURIComponent(new URL(path).pathname);
+		} catch {
+			return undefined;
+		}
+	}
+
+	const cleaned = path.replace(/[\\/]+$/, "");
+	const segments = cleaned.split(/[\\/]/).filter(Boolean);
+	const last = segments[segments.length - 1]?.replace(/\.git$/i, "");
+	if (!last || GENERIC_REPO_SEGMENTS.has(last.toLowerCase())) return undefined;
+	return sanitizeMessage(last);
 }
 
 const STATUS_RANK: Record<SessionStatus, number> = {

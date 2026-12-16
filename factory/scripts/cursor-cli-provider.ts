@@ -24,6 +24,7 @@ import {
 	type DeliverySessionMeta,
 	type SessionProvider,
 	type SessionTokenUsage,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 import { assertSafeRunId, readSpend } from "./run-spend";
@@ -2317,6 +2318,7 @@ export function createCursorCliProvider(
 						}
 					: undefined;
 
+				const repo = normalizeRepoName(proc.cwd);
 				sessions.push({
 					id,
 					provider: "cursor-cli",
@@ -2326,6 +2328,7 @@ export function createCursorCliProvider(
 					durationSeconds,
 					task,
 					currentActivity,
+					...(repo === undefined ? {} : { repo }),
 					tokens,
 					capabilities: {
 						canKill,

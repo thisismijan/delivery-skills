@@ -5,6 +5,7 @@ import {
 	lstatSync,
 	mkdtempSync,
 	openSync,
+	readFileSync,
 	readSync,
 	readdirSync,
 	rmSync,
@@ -14,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import {
 	type AgentSession,
 	type SessionProvider,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 
@@ -43,6 +45,18 @@ const TERMINAL_STATUSES = new Set([
 	"aborted",
 	"cancelled",
 	"canceled",
+]);
+
+const WAITING_INPUT_STATUSES = new Set([
+	"waiting",
+	"waiting_for_input",
+	"needs_input",
+	"awaiting_input",
+	"awaiting_approval",
+	"needs_approval",
+	"approval_required",
+	"blocked",
+	"paused",
 ]);
 
 const FALLBACK_SQLITE_CODES = new Set([
@@ -92,10 +106,16 @@ interface RawComposer {
 	composerId: string;
 	createdAtMs?: number;
 	updatedAtMs?: number;
+	lastReadAtMs?: number;
+	hasUnreadMessages?: boolean;
+	needsInputReason?: string;
 	isArchived: boolean;
 	status?: string;
 	title?: string;
 	activity?: string;
+	contextTokensUsed?: number;
+	repo?: string;
+	subagentComposerIds?: string[];
 }
 
 interface QueryComposersResult {
@@ -336,6 +356,52 @@ function extractConversationActivity(
 	return undefined;
 }
 
+function parsePositiveTokenCount(value: unknown): number | undefined {
+	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+		return undefined;
+	}
+	return Math.floor(value);
+}
+
+function extractComposerRepo(obj: Record<string, unknown>): string | undefined {
+	if (Array.isArray(obj.trackedGitRepos)) {
+		for (const item of obj.trackedGitRepos) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+			const repoPath = (item as Record<string, unknown>).repoPath;
+			const normalized = normalizeRepoName(
+				typeof repoPath === "string" ? repoPath : undefined,
+			);
+			if (normalized) return normalized;
+		}
+	}
+	if (
+		obj.workspaceIdentifier &&
+		typeof obj.workspaceIdentifier === "object" &&
+		!Array.isArray(obj.workspaceIdentifier)
+	) {
+		const ws = obj.workspaceIdentifier as Record<string, unknown>;
+		const uri =
+			ws.uri && typeof ws.uri === "object" && !Array.isArray(ws.uri)
+				? (ws.uri as Record<string, unknown>)
+				: undefined;
+		for (const candidate of [uri?.fsPath, uri?.path, uri?.external]) {
+			const normalized = normalizeRepoName(
+				typeof candidate === "string" ? candidate : undefined,
+			);
+			if (normalized) return normalized;
+		}
+	}
+	if (Array.isArray(obj.workspaceUris)) {
+		for (const item of obj.workspaceUris) {
+			const normalized = normalizeRepoName(
+				typeof item === "string" ? item : undefined,
+			);
+			if (normalized) return normalized;
+		}
+	}
+	return undefined;
+}
+
 function parseComposerObject(
 	raw: unknown,
 	fallbackId?: string,
@@ -366,15 +432,60 @@ function parseComposerObject(
 			: undefined;
 	const isArchived =
 		obj.isArchived === true || obj.archived === true || status === "archived";
+	const breakdown =
+		obj.promptTokenBreakdown &&
+		typeof obj.promptTokenBreakdown === "object" &&
+		!Array.isArray(obj.promptTokenBreakdown)
+			? (obj.promptTokenBreakdown as Record<string, unknown>)
+			: undefined;
+	const contextTokensUsed =
+		parsePositiveTokenCount(obj.contextTokensUsed) ??
+		parsePositiveTokenCount(breakdown?.totalUsedTokens);
+	const repo = extractComposerRepo(obj);
+	const lastReadAtMs =
+		parseTimestampMs(obj.lastReadAtMs) ?? parseTimestampMs(obj.lastViewedAtMs);
+	const hasUnreadMessages =
+		typeof obj.hasUnreadMessages === "boolean"
+			? obj.hasUnreadMessages
+			: undefined;
+	let needsInputReason: string | undefined;
+	if (status !== undefined && WAITING_INPUT_STATUSES.has(status)) {
+		needsInputReason = `Waiting for user input (${status})`;
+	} else if (
+		obj.waitingForInput === true ||
+		obj.needsUserInput === true ||
+		obj.hasPendingApproval === true ||
+		(obj.pendingApproval !== undefined && obj.pendingApproval !== null)
+	) {
+		needsInputReason = "Waiting for user input or approval in Cursor IDE";
+	} else if (
+		Array.isArray(obj.pendingDecisions) &&
+		obj.pendingDecisions.length > 0
+	) {
+		needsInputReason = "Pending user decision in Cursor IDE";
+	}
+	const subagentComposerIds = Array.isArray(obj.subagentComposerIds)
+		? obj.subagentComposerIds.filter(
+				(id): id is string => typeof id === "string" && id.trim() !== "",
+			)
+		: undefined;
 
 	return {
 		composerId: rawId,
 		...(createdAtMs === undefined ? {} : { createdAtMs }),
 		...(updatedAtMs === undefined ? {} : { updatedAtMs }),
+		...(lastReadAtMs === undefined ? {} : { lastReadAtMs }),
+		...(hasUnreadMessages === undefined ? {} : { hasUnreadMessages }),
+		...(needsInputReason === undefined ? {} : { needsInputReason }),
 		isArchived,
 		...(status === undefined ? {} : { status }),
 		...(title === undefined ? {} : { title }),
 		...(activity === undefined ? {} : { activity }),
+		...(contextTokensUsed === undefined ? {} : { contextTokensUsed }),
+		...(repo === undefined ? {} : { repo }),
+		...(subagentComposerIds && subagentComposerIds.length > 0
+			? { subagentComposerIds }
+			: {}),
 	};
 }
 
@@ -425,7 +536,7 @@ function queryComposersFromDb(
 				.query(
 					`SELECT key, value
 					FROM cursorDiskKV
-					WHERE key LIKE 'composerData:%' AND json_valid(value) = 1
+					WHERE key >= 'composerData:' AND key < 'composerData;' AND json_valid(value) = 1
 					ORDER BY COALESCE(
 						CAST(json_extract(value, '$.lastUpdatedAt') AS INTEGER),
 						CAST(json_extract(value, '$.createdAt') AS INTEGER),
@@ -436,7 +547,7 @@ function queryComposersFromDb(
 				.all(maxKvRows) as Array<{ key?: unknown; value?: unknown }>;
 			const invalidRow = db
 				.query(
-					"SELECT COUNT(*) AS count FROM cursorDiskKV WHERE key LIKE 'composerData:%' AND (value IS NULL OR json_valid(value) = 0)",
+					"SELECT COUNT(*) AS count FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' AND (value IS NULL OR json_valid(value) = 0)",
 				)
 				.get() as { count?: unknown } | null | undefined;
 			if (typeof invalidRow?.count === "number" && invalidRow.count > 0) {
@@ -445,7 +556,7 @@ function queryComposersFromDb(
 		} catch {
 			rows = db
 				.query(
-					"SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%' ORDER BY rowid DESC LIMIT ?",
+					"SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;' ORDER BY rowid DESC LIMIT ?",
 				)
 				.all(maxKvRows) as Array<{ key?: unknown; value?: unknown }>;
 		}
@@ -478,7 +589,7 @@ function readDbViaSnapshot(
 	maxSnapshotBytes: number,
 	busyTimeoutMs: number,
 	maxKvRows: number,
-	openDb: (path: string) => SqliteLike,
+	openSnapshotDb: (path: string) => SqliteLike,
 ): QueryComposersResult {
 	const totalBytes = dbSize + (walInfo?.size ?? 0);
 	if (totalBytes > maxSnapshotBytes) {
@@ -497,7 +608,7 @@ function readDbViaSnapshot(
 				}
 			}
 		}
-		const db = openDb(snapPath);
+		const db = openSnapshotDb(snapPath);
 		try {
 			return queryComposersFromDb(db, busyTimeoutMs, maxKvRows);
 		} finally {
@@ -512,24 +623,38 @@ function readComposersFromFile(
 	dbPath: string,
 	fileInfo: RegularFileInfo,
 	walInfo: RegularFileInfo | null,
+	shmInfo: RegularFileInfo | null,
 	config: {
 		busyTimeoutMs: number;
 		maxSnapshotBytes: number;
 		maxKvRows: number;
 		openDb: (path: string) => SqliteLike;
+		openSnapshotDb: (path: string) => SqliteLike;
 	},
 ): QueryComposersResult {
 	const { isWal } = readHeaderMode(dbPath, fileInfo.size);
 	if (isWal || walInfo !== null) {
-		return readDbViaSnapshot(
-			dbPath,
-			fileInfo.size,
-			walInfo,
-			config.maxSnapshotBytes,
-			config.busyTimeoutMs,
-			config.maxKvRows,
-			config.openDb,
-		);
+		const totalBytes = fileInfo.size + (walInfo?.size ?? 0);
+		if (totalBytes <= config.maxSnapshotBytes) {
+			return readDbViaSnapshot(
+				dbPath,
+				fileInfo.size,
+				walInfo,
+				config.maxSnapshotBytes,
+				config.busyTimeoutMs,
+				config.maxKvRows,
+				config.openSnapshotDb,
+			);
+		}
+		if (walInfo !== null && shmInfo !== null) {
+			const db = config.openDb(dbPath);
+			try {
+				return queryComposersFromDb(db, config.busyTimeoutMs, config.maxKvRows);
+			} finally {
+				db.close();
+			}
+		}
+		throw new Error("state.vscdb exceeds read-only snapshot limit");
 	}
 	try {
 		const db = config.openDb(dbPath);
@@ -551,8 +676,28 @@ function readComposersFromFile(
 			config.maxSnapshotBytes,
 			config.busyTimeoutMs,
 			config.maxKvRows,
-			config.openDb,
+			config.openSnapshotDb,
 		);
+	}
+}
+
+function readWorkspaceRepo(dbPath: string): string | undefined {
+	const wsFile = join(dirname(dbPath), "workspace.json");
+	if (statRegularNonSymlink(wsFile) === null) return undefined;
+	try {
+		const parsed = JSON.parse(readFileSync(wsFile, "utf8")) as {
+			folder?: unknown;
+			workspace?: unknown;
+		};
+		const raw =
+			typeof parsed?.folder === "string"
+				? parsed.folder
+				: typeof parsed?.workspace === "string"
+					? parsed.workspace
+					: undefined;
+		return normalizeRepoName(raw);
+	} catch {
+		return undefined;
 	}
 }
 
@@ -576,10 +721,29 @@ function mergeComposer(
 	const updatedAtMs =
 		updatedCandidates.length > 0 ? Math.max(...updatedCandidates) : undefined;
 
+	const contextTokensUsed =
+		primary.contextTokensUsed ?? secondary.contextTokensUsed;
+	const repo = primary.repo ?? secondary.repo;
+	const lastReadCandidates = [
+		existing.lastReadAtMs,
+		incoming.lastReadAtMs,
+	].filter((v): v is number => v !== undefined);
+	const lastReadAtMs =
+		lastReadCandidates.length > 0 ? Math.max(...lastReadCandidates) : undefined;
+	const hasUnreadMessages =
+		primary.hasUnreadMessages ?? secondary.hasUnreadMessages;
+	const needsInputReason =
+		primary.needsInputReason ?? secondary.needsInputReason;
+	const subagentComposerIds =
+		primary.subagentComposerIds ?? secondary.subagentComposerIds;
+
 	return {
 		composerId: existing.composerId,
 		...(createdAtMs === undefined ? {} : { createdAtMs }),
 		...(updatedAtMs === undefined ? {} : { updatedAtMs }),
+		...(lastReadAtMs === undefined ? {} : { lastReadAtMs }),
+		...(hasUnreadMessages === undefined ? {} : { hasUnreadMessages }),
+		...(needsInputReason === undefined ? {} : { needsInputReason }),
 		isArchived: primary.isArchived || secondary.isArchived,
 		...((primary.status ?? secondary.status) === undefined
 			? {}
@@ -590,6 +754,9 @@ function mergeComposer(
 		...((primary.activity ?? secondary.activity) === undefined
 			? {}
 			: { activity: primary.activity ?? secondary.activity }),
+		...(contextTokensUsed === undefined ? {} : { contextTokensUsed }),
+		...(repo === undefined ? {} : { repo }),
+		...(subagentComposerIds === undefined ? {} : { subagentComposerIds }),
 	};
 }
 
@@ -640,6 +807,13 @@ export function createCursorIdeProvider(
 	);
 	const openDb: (path: string) => SqliteLike =
 		options.openDatabase ?? ((path) => new Database(path, { readonly: true }));
+	const openSnapshotDb: (path: string) => SqliteLike =
+		options.openDatabase ??
+		((path) => {
+			const db = new Database(path);
+			db.exec("PRAGMA query_only = ON;");
+			return db;
+		});
 
 	const cache = new Map<string, DbCacheEntry>();
 
@@ -670,6 +844,7 @@ export function createCursorIdeProvider(
 					continue;
 				}
 				const walInfo = statRegularNonSymlink(`${dbPath}-wal`);
+				const shmInfo = statRegularNonSymlink(`${dbPath}-shm`);
 				const walMtimeMs = walInfo?.mtimeMs ?? null;
 				const walSize = walInfo?.size ?? null;
 
@@ -688,12 +863,19 @@ export function createCursorIdeProvider(
 					readableCount += 1;
 				} else {
 					try {
-						const queried = readComposersFromFile(dbPath, fileInfo, walInfo, {
-							busyTimeoutMs,
-							maxSnapshotBytes,
-							maxKvRows,
-							openDb,
-						});
+						const queried = readComposersFromFile(
+							dbPath,
+							fileInfo,
+							walInfo,
+							shmInfo,
+							{
+								busyTimeoutMs,
+								maxSnapshotBytes,
+								maxKvRows,
+								openDb,
+								openSnapshotDb,
+							},
+						);
 						composers = queried.composers;
 						malformedRows = queried.malformedRows;
 						cache.set(dbPath, {
@@ -724,11 +906,16 @@ export function createCursorIdeProvider(
 					);
 				}
 
+				const wsRepo = readWorkspaceRepo(dbPath);
 				for (const item of composers) {
-					const existing = merged.get(item.composerId);
+					const enriched =
+						wsRepo && item.repo === undefined
+							? { ...item, repo: wsRepo }
+							: item;
+					const existing = merged.get(enriched.composerId);
 					merged.set(
-						item.composerId,
-						existing ? mergeComposer(existing, item) : item,
+						enriched.composerId,
+						existing ? mergeComposer(existing, enriched) : enriched,
 					);
 				}
 			}
@@ -743,6 +930,17 @@ export function createCursorIdeProvider(
 					message: sanitizeMessage(warnings.join("; ")),
 					sessions: [],
 				};
+			}
+
+			// Propagate parent composer's repo down to any child subagent composers lacking one.
+			for (const composer of merged.values()) {
+				if (!composer.repo || !composer.subagentComposerIds) continue;
+				for (const subId of composer.subagentComposerIds) {
+					const child = merged.get(subId);
+					if (child && !child.repo) {
+						merged.set(subId, { ...child, repo: composer.repo });
+					}
+				}
 			}
 
 			const nowMs = now.getTime();
@@ -772,6 +970,30 @@ export function createCursorIdeProvider(
 					? sanitizeMessage(composer.activity)
 					: `Updated ${formatAge(ageMs)}`;
 
+				const tokens: AgentSession["tokens"] =
+					composer.contextTokensUsed !== undefined
+						? { available: true, totalTokens: composer.contextTokensUsed }
+						: { available: false, reason: CURSOR_IDE_TOKEN_REASON };
+
+				let attention: AgentSession["attention"];
+				if (composer.needsInputReason) {
+					attention = {
+						state: "needs_input",
+						reason: sanitizeMessage(composer.needsInputReason),
+					};
+				} else if (
+					composer.hasUnreadMessages === true ||
+					(composer.lastReadAtMs !== undefined &&
+						updatedAtMs > composer.lastReadAtMs)
+				) {
+					attention = {
+						state: "finished_unviewed",
+						reason: isTerminal
+							? "Completed with unread response in Cursor IDE"
+							: "Unread response in Cursor IDE",
+					};
+				}
+
 				candidates.push({
 					updatedAtMs,
 					session: {
@@ -786,14 +1008,13 @@ export function createCursorIdeProvider(
 						),
 						task,
 						currentActivity,
-						tokens: {
-							available: false,
-							reason: CURSOR_IDE_TOKEN_REASON,
-						},
+						...(composer.repo === undefined ? {} : { repo: composer.repo }),
+						...(attention === undefined ? {} : { attention }),
+						tokens,
 						capabilities: {
 							canKill: false,
 							killReason: CURSOR_IDE_KILL_REASON,
-							hasTokens: false,
+							hasTokens: tokens.available,
 							hasLiveActivity: true,
 						},
 					},

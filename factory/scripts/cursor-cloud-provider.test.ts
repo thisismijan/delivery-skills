@@ -495,3 +495,33 @@ test("follows nextCursor pagination, stops on repeated cursors and caps pages", 
 	}).listSessions(NOW);
 	expect(endless.calls).toHaveLength(5);
 });
+
+test("stops polling /usage on subsequent refreshes after all usage lookups return 404", async () => {
+	const usageCalls: string[] = [];
+	const { fetchFn } = mockFetch((url) => {
+		if (url.pathname === "/v0/agents") {
+			return jsonRes({
+				agents: [
+					{ id: "r1", status: "RUNNING", createdAt: "2026-12-16T11:00:00Z" },
+					{ id: "r2", status: "RUNNING", createdAt: "2026-12-16T11:05:00Z" },
+				],
+			});
+		}
+		usageCalls.push(url.pathname);
+		return jsonRes({ message: "Route not found", statusCode: 404 }, 404);
+	});
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	const first = await provider.listSessions(NOW);
+	expect(first.mode).toBe("available");
+	expect(usageCalls).toHaveLength(2);
+
+	const second = await provider.listSessions(NOW);
+	expect(second.mode).toBe("available");
+	expect(usageCalls).toHaveLength(2);
+	expect(second.sessions.every((s) => !s.tokens.available)).toBe(true);
+});

@@ -236,6 +236,7 @@ test("the default delivery provider serves workers from the state root", async (
 		"delivery",
 		"cursor-cloud",
 		"claude-code",
+		"claude-desktop",
 		"codex-cli",
 		"cursor-cli",
 		"cursor-ide",
@@ -244,6 +245,7 @@ test("the default delivery provider serves workers from the state root", async (
 		"delivery",
 		"cursor-cloud",
 		"claude-code",
+		"claude-desktop",
 		"codex-cli",
 		"cursor-cli",
 		"cursor-ide",
@@ -315,6 +317,8 @@ test("dashboard refresh guards against out-of-order responses with sequence chec
 	const html = await (await fetch(`${handle.url}/`)).text();
 	expect(html).toContain("AbortController");
 	expect(html).toContain("reqId !== state.reqId");
+	expect(html).not.toContain("setInterval");
+	expect(html).toContain("setTimeout(refresh, 3000)");
 });
 
 test("CLI rejects missing flag values, empty port, and unknown flags with exit code 2", () => {
@@ -726,4 +730,80 @@ test("Cursor IDE sessions filter by runtime=ide and are skipped by both per-agen
 	expect(killAllBody.skipped).toBe(1);
 	expect(killAllBody.failed).toBe(0);
 	expect(stops).toEqual(["fake:1"]);
+});
+
+test("POST /api/emergency-stop stops killable sessions and selected system targets, rejecting empty target sets", async () => {
+	const stops: string[] = [];
+	const systemCalls: unknown[] = [];
+	const fake: SessionProvider = {
+		id: "fake",
+		async listSessions() {
+			return {
+				mode: "available",
+				sessions: [
+					session("fake:live", {
+						capabilities: {
+							canKill: true,
+							hasTokens: false,
+							hasLiveActivity: true,
+						},
+					}),
+					session("fake:readonly", {
+						capabilities: {
+							canKill: false,
+							hasTokens: false,
+							hasLiveActivity: true,
+						},
+					}),
+				],
+			};
+		},
+		async stopSession(id) {
+			stops.push(id);
+			return { ok: true, message: `stopped ${id}` };
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot: tmpdir(),
+		port: 0,
+		providers: [fake],
+		emergencyStopExecutor: {
+			async stopSystemTargets(opts) {
+				systemCalls.push(opts);
+				return [
+					{
+						id: "worker:4242",
+						category: "worker",
+						ok: true,
+						status: "stopped",
+						message: "Stopped cursor-agent-worker (delivery)",
+					},
+				];
+			},
+		},
+	});
+	handles.push(handle);
+
+	const emptyRes = await post(handle, "/api/emergency-stop", {
+		sessions: false,
+		workers: false,
+		claudeDesktop: false,
+		cursorIde: false,
+	});
+	expect(emptyRes.status).toBe(400);
+
+	const res = await post(handle, "/api/emergency-stop", {
+		sessions: true,
+		workers: true,
+		claudeDesktop: false,
+		cursorIde: false,
+		force: false,
+	});
+	expect(res.status).toBe(200);
+	const body = await res.json();
+	expect(body.stopped).toBe(2);
+	expect(body.skipped).toBe(0);
+	expect(body.failed).toBe(0);
+	expect(stops).toEqual(["fake:live"]);
+	expect(systemCalls).toHaveLength(1);
 });

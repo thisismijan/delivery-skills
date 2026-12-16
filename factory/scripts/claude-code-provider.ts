@@ -9,6 +9,7 @@ import { resolveStateRoot } from "./improvement-state";
 import {
 	type AgentSession,
 	type SessionProvider,
+	normalizeRepoName,
 	sanitizeMessage,
 } from "./monitor-types";
 import { assertSafeRunId } from "./run-spend";
@@ -47,13 +48,30 @@ interface Usage {
 	cacheWrite: number;
 }
 
+interface TranscriptLastEvent {
+	kind: "user" | "needs_input_tool" | "tool_use" | "end_turn";
+	toolName?: string;
+	at: number;
+	seq: number;
+}
+
 interface TranscriptSummary {
 	task: string | undefined;
 	activity: string | undefined;
 	usage: Usage | undefined;
 	lastModifiedMs: number | undefined;
+	lastEvent?: TranscriptLastEvent;
 	found: boolean;
 }
+
+const INPUT_TOOL_NAMES = new Set([
+	"askuserquestion",
+	"ask_user",
+	"ask_question",
+	"askquestion",
+	"exitplanmode",
+]);
+const PENDING_TOOL_APPROVAL_MS = 15_000;
 
 const isStoppablePid = (pid: number): boolean =>
 	Number.isInteger(pid) && pid > 1 && pid !== process.pid;
@@ -285,8 +303,29 @@ async function summarizeTranscripts(
 	const byMessage = new Map<string, Usage>();
 	let task: string | undefined;
 	let activity: { text: string; at: number; seq: number } | undefined;
+	let lastEvent: TranscriptLastEvent | undefined;
 	let seq = 0;
 	let lastModifiedMs: number | undefined;
+
+	const recordEvent = (
+		kind: TranscriptLastEvent["kind"],
+		at: number,
+		toolName?: string,
+	) => {
+		seq += 1;
+		if (
+			!lastEvent ||
+			at > lastEvent.at ||
+			(at === lastEvent.at && seq > lastEvent.seq)
+		) {
+			lastEvent = {
+				kind,
+				at,
+				seq,
+				...(toolName === undefined ? {} : { toolName }),
+			};
+		}
+	};
 
 	for (const file of files) {
 		let text: string;
@@ -308,11 +347,19 @@ async function summarizeTranscripts(
 			} catch {
 				continue;
 			}
+			const parsedRowAt =
+				typeof row.timestamp === "string"
+					? Date.parse(row.timestamp)
+					: Number.NaN;
+			const rowAt = Number.isNaN(parsedRowAt) ? -1 : parsedRowAt;
 			const message = row.message as Record<string, unknown> | undefined;
-			if (row.type === "user" && isMain && task === undefined) {
+			if (row.type === "user" && isMain) {
 				if (row.isMeta === true || row.isSidechain === true) continue;
-				const prompt = userText(message)?.trim();
-				if (prompt) task = prompt;
+				recordEvent("user", rowAt);
+				if (task === undefined) {
+					const prompt = userText(message)?.trim();
+					if (prompt) task = prompt;
+				}
 			} else if (row.type === "assistant" && message) {
 				const usage = usageOf(message.usage);
 				if (usage && typeof message.id === "string") {
@@ -323,9 +370,15 @@ async function summarizeTranscripts(
 				}
 				const blocks = Array.isArray(message.content) ? message.content : [];
 				let label: string | undefined;
+				let lastToolName: string | undefined;
+				let inputToolName: string | undefined;
 				for (const block of blocks) {
 					if (block?.type === "tool_use" && typeof block.name === "string") {
 						label = `Tool: ${block.name}`;
+						lastToolName = block.name;
+						if (INPUT_TOOL_NAMES.has(block.name.toLowerCase())) {
+							inputToolName = block.name;
+						}
 					} else if (
 						block?.type === "text" &&
 						typeof block.text === "string" &&
@@ -335,19 +388,25 @@ async function summarizeTranscripts(
 						label = block.text;
 					}
 				}
+				if (isMain) {
+					const stopReason =
+						typeof message.stop_reason === "string" ? message.stop_reason : "";
+					if (inputToolName !== undefined) {
+						recordEvent("needs_input_tool", rowAt, inputToolName);
+					} else if (stopReason === "tool_use" || lastToolName !== undefined) {
+						recordEvent("tool_use", rowAt, lastToolName);
+					} else if (stopReason === "end_turn") {
+						recordEvent("end_turn", rowAt);
+					}
+				}
 				if (label !== undefined) {
-					const parsedAt =
-						typeof row.timestamp === "string"
-							? Date.parse(row.timestamp)
-							: Number.NaN;
-					const at = Number.isNaN(parsedAt) ? -1 : parsedAt;
 					seq += 1;
 					if (
 						!activity ||
-						at > activity.at ||
-						(at === activity.at && seq > activity.seq)
+						rowAt > activity.at ||
+						(rowAt === activity.at && seq > activity.seq)
 					) {
-						activity = { text: label, at, seq };
+						activity = { text: label, at: rowAt, seq };
 					}
 				}
 			}
@@ -368,6 +427,7 @@ async function summarizeTranscripts(
 		activity: activity?.text,
 		usage,
 		lastModifiedMs,
+		...(lastEvent === undefined ? {} : { lastEvent }),
 		found: files.length > 0,
 	};
 }
@@ -502,6 +562,32 @@ export function createClaudeCodeProvider(
 									? "No token usage in transcript yet"
 									: "No project transcript found",
 							};
+					const repo = normalizeRepoName(file.cwd);
+					let attention: AgentSession["attention"];
+					if (summary.lastEvent?.kind === "needs_input_tool") {
+						attention = {
+							state: "needs_input",
+							reason: sanitizeMessage(
+								`Waiting for user response (${summary.lastEvent.toolName ?? "question"})`,
+							),
+						};
+					} else if (
+						summary.lastEvent?.kind === "tool_use" &&
+						summary.lastModifiedMs !== undefined &&
+						now.getTime() - summary.lastModifiedMs >= PENDING_TOOL_APPROVAL_MS
+					) {
+						attention = {
+							state: "needs_input",
+							reason: sanitizeMessage(
+								`Waiting for tool approval (${summary.lastEvent.toolName ?? "tool"})`,
+							),
+						};
+					} else if (summary.lastEvent?.kind === "end_turn") {
+						attention = {
+							state: "finished_unviewed",
+							reason: "Finished turn — awaiting review",
+						};
+					}
 					sessions.push({
 						id: `${PROVIDER_ID}:${file.sessionId}`,
 						provider: PROVIDER_ID,
@@ -523,6 +609,8 @@ export function createClaudeCodeProvider(
 									? `Idle for ${idleMinutes}m`
 									: "Waiting for assistant activity"
 								: "Waiting for transcript",
+						...(repo === undefined ? {} : { repo }),
+						...(attention === undefined ? {} : { attention }),
 						tokens,
 						capabilities: {
 							canKill: isStoppablePid(file.pid),
