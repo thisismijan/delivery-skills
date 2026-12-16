@@ -12,7 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCodexCliProvider } from "./codex-cli-provider";
+import {
+	createCodexCliProvider,
+	defaultKillProcessTree,
+	isCodexCommand,
+} from "./codex-cli-provider";
 import { aggregateSessions } from "./monitor-types";
 
 const dirs: string[] = [];
@@ -560,4 +564,31 @@ test("Delivery linkage is read-only", async () => {
 	});
 	expect(other?.delivery).toBeUndefined();
 	expect(snapshotTree(repoRoot)).toEqual(before);
+});
+
+test("Codex CLI processes are recognised and other commands are not", () => {
+	expect(isCodexCommand("codex")).toBe(true);
+	expect(isCodexCommand("/usr/bin/codex resume abc")).toBe(true);
+	expect(
+		isCodexCommand("node /usr/lib/node_modules/@openai/codex/bin/codex.js"),
+	).toBe(true);
+	expect(isCodexCommand("/x/vendor/codex-x86_64-unknown-linux-musl exec")).toBe(
+		true,
+	);
+	expect(isCodexCommand("vim codex.md")).toBe(false);
+	expect(isCodexCommand("grep codex")).toBe(false);
+	expect(isCodexCommand("")).toBe(false);
+});
+
+test("Default process-tree stop ends a real parent and its child", async () => {
+	const child = Bun.spawn(["bash", "-c", "sleep 60 & sleep 60"], {
+		stdout: "ignore",
+		stderr: "ignore",
+	});
+	await Bun.sleep(200);
+	const result = await defaultKillProcessTree(child.pid);
+	expect(result.ok).toBe(true);
+	await child.exited;
+	expect(child.killed || child.exitCode !== 0 || child.signalCode).toBeTruthy();
+	expect((await defaultKillProcessTree(1)).ok).toBe(false);
 });
