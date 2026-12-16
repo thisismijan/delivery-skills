@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
-import { AgentSession } from "./monitor-types";
 import { startMonitorServer } from "./monitor-server";
+import { AgentSession } from "./monitor-types";
 
 const KEY = "crsr_SECRET_key_123";
 const B64 = Buffer.from(`${KEY}:`).toString("base64");

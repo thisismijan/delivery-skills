@@ -215,7 +215,10 @@ test("the default delivery provider serves workers from the state root", async (
 		await (await fetch(`${handle.url}/api/sessions?runId=run1`)).json(),
 	);
 	expect(snapshot.sessions.map((s) => s.id)).toEqual(["delivery:run1:WORK-1"]);
-	expect(snapshot.providers.map((p) => p.provider)).toEqual(["delivery"]);
+	expect(snapshot.providers.map((p) => p.provider)).toEqual([
+		"delivery",
+		"cursor-cloud",
+	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",
 	);
