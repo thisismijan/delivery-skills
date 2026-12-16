@@ -1,0 +1,10 @@
+{
+  "workItemKey": "DSK-2",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/doctor.ts",
+    "factory/scripts/bun-runtime.ts",
+    "factory/scripts/binary-probe.ts",
+    "docs/getting-started.md"
+  ]
+}
