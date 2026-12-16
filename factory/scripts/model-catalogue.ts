@@ -7,7 +7,39 @@ import { HostId } from "./runtime-manifest";
 import type { ModelTier } from "./task-profile";
 
 export const MODEL_INVENTORY_PATH = ".delivery/routing/model-inventory.json";
+export const MODEL_OVERRIDES_PATH = ".delivery/routing/model-overrides.json";
 export const ModelFamily = HostId;
+export type OverridableModelTier = "frontier" | "standard";
+
+export const ModelOverrides = z.object({
+	version: z.literal(1),
+	updatedAt: z.string().min(1),
+	host: HostId.optional(),
+	tiers: z.object({
+		frontier: z.array(z.string().min(1)).optional(),
+		standard: z.array(z.string().min(1)).optional(),
+	}),
+});
+export type ModelOverrides = z.infer<typeof ModelOverrides>;
+
+export interface LoadedModelOverrides {
+	overrides: ModelOverrides;
+	path: string;
+	scoped: boolean;
+	fallback: boolean;
+}
+
+export interface EnvModelOverrides {
+	frontier?: string;
+	standard?: string;
+}
+
+export interface ResolveModelOptions {
+	allowEvaluationOnly?: boolean;
+	preferFamily?: string;
+	overrides?: ModelOverrides | null;
+	envOverrides?: EnvModelOverrides;
+}
 
 export const ModelCandidate = z.object({
 	id: z.string().min(1),
@@ -74,6 +106,149 @@ export function modelInventoryPath(
 	host?: string,
 ): string {
 	return join(repositoryRoot, modelInventoryRelativePath(host));
+}
+
+export function modelOverridesRelativePath(host?: string): string {
+	if (host !== undefined) {
+		const validHost = HostId.parse(host);
+		return `.delivery/routing/model-overrides.${validHost}.json`;
+	}
+	return MODEL_OVERRIDES_PATH;
+}
+
+export function modelOverridesPath(
+	repositoryRoot: string,
+	host?: string,
+): string {
+	return join(repositoryRoot, modelOverridesRelativePath(host));
+}
+
+async function readModelOverridesFile(
+	path: string,
+): Promise<ModelOverrides | null> {
+	try {
+		return ModelOverrides.parse(JSON.parse(await readFile(path, "utf8")));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+}
+
+export async function loadModelOverrides(
+	repositoryRoot: string,
+	host?: string,
+): Promise<LoadedModelOverrides | null> {
+	if (host !== undefined) {
+		const validHost = HostId.parse(host);
+		const scopedPath = modelOverridesPath(repositoryRoot, validHost);
+		const scoped = await readModelOverridesFile(scopedPath);
+		if (scoped) {
+			if (scoped.host !== undefined && scoped.host !== validHost) return null;
+			return {
+				overrides: scoped,
+				path: scopedPath,
+				scoped: true,
+				fallback: false,
+			};
+		}
+		const legacyPath = modelOverridesPath(repositoryRoot);
+		const legacy = await readModelOverridesFile(legacyPath);
+		if (!legacy) return null;
+		if (legacy.host !== undefined && legacy.host !== validHost) return null;
+		return {
+			overrides: legacy,
+			path: legacyPath,
+			scoped: false,
+			fallback: true,
+		};
+	}
+	const legacyPath = modelOverridesPath(repositoryRoot);
+	const legacy = await readModelOverridesFile(legacyPath);
+	if (!legacy) return null;
+	return {
+		overrides: legacy,
+		path: legacyPath,
+		scoped: false,
+		fallback: false,
+	};
+}
+
+export async function loadModelOverridesNear(
+	inventoryFile: string,
+	host?: string,
+): Promise<LoadedModelOverrides | null> {
+	const dir = dirname(inventoryFile);
+	if (host !== undefined) {
+		const validHost = HostId.parse(host);
+		const scopedPath = join(dir, `model-overrides.${validHost}.json`);
+		const scoped = await readModelOverridesFile(scopedPath);
+		if (scoped) {
+			if (scoped.host !== undefined && scoped.host !== validHost) return null;
+			return {
+				overrides: scoped,
+				path: scopedPath,
+				scoped: true,
+				fallback: false,
+			};
+		}
+		const legacyPath = join(dir, "model-overrides.json");
+		const legacy = await readModelOverridesFile(legacyPath);
+		if (!legacy) return null;
+		if (legacy.host !== undefined && legacy.host !== validHost) return null;
+		return {
+			overrides: legacy,
+			path: legacyPath,
+			scoped: false,
+			fallback: true,
+		};
+	}
+	const legacyPath = join(dir, "model-overrides.json");
+	const legacy = await readModelOverridesFile(legacyPath);
+	if (!legacy) return null;
+	return {
+		overrides: legacy,
+		path: legacyPath,
+		scoped: false,
+		fallback: false,
+	};
+}
+
+export async function writeModelOverrides(
+	repositoryRoot: string,
+	overrides: ModelOverrides,
+	host?: string,
+): Promise<string> {
+	const parsed = ModelOverrides.parse(overrides);
+	const targetHost = host !== undefined ? HostId.parse(host) : undefined;
+	if (
+		targetHost !== undefined &&
+		parsed.host !== undefined &&
+		parsed.host !== targetHost
+	) {
+		throw new Error(
+			`model overrides host '${parsed.host}' does not match target host '${targetHost}'`,
+		);
+	}
+	const effectiveHost = targetHost ?? parsed.host;
+	const toWrite: ModelOverrides =
+		effectiveHost !== undefined ? { ...parsed, host: effectiveHost } : parsed;
+	const path = modelOverridesPath(repositoryRoot, effectiveHost);
+	await mkdir(dirname(path), { recursive: true });
+	const temporary = `${path}.${process.pid}.tmp`;
+	await writeFile(temporary, `${JSON.stringify(toWrite, null, 2)}\n`);
+	await rename(temporary, path);
+	return path;
+}
+
+export function envModelOverrides(
+	env: Record<string, string | undefined> = process.env,
+): EnvModelOverrides {
+	const frontier = env.DELIVERY_FRONTIER_MODEL?.trim() || undefined;
+	const standard = env.DELIVERY_STANDARD_MODEL?.trim() || undefined;
+	return {
+		...(frontier ? { frontier } : {}),
+		...(standard ? { standard } : {}),
+	};
 }
 
 async function readModelInventoryFile(
@@ -257,46 +432,660 @@ export function registerFastCatalogueCandidate(
 	return next;
 }
 
+const COLON_PROVIDER_PREFIXES = new Set([
+	"openai",
+	"anthropic",
+	"google",
+	"gemini",
+	"vertex",
+	"vertexai",
+	"bedrock",
+	"azure",
+	"openrouter",
+	"xai",
+	"x-ai",
+	"deepseek",
+	"mistral",
+	"mistralai",
+	"moonshot",
+	"moonshotai",
+	"zhipu",
+	"zai",
+	"qwen",
+	"alibaba",
+	"meta",
+	"meta-llama",
+	"ollama",
+	"fireworks",
+	"together",
+	"groq",
+	"cohere",
+]);
+
+const DOT_VENDOR_PREFIX =
+	/^(?:(?:global|us|eu|ap|ca|me|sa|af)\.)?(?:anthropic|openai|google|meta|mistral|deepseek|cohere|amazon|xai|qwen|moonshot|zhipu)\./;
+
+const EXCLUDED_MODEL_TOKENS = new Set([
+	"composer",
+	"nano",
+	"tiny",
+	"micro",
+	"embed",
+	"embedding",
+	"embeddings",
+	"rerank",
+	"whisper",
+	"tts",
+	"moderation",
+	"audio",
+	"realtime",
+	"imagen",
+	"haiku",
+	"spark",
+]);
+
+const WEAK_FRONTIER_TOKENS = new Set([
+	"mini",
+	"lite",
+	"small",
+	"air",
+	"fast",
+	"instant",
+	"turbo",
+	"scout",
+	"sonnet",
+	"argon",
+	"flash",
+	"codestral",
+	"devstral",
+	"medium",
+]);
+
+const DEFAULT_FAMILY_ORDER = [
+	"claude",
+	"gemini",
+	"muse",
+	"gpt",
+	"grok",
+	"deepseek",
+	"kimi",
+	"glm",
+	"qwen",
+	"mistral",
+	"llama",
+] as const;
+
+export interface ClassifiedModel {
+	family: string;
+	frontier: boolean;
+	standard: boolean;
+	dedicatedStandard: boolean;
+	version: [number, number];
+	effortRank: number;
+}
+
+export function normalizeModelSlug(raw: string): string {
+	let slug = raw.trim().toLowerCase();
+	if (!slug) return slug;
+	const slashIndex = slug.lastIndexOf("/");
+	if (slashIndex >= 0 && slashIndex < slug.length - 1) {
+		slug = slug.slice(slashIndex + 1);
+	}
+	const colonIndex = slug.indexOf(":");
+	if (
+		colonIndex > 0 &&
+		COLON_PROVIDER_PREFIXES.has(slug.slice(0, colonIndex))
+	) {
+		slug = slug.slice(colonIndex + 1);
+	}
+	slug = slug.replace(DOT_VENDOR_PREFIX, "");
+	slug = slug.replace(/@[a-z0-9._-]+$/, "");
+	slug = slug.replace(/-v\d+(?::\d+)?$/, "");
+	slug = slug.replace(/:(?:latest|free|beta|preview|\d+)$/, "");
+	slug = slug.replace(/-(?:20\d{2}-\d{2}-\d{2}|20\d{6})$/, "");
+	return slug;
+}
+
+function buildNormalizedIndex(models: readonly string[]): Map<string, string> {
+	const index = new Map<string, string>();
+	for (const raw of models) {
+		const norm = normalizeModelSlug(raw);
+		if (norm && !index.has(norm)) index.set(norm, raw);
+	}
+	return index;
+}
+
 function matchAdvertisedModel(
 	candidate: ModelCandidate,
 	advertisedSet: ReadonlySet<string>,
+	normalizedIndex: ReadonlyMap<string, string>,
 ): string | undefined {
 	if (advertisedSet.has(candidate.id)) return candidate.id;
-	return candidate.aliases.find((alias) => advertisedSet.has(alias));
+	const exactAlias = candidate.aliases.find((alias) =>
+		advertisedSet.has(alias),
+	);
+	if (exactAlias) return exactAlias;
+	const normalizedId = normalizedIndex.get(candidate.id.toLowerCase());
+	if (normalizedId) return normalizedId;
+	for (const alias of candidate.aliases) {
+		const normalizedAlias = normalizedIndex.get(alias.toLowerCase());
+		if (normalizedAlias) return normalizedAlias;
+	}
+	return undefined;
+}
+
+function candidateMatchesNormalized(
+	candidate: ModelCandidate,
+	normalizedSlug: string,
+): boolean {
+	if (candidate.id.toLowerCase() === normalizedSlug) return true;
+	return candidate.aliases.some(
+		(alias) => alias.toLowerCase() === normalizedSlug,
+	);
+}
+
+function isEvaluationOnlyInCatalogue(
+	catalogue: ModelCatalogue,
+	rawModel: string,
+): boolean {
+	const norm = normalizeModelSlug(rawModel);
+	for (const tier of ["frontier", "standard", "fast"] as const) {
+		if (
+			catalogue.tiers[tier].candidates.some(
+				(candidate) =>
+					candidate.availability === "evaluation-only" &&
+					(candidate.id === rawModel ||
+						candidate.aliases.includes(rawModel) ||
+						candidateMatchesNormalized(candidate, norm)),
+			)
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function isFastInCatalogue(catalogue: ModelCatalogue, norm: string): boolean {
+	return catalogue.tiers.fast.candidates.some((candidate) =>
+		candidateMatchesNormalized(candidate, norm),
+	);
+}
+
+function isStandardOnlyInCatalogue(
+	catalogue: ModelCatalogue,
+	norm: string,
+): boolean {
+	const inStandard = catalogue.tiers.standard.candidates.some((candidate) =>
+		candidateMatchesNormalized(candidate, norm),
+	);
+	if (!inStandard) return false;
+	return !catalogue.tiers.frontier.candidates.some((candidate) =>
+		candidateMatchesNormalized(candidate, norm),
+	);
+}
+
+function extractVersionTuple(norm: string): [number, number] {
+	const match = norm.match(/(?:^|[-_a-z])(\d+)(?:[.-](\d+))?/);
+	if (!match) return [0, 0];
+	const major = Number(match[1] ?? 0);
+	const minor = Number(match[2] ?? 0);
+	return [
+		Number.isFinite(major) ? major : 0,
+		Number.isFinite(minor) ? minor : 0,
+	];
+}
+
+function frontierEffortRank(norm: string): number {
+	if (/(?:^|[-_.])high$/.test(norm)) return 3;
+	if (/(?:^|[-_.])xhigh$/.test(norm)) return 2;
+	if (/(?:^|[-_.])max$/.test(norm)) return 1;
+	return 0;
+}
+
+export function classifyAdvertisedModel(
+	rawModel: string,
+	catalogue?: ModelCatalogue,
+): ClassifiedModel | null {
+	const norm = normalizeModelSlug(rawModel);
+	if (!norm) return null;
+	if (catalogue) {
+		if (isEvaluationOnlyInCatalogue(catalogue, rawModel)) return null;
+		if (isFastInCatalogue(catalogue, norm)) return null;
+	}
+	const tokens = norm.split(/[-_.:/@]+/).filter(Boolean);
+	const tokenSet = new Set(tokens);
+	for (const token of tokens) {
+		if (EXCLUDED_MODEL_TOKENS.has(token)) return null;
+	}
+	if (/(?:^|[-_.])(?:none|minimal|low)(?:-fast)?$/.test(norm)) return null;
+
+	const hasHighEffort = /(?:^|[-_.])(?:high|xhigh|max)$/.test(norm);
+	const hasMediumEffort = /(?:^|[-_.])medium$/.test(norm);
+	const hasWeakFrontierToken = tokens.some((token) =>
+		WEAK_FRONTIER_TOKENS.has(token),
+	);
+	const standardOnly = catalogue
+		? isStandardOnlyInCatalogue(catalogue, norm)
+		: false;
+	const version = extractVersionTuple(norm);
+	const effortRank = frontierEffortRank(norm);
+
+	// Claude Opus / Sonnet
+	if (/^(?:claude-(?:\d+(?:[.-]\d+)?-)?opus|opus)(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "claude",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort,
+			version,
+			effortRank,
+		};
+	}
+	if (/^(?:claude-(?:\d+(?:[.-]\d+)?-)?sonnet|sonnet)(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "claude",
+			frontier: false,
+			standard: true,
+			dedicatedStandard: true,
+			version,
+			effortRank,
+		};
+	}
+
+	// OpenAI GPT & o-series
+	if (/^gpt-(?:[5-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "gpt",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard:
+				hasMediumEffort || tokenSet.has("mini") || tokenSet.has("codex"),
+			version,
+			effortRank,
+		};
+	}
+	if (/^gpt-4(?:\.[1-9]|o)(?:[-.]|$)/.test(norm)) {
+		if (tokenSet.has("mini")) return null;
+		return {
+			family: "gpt",
+			frontier: false,
+			standard: true,
+			dedicatedStandard: true,
+			version,
+			effortRank,
+		};
+	}
+	if (/^o[1-9](?:[-.]|$)/.test(norm)) {
+		return {
+			family: "gpt",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort || tokenSet.has("mini"),
+			version,
+			effortRank,
+		};
+	}
+
+	// Google Gemini
+	if (
+		/^gemini-(?:[3-9]|\d{2,})(?:[.-]\d+)?-(?:pro|ultra|neon|carbon)(?:[-.]|$)/.test(
+			norm,
+		)
+	) {
+		return {
+			family: "gemini",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort,
+			version,
+			effortRank,
+		};
+	}
+	if (
+		/^gemini-(?:[2-9]|\d{2,})(?:[.-]\d+)?-(?:flash|argon)(?:[-.]|$)/.test(norm)
+	) {
+		if (tokenSet.has("lite")) return null;
+		return {
+			family: "gemini",
+			frontier: false,
+			standard: true,
+			dedicatedStandard: true,
+			version,
+			effortRank,
+		};
+	}
+
+	// xAI Grok
+	if (/^(?:cursor-)?grok-(?:[3-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "grok",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard:
+				hasMediumEffort || tokenSet.has("mini") || tokenSet.has("fast"),
+			version,
+			effortRank,
+		};
+	}
+
+	// DeepSeek
+	if (
+		/^deepseek-(?:r[1-9]|v[3-9]|v\d{2,}|reasoner|coder|chat)(?:[-.]|$)/.test(
+			norm,
+		)
+	) {
+		return {
+			family: "deepseek",
+			frontier: !hasWeakFrontierToken && !tokenSet.has("chat") && !standardOnly,
+			standard: true,
+			dedicatedStandard:
+				hasMediumEffort || tokenSet.has("chat") || tokenSet.has("lite"),
+			version,
+			effortRank,
+		};
+	}
+
+	// Moonshot Kimi
+	if (/^kimi-k(?:[2-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "kimi",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort,
+			version,
+			effortRank,
+		};
+	}
+
+	// Zhipu GLM
+	if (/^glm-(?:[4-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "glm",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard:
+				hasMediumEffort || tokenSet.has("air") || tokenSet.has("flash"),
+			version,
+			effortRank,
+		};
+	}
+
+	// Alibaba Qwen / QwQ
+	if (/^(?:qwen-?(?:[2-9]|\d{2,})|qwq)(?:[-.]|$)/.test(norm)) {
+		const paramMatch = norm.match(/(?:^|[-_.:])(\d+(?:\.\d+)?)b(?:$|[-_.:])/);
+		const paramsB = paramMatch ? Number(paramMatch[1]) : undefined;
+		if (paramsB !== undefined && paramsB < 7) return null;
+		const smallParam = paramsB !== undefined && paramsB < 32;
+		return {
+			family: "qwen",
+			frontier: !hasWeakFrontierToken && !smallParam && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort || smallParam || tokenSet.has("coder"),
+			version,
+			effortRank,
+		};
+	}
+
+	// Mistral
+	if (/^(?:mistral-large|magistral)(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "mistral",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort,
+			version,
+			effortRank,
+		};
+	}
+	if (/^(?:mistral-medium|codestral|devstral)(?:[-.]|$)/.test(norm)) {
+		if (tokenSet.has("small") || tokenSet.has("mini")) return null;
+		return {
+			family: "mistral",
+			frontier: false,
+			standard: true,
+			dedicatedStandard: true,
+			version,
+			effortRank,
+		};
+	}
+
+	// Meta Llama
+	if (/^llama-?(?:[4-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		const frontierVariant =
+			tokenSet.has("maverick") ||
+			tokenSet.has("behemoth") ||
+			tokenSet.has("405b") ||
+			hasHighEffort;
+		return {
+			family: "llama",
+			frontier: !hasWeakFrontierToken && !standardOnly && frontierVariant,
+			standard: true,
+			dedicatedStandard: hasMediumEffort || tokenSet.has("scout"),
+			version,
+			effortRank,
+		};
+	}
+
+	// Muse Wonder
+	if (/^muse-wonder-(?:[1-9]|\d{2,})(?:[-.]|$)/.test(norm)) {
+		return {
+			family: "muse",
+			frontier: !hasWeakFrontierToken && !standardOnly,
+			standard: true,
+			dedicatedStandard: hasMediumEffort,
+			version,
+			effortRank,
+		};
+	}
+
+	return null;
+}
+
+function familyOrderIndex(family: string): number {
+	const index = (DEFAULT_FAMILY_ORDER as readonly string[]).indexOf(family);
+	return index >= 0 ? index : DEFAULT_FAMILY_ORDER.length;
+}
+
+function compareClassified(
+	a: { raw: string; index: number; classified: ClassifiedModel },
+	b: { raw: string; index: number; classified: ClassifiedModel },
+	tier: OverridableModelTier,
+): number {
+	if (tier === "standard") {
+		if (a.classified.dedicatedStandard !== b.classified.dedicatedStandard) {
+			return a.classified.dedicatedStandard ? -1 : 1;
+		}
+	}
+	const familyDiff =
+		familyOrderIndex(a.classified.family) -
+		familyOrderIndex(b.classified.family);
+	if (familyDiff !== 0) return familyDiff;
+	if (a.classified.version[0] !== b.classified.version[0]) {
+		return b.classified.version[0] - a.classified.version[0];
+	}
+	if (a.classified.version[1] !== b.classified.version[1]) {
+		return b.classified.version[1] - a.classified.version[1];
+	}
+	if (tier === "frontier") {
+		if (a.classified.effortRank !== b.classified.effortRank) {
+			return b.classified.effortRank - a.classified.effortRank;
+		}
+	}
+	return a.index - b.index;
+}
+
+function resolveCatalogueSubset(
+	candidates: readonly ModelCandidate[],
+	advertisedSet: ReadonlySet<string>,
+	normalizedIndex: ReadonlyMap<string, string>,
+	allowEvaluationOnly: boolean,
+): { candidate: ModelCandidate; hostId: string } | undefined {
+	for (const candidate of candidates) {
+		if (candidate.availability !== "live" && !allowEvaluationOnly) continue;
+		const hostId = matchAdvertisedModel(
+			candidate,
+			advertisedSet,
+			normalizedIndex,
+		);
+		if (hostId) return { candidate, hostId };
+	}
+	return undefined;
+}
+
+function resolvePatternSubset(
+	catalogue: ModelCatalogue,
+	tier: OverridableModelTier,
+	models: readonly string[],
+	filter: (classified: ClassifiedModel) => boolean,
+): string | undefined {
+	const matches: { raw: string; index: number; classified: ClassifiedModel }[] =
+		[];
+	for (const [index, raw] of models.entries()) {
+		const classified = classifyAdvertisedModel(raw, catalogue);
+		if (!classified) continue;
+		if (!classified[tier]) continue;
+		if (!filter(classified)) continue;
+		matches.push({ raw, index, classified });
+	}
+	matches.sort((a, b) => compareClassified(a, b, tier));
+	return matches[0]?.raw;
+}
+
+export async function mapModelOverride(
+	repositoryRoot: string,
+	tier: OverridableModelTier,
+	modelId: string,
+	options: { host?: string; catalogue?: ModelCatalogue } = {},
+): Promise<{ path: string; overrides: ModelOverrides }> {
+	const trimmed = modelId.trim();
+	if (!trimmed) throw new Error("model id must not be empty");
+	const catalogue = options.catalogue ?? (await loadModelCatalogue());
+	if (isEvaluationOnlyInCatalogue(catalogue, trimmed)) {
+		throw new Error(
+			`${trimmed} is evaluation-only and cannot be mapped to ${tier}`,
+		);
+	}
+	const existing = await loadModelOverrides(repositoryRoot, options.host);
+	const base: ModelOverrides =
+		existing && existing.scoped === (options.host !== undefined)
+			? structuredClone(existing.overrides)
+			: {
+					version: 1,
+					updatedAt: new Date().toISOString(),
+					...(options.host ? { host: HostId.parse(options.host) } : {}),
+					tiers: {},
+				};
+	const current = base.tiers[tier] ?? [];
+	const deduped = [trimmed, ...current.filter((item) => item !== trimmed)];
+	const next: ModelOverrides = {
+		...base,
+		updatedAt: new Date().toISOString(),
+		tiers: {
+			...base.tiers,
+			[tier]: deduped,
+		},
+	};
+	const path = await writeModelOverrides(repositoryRoot, next, options.host);
+	return { path, overrides: next };
+}
+
+export async function unmapModelOverride(
+	repositoryRoot: string,
+	tier: OverridableModelTier,
+	modelId: string,
+	options: { host?: string } = {},
+): Promise<{ path: string; overrides: ModelOverrides } | null> {
+	const trimmed = modelId.trim();
+	const existing = await loadModelOverrides(repositoryRoot, options.host);
+	if (!existing || existing.scoped !== (options.host !== undefined)) {
+		return null;
+	}
+	const current = existing.overrides.tiers[tier] ?? [];
+	const remaining = current.filter((item) => item !== trimmed);
+	const tiers: ModelOverrides["tiers"] = { ...existing.overrides.tiers };
+	if (remaining.length > 0) {
+		tiers[tier] = remaining;
+	} else {
+		delete tiers[tier];
+	}
+	const next: ModelOverrides = {
+		...existing.overrides,
+		updatedAt: new Date().toISOString(),
+		tiers,
+	};
+	const path = await writeModelOverrides(repositoryRoot, next, options.host);
+	return { path, overrides: next };
 }
 
 export function resolveAvailableModel(
 	catalogue: ModelCatalogue,
 	tier: ModelTier,
 	inventory: ModelInventory,
-	options: { allowEvaluationOnly?: boolean; preferFamily?: string } = {},
+	options: ResolveModelOptions = {},
 ): ResolvedModel {
 	const advertisedSet = new Set(inventory.models);
-	const candidates = rankTierCandidates(catalogue, tier, {
-		preferFamily: options.preferFamily,
-	});
-	const selected = candidates
-		.map((candidate) => {
-			const hostId = matchAdvertisedModel(candidate, advertisedSet);
-			return hostId ? { candidate, hostId } : undefined;
-		})
-		.find(
-			(
-				match,
-			): match is {
-				candidate: ModelCandidate;
-				hostId: string;
-			} =>
-				match !== undefined &&
-				(match.candidate.availability === "live" ||
-					options.allowEvaluationOnly === true),
+	const normalizedIndex = buildNormalizedIndex(inventory.models);
+	const allowEvaluationOnly = options.allowEvaluationOnly === true;
+	const preferredRaw = options.preferFamily?.trim();
+	const preferredFamily = preferredRaw
+		? ModelFamily.parse(preferredRaw)
+		: undefined;
+
+	// Explicit overrides apply only to frontier and standard; fast stays strictly allowlist-gated.
+	if (tier !== "fast") {
+		const envOverride = options.envOverrides?.[tier]?.trim();
+		if (envOverride) {
+			if (!advertisedSet.has(envOverride)) {
+				throw new Error(
+					`configured ${tier} model override '${envOverride}' is not advertised by the runtime inventory`,
+				);
+			}
+			if (
+				!allowEvaluationOnly &&
+				isEvaluationOnlyInCatalogue(catalogue, envOverride)
+			) {
+				throw new Error(
+					`configured ${tier} model override '${envOverride}' is evaluation-only`,
+				);
+			}
+			return { tier, model: envOverride, availability: "live" };
+		}
+
+		const repoOverrides = options.overrides?.tiers[tier] ?? [];
+		for (const candidateId of repoOverrides) {
+			if (!advertisedSet.has(candidateId)) continue;
+			if (
+				!allowEvaluationOnly &&
+				isEvaluationOnlyInCatalogue(catalogue, candidateId)
+			) {
+				continue;
+			}
+			return { tier, model: candidateId, availability: "live" };
+		}
+	}
+
+	if (tier === "fast") {
+		const candidates = rankTierCandidates(catalogue, "fast", {
+			preferFamily: preferredFamily,
+		});
+		const selected = resolveCatalogueSubset(
+			candidates,
+			advertisedSet,
+			normalizedIndex,
+			allowEvaluationOnly,
 		);
-	if (!selected) {
+		if (selected) {
+			return {
+				tier,
+				model: selected.hostId,
+				availability: selected.candidate.availability,
+			};
+		}
 		const availableCandidates = candidates
 			.filter(
 				(candidate) =>
-					advertisedSet.has(candidate.id) ||
-					candidate.aliases.some((alias) => advertisedSet.has(alias)),
+					matchAdvertisedModel(candidate, advertisedSet, normalizedIndex) !==
+					undefined,
 			)
 			.map((candidate) => candidate.id);
 		const detail =
@@ -305,11 +1094,133 @@ export function resolveAvailableModel(
 				: `advertised models do not include: ${candidates.map((candidate) => candidate.id).join(", ")}`;
 		throw new Error(`no live ${tier} model is available; ${detail}`);
 	}
-	return {
+
+	const tierCandidates = catalogueModels(catalogue, tier);
+	const frontierCandidates = catalogueModels(catalogue, "frontier");
+
+	if (preferredFamily) {
+		const prefCatalogue = resolveCatalogueSubset(
+			tierCandidates.filter(
+				(c) => c.availability === "live" && c.family === preferredFamily,
+			),
+			advertisedSet,
+			normalizedIndex,
+			false,
+		);
+		if (prefCatalogue) {
+			return { tier, model: prefCatalogue.hostId, availability: "live" };
+		}
+
+		if (tier === "standard") {
+			const prefDedicatedPattern = resolvePatternSubset(
+				catalogue,
+				"standard",
+				inventory.models,
+				(c) => c.family === preferredFamily && c.dedicatedStandard,
+			);
+			if (prefDedicatedPattern) {
+				return { tier, model: prefDedicatedPattern, availability: "live" };
+			}
+			const prefFrontierCatalogue = resolveCatalogueSubset(
+				frontierCandidates.filter(
+					(c) => c.availability === "live" && c.family === preferredFamily,
+				),
+				advertisedSet,
+				normalizedIndex,
+				false,
+			);
+			if (prefFrontierCatalogue) {
+				return {
+					tier,
+					model: prefFrontierCatalogue.hostId,
+					availability: "live",
+				};
+			}
+		}
+
+		const prefPattern = resolvePatternSubset(
+			catalogue,
+			tier,
+			inventory.models,
+			(c) => c.family === preferredFamily,
+		);
+		if (prefPattern) {
+			return { tier, model: prefPattern, availability: "live" };
+		}
+	}
+
+	const liveCatalogue = resolveCatalogueSubset(
+		tierCandidates.filter((c) => c.availability === "live"),
+		advertisedSet,
+		normalizedIndex,
+		false,
+	);
+	if (liveCatalogue) {
+		return { tier, model: liveCatalogue.hostId, availability: "live" };
+	}
+
+	if (tier === "standard") {
+		const dedicatedPattern = resolvePatternSubset(
+			catalogue,
+			"standard",
+			inventory.models,
+			(c) => c.dedicatedStandard,
+		);
+		if (dedicatedPattern) {
+			return { tier, model: dedicatedPattern, availability: "live" };
+		}
+		// A live frontier model satisfies standard without lowering the safety floor.
+		const frontierFallback = resolveCatalogueSubset(
+			frontierCandidates.filter((c) => c.availability === "live"),
+			advertisedSet,
+			normalizedIndex,
+			false,
+		);
+		if (frontierFallback) {
+			return { tier, model: frontierFallback.hostId, availability: "live" };
+		}
+	}
+
+	const patternMatch = resolvePatternSubset(
+		catalogue,
 		tier,
-		model: selected.hostId,
-		availability: selected.candidate.availability,
-	};
+		inventory.models,
+		() => true,
+	);
+	if (patternMatch) {
+		return { tier, model: patternMatch, availability: "live" };
+	}
+
+	if (allowEvaluationOnly) {
+		const evalOnly = resolveCatalogueSubset(
+			tierCandidates.filter((c) => c.availability === "evaluation-only"),
+			advertisedSet,
+			normalizedIndex,
+			true,
+		);
+		if (evalOnly) {
+			return {
+				tier,
+				model: evalOnly.hostId,
+				availability: evalOnly.candidate.availability,
+			};
+		}
+	}
+
+	const availableCandidates = tierCandidates
+		.filter(
+			(candidate) =>
+				matchAdvertisedModel(candidate, advertisedSet, normalizedIndex) !==
+				undefined,
+		)
+		.map((candidate) => candidate.id);
+	const envVar =
+		tier === "frontier" ? "DELIVERY_FRONTIER_MODEL" : "DELIVERY_STANDARD_MODEL";
+	const detail =
+		availableCandidates.length > 0
+			? `matching models are evaluation-only: ${availableCandidates.join(", ")}`
+			: `advertised models do not match any ${tier} catalogue entry or family pattern; set ${envVar}=<advertised-id> or run 'model-catalogue.ts map ${tier} <advertised-id>'`;
+	throw new Error(`no live ${tier} model is available; ${detail}`);
 }
 
 export interface SecondFamily {
@@ -323,10 +1234,24 @@ export function familyOf(
 	tier: ModelTier,
 	hostId: string,
 ): string | undefined {
-	return catalogueModels(catalogue, tier).find(
+	const norm = normalizeModelSlug(hostId);
+	const direct = catalogueModels(catalogue, tier).find(
 		(candidate) =>
-			candidate.id === hostId || candidate.aliases.includes(hostId),
+			candidate.id === hostId ||
+			candidate.aliases.includes(hostId) ||
+			candidateMatchesNormalized(candidate, norm),
 	)?.family;
+	if (direct) return direct;
+	if (tier === "standard") {
+		const fromFrontier = catalogueModels(catalogue, "frontier").find(
+			(candidate) =>
+				candidate.id === hostId ||
+				candidate.aliases.includes(hostId) ||
+				candidateMatchesNormalized(candidate, norm),
+		)?.family;
+		if (fromFrontier) return fromFrontier;
+	}
+	return classifyAdvertisedModel(hostId, catalogue)?.family;
 }
 
 // The first live, advertised model at the tier whose family differs from the
@@ -335,11 +1260,9 @@ export function resolveSecondFamily(
 	catalogue: ModelCatalogue,
 	tier: ModelTier,
 	inventory: ModelInventory,
-	options: { preferFamily?: string } = {},
+	options: ResolveModelOptions = {},
 ): SecondFamily {
-	const primary = resolveAvailableModel(catalogue, tier, inventory, {
-		preferFamily: options.preferFamily,
-	});
+	const primary = resolveAvailableModel(catalogue, tier, inventory, options);
 	const primaryFamily = familyOf(catalogue, tier, primary.model);
 	if (!primaryFamily) {
 		return {
@@ -349,16 +1272,54 @@ export function resolveSecondFamily(
 		};
 	}
 	const advertisedSet = new Set(inventory.models);
+	const normalizedIndex = buildNormalizedIndex(inventory.models);
 	for (const candidate of catalogueModels(catalogue, tier)) {
 		if (candidate.availability !== "live") continue;
 		if (!candidate.family || candidate.family === primaryFamily) continue;
-		const hostId = matchAdvertisedModel(candidate, advertisedSet);
+		const hostId = matchAdvertisedModel(
+			candidate,
+			advertisedSet,
+			normalizedIndex,
+		);
 		if (hostId) {
 			return {
 				primary,
 				otherFamily: { tier, model: hostId, availability: "live" },
 				reason: `${hostId} is a live ${tier} model from a different family than ${primary.model}.`,
 			};
+		}
+	}
+	if (tier !== "fast") {
+		const patternOther = resolvePatternSubset(
+			catalogue,
+			tier,
+			inventory.models,
+			(classified) => classified.family !== primaryFamily,
+		);
+		if (patternOther) {
+			return {
+				primary,
+				otherFamily: { tier, model: patternOther, availability: "live" },
+				reason: `${patternOther} is a live ${tier} model from a different family than ${primary.model}.`,
+			};
+		}
+		if (tier === "standard") {
+			for (const candidate of catalogueModels(catalogue, "frontier")) {
+				if (candidate.availability !== "live") continue;
+				if (!candidate.family || candidate.family === primaryFamily) continue;
+				const hostId = matchAdvertisedModel(
+					candidate,
+					advertisedSet,
+					normalizedIndex,
+				);
+				if (hostId) {
+					return {
+						primary,
+						otherFamily: { tier, model: hostId, availability: "live" },
+						reason: `${hostId} is a live ${tier} model from a different family than ${primary.model}.`,
+					};
+				}
+			}
 		}
 	}
 	return {
@@ -407,11 +1368,14 @@ if (import.meta.main) {
 			const inventory = ModelInventory.parse(
 				await Bun.file(resolvedFile).json(),
 			);
+			const loadedOverrides = await loadModelOverridesNear(resolvedFile, host);
 			console.log(
 				JSON.stringify(
 					resolveAvailableModel(catalogue, tier, inventory, {
 						allowEvaluationOnly: flags.includes("--evaluation"),
 						preferFamily,
+						overrides: loadedOverrides?.overrides,
+						envOverrides: envModelOverrides(),
 					}),
 				),
 			);
@@ -423,12 +1387,52 @@ if (import.meta.main) {
 			const inventory = ModelInventory.parse(
 				await Bun.file(resolvedFile).json(),
 			);
+			const loadedOverrides = await loadModelOverridesNear(resolvedFile, host);
 			console.log(
 				JSON.stringify(
 					resolveSecondFamily(await loadModelCatalogue(), tier, inventory, {
 						preferFamily,
+						overrides: loadedOverrides?.overrides,
+						envOverrides: envModelOverrides(),
 					}),
 				),
+			);
+		} else if (command === "map" && rest[0] && rest[1]) {
+			const [tierArg, modelId, maybeRoot] = rest;
+			if (tierArg === "fast") {
+				throw new Error(
+					"fast tier models cannot be mapped directly; use register-fast and fast-dispatch.ts promote --approve",
+				);
+			}
+			const tier = z.enum(["frontier", "standard"]).parse(tierArg);
+			const repositoryRoot =
+				maybeRoot && !maybeRoot.startsWith("--") ? maybeRoot : process.cwd();
+			const host = await resolveHostFromManifest({ host: cliHost });
+			const result = await mapModelOverride(repositoryRoot, tier, modelId, {
+				host,
+			});
+			console.log(
+				JSON.stringify({
+					path: result.path,
+					tier,
+					models: result.overrides.tiers[tier] ?? [],
+				}),
+			);
+		} else if (command === "unmap" && rest[0] && rest[1]) {
+			const [tierArg, modelId, maybeRoot] = rest;
+			const tier = z.enum(["frontier", "standard"]).parse(tierArg);
+			const repositoryRoot =
+				maybeRoot && !maybeRoot.startsWith("--") ? maybeRoot : process.cwd();
+			const host = await resolveHostFromManifest({ host: cliHost });
+			const result = await unmapModelOverride(repositoryRoot, tier, modelId, {
+				host,
+			});
+			console.log(
+				JSON.stringify({
+					path: result?.path ?? null,
+					tier,
+					models: result?.overrides.tiers[tier] ?? [],
+				}),
 			);
 		} else if (command === "write" && rest[0] && rest[1]) {
 			const [repositoryRoot, inventoryFile] = rest;
@@ -461,7 +1465,7 @@ if (import.meta.main) {
 			);
 		} else {
 			console.error(
-				"usage: model-catalogue [resolve <fast|standard|frontier> <inventory.json> [--evaluation] [--host <id>] [--prefer-family <family>] | second-family <fast|standard|frontier> <inventory.json> [--host <id>] [--prefer-family <family>] | write <repository-root> <inventory.json> [--host <id>] | read <repository-root> [--host <id>] | register-fast <id> [catalogue.json]]",
+				"usage: model-catalogue [resolve <fast|standard|frontier> <inventory.json> [--evaluation] [--host <id>] [--prefer-family <family>] | second-family <fast|standard|frontier> <inventory.json> [--host <id>] [--prefer-family <family>] | map <frontier|standard> <model-id> [repository-root] [--host <id>] | unmap <frontier|standard> <model-id> [repository-root] [--host <id>] | write <repository-root> <inventory.json> [--host <id>] | read <repository-root> [--host <id>] | register-fast <id> [catalogue.json]]",
 			);
 			process.exit(2);
 		}

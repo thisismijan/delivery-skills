@@ -27,10 +27,13 @@ import {
 	MODEL_INVENTORY_PATH,
 	type ModelCatalogue,
 	ModelFamily,
+	envModelOverrides,
 	familyOf,
 	loadModelCatalogue,
 	loadModelInventory,
+	loadModelOverrides,
 	modelInventoryRelativePath,
+	modelOverridesRelativePath,
 	resolveAvailableModel,
 } from "./model-catalogue";
 import { credentialState, toolsForProvider } from "./provider-contract";
@@ -431,8 +434,20 @@ export async function modelTierCoverageDoctorCheck(options: {
 		);
 	}
 
+	let loadedOverrides: Awaited<ReturnType<typeof loadModelOverrides>>;
+	try {
+		loadedOverrides = await loadModelOverrides(options.cwd, host);
+	} catch (error) {
+		return setup(
+			"Model tier coverage",
+			`repair ${modelOverridesRelativePath(host)}; ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	const envOverrides = envModelOverrides(env);
+
 	const covered: string[] = [];
 	const missing: string[] = [];
+	const tierErrors: string[] = [];
 	try {
 		for (const tier of REQUIRED_MODEL_TIERS) {
 			try {
@@ -442,6 +457,8 @@ export async function modelTierCoverageDoctorCheck(options: {
 					loaded.inventory,
 					{
 						preferFamily,
+						overrides: loadedOverrides?.overrides,
+						envOverrides,
 					},
 				);
 				const resolvedFamily = familyOf(catalogue, tier, resolved.model);
@@ -450,8 +467,13 @@ export async function modelTierCoverageDoctorCheck(options: {
 						? ` (fallback from ${preferFamily})`
 						: "";
 				covered.push(`${tier}=${resolved.model}${familyNote}`);
-			} catch {
+			} catch (error) {
 				missing.push(tier);
+				if (envOverrides[tier]) {
+					tierErrors.push(
+						error instanceof Error ? error.message : String(error),
+					);
+				}
 			}
 		}
 		try {
@@ -477,9 +499,11 @@ export async function modelTierCoverageDoctorCheck(options: {
 	if (missing.length > 0) {
 		const coveredNote =
 			covered.length > 0 ? ` (covered: ${covered.join(", ")})` : "";
+		const overrideNote =
+			tierErrors.length > 0 ? `; ${tierErrors.join("; ")}` : "";
 		return setup(
 			"Model tier coverage",
-			`${prefix}missing required tier${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}${coveredNote}; update ${expectedPath}`,
+			`${prefix}missing required tier${missing.length === 1 ? "" : "s"}: ${missing.join(", ")}${coveredNote}${overrideNote}; update ${expectedPath} or map a custom advertised model with 'model-catalogue.ts map <frontier|standard> <id>'`,
 		);
 	}
 	const fallbackHint = loaded.fallback

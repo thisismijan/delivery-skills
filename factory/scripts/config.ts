@@ -69,6 +69,8 @@ const settings = z.object({
 	reviewTimeZone: z.string().min(1),
 	factoryAuthors: z.array(z.string().min(1)),
 	modelDefault: z.enum(MODEL_TIERS).default("sonnet"),
+	frontierModel: z.string().min(1).optional(),
+	standardModel: z.string().min(1).optional(),
 	preferredModelFamily: HostId.optional(),
 	deliveryHost: HostId.optional(),
 	routingProfiling: z
@@ -196,6 +198,8 @@ export function loadConfig(env: Environment = process.env): Config {
 			env.DELIVERY_FACTORY_AUTHORS ?? DEFAULT_FACTORY_AUTHORS,
 		),
 		modelDefault: env.MODEL_DEFAULT,
+		frontierModel: env.DELIVERY_FRONTIER_MODEL?.trim() || undefined,
+		standardModel: env.DELIVERY_STANDARD_MODEL?.trim() || undefined,
 		preferredModelFamily: env.PREFERRED_MODEL_FAMILY?.trim() || undefined,
 		deliveryHost: env.DELIVERY_HOST?.trim() || undefined,
 		routingProfiling: env.ROUTING_PROFILING,
