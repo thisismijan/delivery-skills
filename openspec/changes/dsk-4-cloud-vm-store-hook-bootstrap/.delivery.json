@@ -1,0 +1,9 @@
+{
+  "workItemKey": "DSK-4",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/cursor-store-hook.ts",
+    "factory/scripts/doctor.ts",
+    "adapters/cursor/README.md"
+  ]
+}

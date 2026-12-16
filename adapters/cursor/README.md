@@ -79,3 +79,22 @@ Cursor-only behaviour:
   install. Until doctor shows Mutation guard as ready, mutating stages stay
   blocked. Do not merge, close, force-push, hard-reset, or mutate GitHub,
   GitLab, or Jira state as a workaround.
+
+Fresh Cloud Agent VMs keep the skill store but not the local hook file. When
+the factory root is inside the mounted store (`CURSOR_AGENT_STORE`, default
+`/cursor/stores/user/skills`), the store holds enforced guard
+evidence, and the local hook file is absent, stale, or has no verified guard
+entries, doctor shows Mutation guard as a setup item and prints the exact
+command. Run it once per VM:
+
+```bash
+bun "/cursor/stores/user/skills/_factory/scripts/cursor-store-hook.ts" bootstrap "/cursor/stores/user/skills/_factory"
+```
+
+The command creates or merges fail-closed guard entries in
+`${CURSOR_HOOKS_FILE:-$HOME/.cursor/hooks.json}` that point at the store,
+verifies that the store guard denies a merge command, and keeps unrelated
+hooks. It never writes inside the store and does not reinstall skills. It
+refuses to run when the store lacks enforced guard evidence. Run it again at
+any time: a hook file that already verifies stays unchanged. Reload Cursor
+after the first run. Use `--hooks-file <path>` to target another hook file.

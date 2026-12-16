@@ -21,6 +21,10 @@ import {
 import { codexHooksContainGuard } from "./codex-settings";
 import { pluginDrift } from "./cursor-plugin";
 import { cursorHooksContainGuard } from "./cursor-settings";
+import {
+	isMountedStoreRoot,
+	storeHookBootstrapCommand,
+} from "./cursor-store-hook";
 import { resolveStateRoot } from "./improvement-state";
 import {
 	loadMcpInventory,
@@ -1120,7 +1124,7 @@ export async function mutationGuardDoctorCheck(options: {
 	}
 	if (invocation.includes("cursor")) {
 		const hooksPath =
-			options.env.CURSOR_HOOKS_FILE ?? join(homedir(), ".cursor", "hooks.json");
+			options.env.CURSOR_HOOKS_FILE || join(homedir(), ".cursor", "hooks.json");
 		let live = false;
 		try {
 			live = cursorHooksContainGuard(
@@ -1130,12 +1134,27 @@ export async function mutationGuardDoctorCheck(options: {
 		} catch {
 			live = false;
 		}
-		return guard?.enforcement === "enforced" && evidence && live
-			? ready("Mutation guard", invocation)
-			: setup(
-					"Mutation guard",
-					"rerun the Cursor adapter to install and verify its hooks.json denial hook",
-				);
+		if (guard?.enforcement === "enforced" && evidence && live) {
+			return ready("Mutation guard", invocation);
+		}
+		if (
+			guard?.enforcement === "enforced" &&
+			evidence &&
+			isMountedStoreRoot(options.factoryRoot, options.env) &&
+			existsSync(join(options.factoryRoot, "scripts", "cursor-store-hook.ts"))
+		) {
+			return setup(
+				"Mutation guard",
+				`mounted store has enforced guard evidence but the local hook file does not verify; run: ${storeHookBootstrapCommand(
+					options.factoryRoot,
+					options.env.CURSOR_HOOKS_FILE,
+				)}`,
+			);
+		}
+		return setup(
+			"Mutation guard",
+			"rerun the Cursor adapter to install and verify its hooks.json denial hook",
+		);
 	}
 	if (invocation.includes("codex")) {
 		const codexHome = options.env.CODEX_HOME ?? join(homedir(), ".codex");
