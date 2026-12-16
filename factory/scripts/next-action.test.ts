@@ -787,4 +787,20 @@ describe("no-go with an open needs-validation item", () => {
 		expect(run.stdout.trim()).toBe("");
 		expect(run.stderr).toMatch(/noGoNext/);
 	});
+
+	test("sessions is always allowed regardless of ticket status", () => {
+		for (const status of [
+			null,
+			"[drafted]",
+			"[ready !740]",
+			"[stopped: gate failed]",
+			"[paused: budget]",
+		]) {
+			expect(selectNextAction({ args: `sessions ${KEY}`, status })).toEqual({
+				kind: "run",
+				verb: "sessions",
+				singleStep: true,
+			});
+		}
+	});
 });

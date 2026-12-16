@@ -182,3 +182,18 @@ Read-only. Read the ledger and the real state, then report:
   `bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>`,
   report the path it prints, and say that no packet has been written yet when
   it reports `"exists":false`. This mode writes nothing.
+
+## Entry — Sessions
+
+Read-only. Writes nothing to the ledger, tracker, or forge. Run:
+
+```
+bun "${FACTORY_ROOT}/scripts/sessions.ts" inspect "<repoRoot>" [arg]
+```
+
+Pass `all` (or `--all`) when the operator asks for completed runs as well, or a
+run id or work-item key to narrow the view. Report the script's output: active
+runs, parallel worker state, spawned subagents grouped by SDLC stage, exact
+models used, host-reported token and cost counts (labelled `not measured` when
+unavailable; never estimate tokens), wall time, spend totals, and avoided
+workers.

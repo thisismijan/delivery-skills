@@ -99,6 +99,10 @@ bun "$FACTORY_ROOT/scripts/review-packet.ts" --ticket <file> --spec <change-dir>
 bun "$FACTORY_ROOT/scripts/look-away-metrics.ts" <state-root> <run-id>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" <repoRoot> <ledger.md>
 bun "$FACTORY_ROOT/scripts/cost-review.ts" trends <repoRoot>
+bun "$FACTORY_ROOT/scripts/sessions.ts" inspect [repo-root] [run-id-or-key] [--stage <stage>] [--all] [--json]
+bun "$FACTORY_ROOT/scripts/sessions.ts" start <repo-root> <run-id> --stage <stage> --subagent <name> --model <model-id> [--tier <fast|standard|frontier>] [--key <KEY>] [--id <dispatch-id>] [--session <session-id>] [--host <host>] [--manifest <runtime-manifest.json>] [--note <text>]
+bun "$FACTORY_ROOT/scripts/sessions.ts" finish <repo-root> <run-id> <dispatch-id> [--status <completed|failed|stopped>] [--usage <usage.json>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>] [--wall-time-ms <n>] [--note <text>]
+bun "$FACTORY_ROOT/scripts/sessions.ts" record <repo-root> <run-id> <record.json>
 bun "$FACTORY_ROOT/scripts/transcript-cost.ts" <transcript.json>... [--json]
 bun "$FACTORY_ROOT/scripts/quiet-run.ts" <log-file> -- <command> [args...]
 bun "$FACTORY_ROOT/scripts/ste-check.ts" <file.md | ->
@@ -169,6 +173,21 @@ re-reads of a file already read, reads of a factory script's source, whole-file
 reads over 350 lines, and host tool listings per session. It counts characters
 of tool output, not billed tokens, because a transcript does not record the
 system prompt, thinking, or the model's own output.
+
+`sessions.ts` supports `/delivery sessions [KEY | all]`. `start`, `finish`, and
+`record` persist one atomic JSON file per subagent dispatch under
+`<state-root>/runs/<run-id>/sessions/` (recording SDLC stage, subagent role,
+exact model id, optional tier/key/host/session, wall time, and host-reported
+token or cost usage without depending on `ROUTING_PROFILING=always`). `inspect`
+is read-only and aggregates those records alongside active parallel workers
+(`workers/<run-id>/dispatch.json`), run spend (`.spend.json`), routing
+observations (`.delivery/routing/`), avoided workers (`skips/`), ledger
+verdicts, and review lens artifacts (`.review/mr-<iid>/<head>/max.md`). It
+breaks down spawned subagents, models, wall time, cost, and measured tokens by
+SDLC stage, by model, and by subagent, labelling unmeasured dispatches as
+`not measured` and never estimating missing token counts. Pass `--json` for
+structured output, `--stage <stage>` to filter to one SDLC stage, or `--all` to
+include completed runs.
 
 Three habits keep that output small:
 

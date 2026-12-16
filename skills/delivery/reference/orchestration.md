@@ -44,6 +44,15 @@ Keep the lifecycle portable across conforming runtimes.
   `workflows/pipeline-monitoring.md`.
 - Store intermediate state in the ledger or a named artifact, not only in an
   agent result, script variable, or conversation context.
+- **Session dispatch log.** Record every subagent dispatch under the run's state
+  root regardless of `routingProfiling`: call
+  `bun "${FACTORY_ROOT}/scripts/sessions.ts" start <repo-root> <run-id> --stage <stage> --subagent <name> --model <model-id> [--tier <tier>] [--key <KEY>]`
+  before dispatch and
+  `bun "${FACTORY_ROOT}/scripts/sessions.ts" finish <repo-root> <run-id> <id> [--status <completed|failed|stopped>] [--usage <usage.json>]`
+  when it returns (or `sessions.ts record` after completion). Pass host-reported
+  token and cost figures when present; never estimate missing tokens. Inspect
+  active sessions at any time with `/delivery sessions [KEY | all]` or
+  `bun "${FACTORY_ROOT}/scripts/sessions.ts" inspect "<repo-root>"`.
 - Treat a missing, null, stalled, malformed, or unverified worker result as
   incomplete. Fail closed or report it as unverified; never count it as
   agreement.

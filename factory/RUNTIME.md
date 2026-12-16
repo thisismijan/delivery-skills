@@ -73,7 +73,10 @@ prompt to the runtime's `agent.dispatch` capability. Do not invent a cheaper
 substitute prompt. When a step names a subagent and the host provides a
 subagent of that exact name, as a plugin install does, dispatch that subagent
 rather than a generic one carrying the prompt, so the host enforces the
-permissions it declares. Pass the model the step resolved.
+permissions it declares. Pass the model the step resolved. Record each dispatch
+with `scripts/sessions.ts start` and `finish` (passing host usage when
+available, never estimating tokens) so `/delivery sessions` shows active
+subagents, SDLC stages, models, and measured tokens.
 
 For a continuous-delivery wave, `agent.dispatch` must support isolated mutating
 workers with an explicit cwd and environment. The conductor creates one git

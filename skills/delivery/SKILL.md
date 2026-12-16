@@ -73,6 +73,7 @@ existing run keeps its recorded level and a new run is `standard`. See
 | `^improve\s+(apply\|reject\|rollback)\s+[a-z0-9][a-z0-9-]+$` | Improvement decision | Improvement loop |
 | `^improve(?:\s+(?:[A-Z][A-Z0-9]+-\d+\|all\|status))?$` | Improvement | Improvement loop |
 | `^status(\s+\S+)?$` | Catch-up | Status (read-only) |
+| `^sessions(\s+\S+)?$` | Sessions | Current sessions, subagents by stage, models, and tokens (read-only) |
 | `^[A-Z][A-Z0-9]+-\d+$` (e.g. `ABC-1234`) | Resume | Next legal action from the ledger |
 | `^\d+$` (e.g. `740`) | Review only | Stages 3 to 4 |
 | `^\d+\s+[A-Z][A-Z0-9]+-\d+$` or `^[A-Z][A-Z0-9]+-\d+\s+\d+$` | Review only with work-item key | Stages 3 to 4 (pass both) |
