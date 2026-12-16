@@ -129,6 +129,32 @@ export function mergeClaudeAgentSummaryPreload(
 	return settings;
 }
 
+export function removeClaudeAgentSummaryPreload(
+	input: unknown,
+	scriptPath: string,
+): { settings: JsonObject; changed: boolean } {
+	const settings = structuredClone(record(input));
+	if (settings.env === undefined) return { settings, changed: false };
+	const env = record(settings.env);
+	const options = env.BUN_OPTIONS;
+	if (typeof options !== "string") return { settings, changed: false };
+	const flag = preloadFlag(scriptPath);
+	const escaped = flag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	const stripped = withoutLegacyPreload(
+		options.replace(new RegExp(`(?:^|\\s)${escaped}(?=\\s|$)`, "g"), ""),
+		scriptPath,
+	);
+	if (stripped === options.trim() && !options.includes(flag)) {
+		return { settings, changed: false };
+	}
+	const { BUN_OPTIONS: _removed, ...rest } = env;
+	const nextEnv = stripped ? { ...rest, BUN_OPTIONS: stripped } : rest;
+	const { env: _env, ...others } = settings;
+	const next =
+		Object.keys(nextEnv).length > 0 ? { ...others, env: nextEnv } : others;
+	return { settings: next, changed: true };
+}
+
 export function claudeSettingsCarryPreload(
 	input: unknown,
 	scriptPath: string,

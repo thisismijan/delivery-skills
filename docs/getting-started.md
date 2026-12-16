@@ -46,6 +46,12 @@ Claude Code and Codex follow the same pattern with
 wrapper installs and verifies a denial hook. Reload the host (and review/trust
 the hooks via `/hooks` in Codex) before mutating stages.
 
+Claude Desktop has its own wrapper, `adapters/claude-desktop/install.sh`. It
+needs no Claude command line, daemon restart, or preload. Without a local Code
+hook file it installs the read-only profile, which runs every read-only stage.
+With a local Code hook file it verifies the denial hook and installs the full
+lifecycle. See [adapters/claude-desktop/README.md](../adapters/claude-desktop/README.md).
+
 On Cursor you can install the same pack as a local plugin instead, which also
 declares the judging agents read-only:
 

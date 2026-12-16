@@ -93,6 +93,7 @@ export interface DoctorCheck {
 	detail: string;
 	required: boolean;
 	ok: boolean;
+	readOnlyInstall?: boolean;
 }
 
 export interface DoctorReport {
@@ -1092,6 +1093,65 @@ export async function agentSummaryDoctorCheck(options: {
 	);
 }
 
+const CLAUDE_DESKTOP_ADAPTER = "claude-desktop";
+
+async function claudeDesktopGuardCheck(
+	options: {
+		factoryRoot: string;
+		runtime: RuntimeManifest | null;
+		env: Record<string, string | undefined>;
+	},
+	evidence: boolean,
+	invocation: string,
+): Promise<DoctorCheck> {
+	const hooksPath =
+		options.env.CLAUDE_DESKTOP_HOOKS_FILE ||
+		join(options.env.HOME?.trim() || homedir(), ".claude", "settings.json");
+	const present = existsSync(hooksPath);
+	let live = false;
+	try {
+		live = claudeSettingsContainGuard(
+			JSON.parse(await readFile(hooksPath, "utf8")) as unknown,
+			options.factoryRoot,
+		);
+	} catch {
+		live = false;
+	}
+	const enforced =
+		options.runtime?.capabilities["mutation.guard"]?.enforcement === "enforced";
+	if (enforced && evidence && live) {
+		return ready("Mutation guard", invocation);
+	}
+	if (enforced) {
+		return setup(
+			"Mutation guard",
+			`the runtime manifest records an enforced guard, but the local Code hook file ${present ? `${hooksPath} does not carry the verified denial hook` : `${hooksPath} is missing`}; restore it and rerun the Claude Desktop adapter`,
+		);
+	}
+	if (options.runtime?.profile === "read-only") {
+		return {
+			...limitation(
+				"Mutation guard",
+				"read-only profile is declared in the runtime manifest, so no denial hook is merged into the local Code hook file",
+			),
+			readOnlyInstall: true,
+		};
+	}
+	if (present) {
+		return setup(
+			"Mutation guard",
+			`a local Code hook file exists at ${hooksPath} but its denial hook is not verified; rerun the Claude Desktop adapter to upgrade to the full-lifecycle profile`,
+		);
+	}
+	return {
+		...limitation(
+			"Mutation guard",
+			`no local Code hook file at ${hooksPath}, so this install runs the read-only profile; create the Code settings file and rerun the Claude Desktop adapter to upgrade`,
+		),
+		readOnlyInstall: true,
+	};
+}
+
 export async function mutationGuardDoctorCheck(options: {
 	factoryRoot: string;
 	runtime: RuntimeManifest | null;
@@ -1102,6 +1162,12 @@ export async function mutationGuardDoctorCheck(options: {
 		join(options.factoryRoot, ".mutation-guard-enforced"),
 	);
 	const invocation = guard?.invocation ?? "";
+	if (
+		options.runtime?.adapter === CLAUDE_DESKTOP_ADAPTER ||
+		invocation.includes(CLAUDE_DESKTOP_ADAPTER)
+	) {
+		return claudeDesktopGuardCheck(options, evidence, invocation);
+	}
 	if (invocation.includes("claude-code")) {
 		const settingsPath =
 			options.env.CLAUDE_SETTINGS_FILE ??
@@ -1181,7 +1247,7 @@ export async function mutationGuardDoctorCheck(options: {
 	}
 	return limitation(
 		"Mutation guard",
-		"mutating stages stay blocked; reinstall with --adapter cursor, --adapter claude-code, or --adapter codex to install and verify a denial hook",
+		"mutating stages stay blocked; reinstall with --adapter cursor, --adapter claude-code, --adapter claude-desktop, or --adapter codex to install and verify a denial hook",
 	);
 }
 

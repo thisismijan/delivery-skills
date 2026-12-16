@@ -8,6 +8,15 @@ Add `adapters/<name>/` with:
 - `setup.sh` — install-time work (hooks, evidence file)
 - `README.md` — how to invoke it
 - optional `skill-overlay.md`
+- optional `rollback.sh`: restores any host file that `setup.sh` changed outside
+  the skills folder. The installer runs it when an install fails after setup,
+  before it restores the previous skills folder. If it fails, the installer keeps
+  its saved copies and prints their folder.
+
+The installer exports `DELIVERY_PRIOR_RUNTIME_MANIFEST` to `setup.sh` when it
+replaced an install that had a runtime manifest. It exports
+`DELIVERY_INSTALL_SCRATCH`, an empty folder for saved copies, to `setup.sh` and
+`rollback.sh` only when the adapter ships `rollback.sh`.
 
 Mutation may be marked `enforced` only after setup verifies a real denial
 hook. Static adapter JSON is not enough.

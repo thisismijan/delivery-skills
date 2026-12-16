@@ -10,6 +10,7 @@ import {
 	installClaudeMutationHook,
 	mergeClaudeAgentSummaryPreload,
 	mergeClaudeMutationHook,
+	removeClaudeAgentSummaryPreload,
 } from "./claude-settings";
 
 test("merges the mutation hook without replacing unrelated settings", () => {
@@ -305,4 +306,46 @@ test("upgrading an unescaped preload with spaces leaves a working BUN_OPTIONS", 
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
+});
+
+test("removes the agent-summary preload in every written form and keeps other options", () => {
+	const script = "/skills/_factory/host/no-agent-summary.js";
+	const spaced = "/my skills/_factory/host/no-agent-summary.js";
+	const forms: Array<[string, string, string | undefined]> = [
+		[script, `--preload ${script}`, undefined],
+		[script, `--preload "${script}"`, undefined],
+		[script, `--smol --preload ${script} --inspect`, "--smol --inspect"],
+		[spaced, `--preload ${spaced.replace(" ", "\\ ")} --smol`, "--smol"],
+	];
+	for (const [path, options, expected] of forms) {
+		const result = removeClaudeAgentSummaryPreload(
+			{ theme: "dark", env: { BUN_OPTIONS: options, KEEP: "1" } },
+			path,
+		);
+		expect(result.changed).toBe(true);
+		expect(result.settings.theme).toBe("dark");
+		const env = result.settings.env as Record<string, string>;
+		expect(env.KEEP).toBe("1");
+		expect(env.BUN_OPTIONS).toBe(expected);
+	}
+});
+
+test("drops an env block that held only the preload and leaves unrelated settings unchanged", () => {
+	const script = "/skills/_factory/host/no-agent-summary.js";
+	const only = removeClaudeAgentSummaryPreload(
+		{ theme: "dark", env: { BUN_OPTIONS: `--preload ${script}` } },
+		script,
+	);
+	expect(only).toEqual({ settings: { theme: "dark" }, changed: true });
+
+	const other = removeClaudeAgentSummaryPreload(
+		{ env: { BUN_OPTIONS: "--preload /elsewhere/other.js" } },
+		script,
+	);
+	expect(other.changed).toBe(false);
+	expect(removeClaudeAgentSummaryPreload({}, script).changed).toBe(false);
+	expect(
+		removeClaudeAgentSummaryPreload({ env: { BUN_OPTIONS: 3 } }, script)
+			.changed,
+	).toBe(false);
 });
