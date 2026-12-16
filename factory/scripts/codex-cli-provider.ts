@@ -201,6 +201,15 @@ interface Match {
 	proc: CodexProcess;
 }
 
+function mentionsSessionId(command: string, id: string): boolean {
+	return command
+		.split(/\s+/)
+		.some((token) => token === id || token.endsWith(`=${id}`));
+}
+
+const isUnsafePid = (pid: number): boolean =>
+	!Number.isInteger(pid) || pid <= 1 || pid === process.pid;
+
 function matchProcesses(
 	logs: readonly RolloutHead[],
 	procs: readonly CodexProcess[],
@@ -213,7 +222,8 @@ function matchProcesses(
 	for (const proc of ordered) {
 		const log = logs.find(
 			(candidate) =>
-				!claimedLogs.has(candidate.path) && proc.command.includes(candidate.id),
+				!claimedLogs.has(candidate.path) &&
+				mentionsSessionId(proc.command, candidate.id),
 		);
 		if (!log) continue;
 		claimedLogs.add(log.path);
@@ -222,7 +232,10 @@ function matchProcesses(
 	}
 
 	const byRecency = [...logs].sort((a, b) => b.mtimeMs - a.mtimeMs);
-	for (const proc of ordered) {
+	const newestFirst = [...procs].sort(
+		(a, b) => (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0) || b.pid - a.pid,
+	);
+	for (const proc of newestFirst) {
 		if (matchedPids.has(proc.pid) || proc.cwd === undefined) continue;
 		const cwd = normalizeCwd(proc.cwd);
 		const log = byRecency.find(
@@ -535,21 +548,23 @@ export function parseElapsed(text: string): number | undefined {
 interface PsRow {
 	pid: number;
 	ppid: number;
+	pgid: number;
 	command: string;
 	elapsedSeconds?: number;
 }
 
 async function psTable(): Promise<PsRow[]> {
-	const text = await run(["ps", "-eo", "pid=,ppid=,etime=,args="]);
+	const text = await run(["ps", "-eo", "pid=,ppid=,pgid=,etime=,args="]);
 	const rows: PsRow[] = [];
 	for (const row of text.split("\n")) {
-		const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row);
+		const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row);
 		if (match) {
-			const elapsedSeconds = parseElapsed(match[3] as string);
+			const elapsedSeconds = parseElapsed(match[4] as string);
 			rows.push({
 				pid: Number(match[1]),
 				ppid: Number(match[2]),
-				command: match[4] as string,
+				pgid: Number(match[3]),
+				command: match[5] as string,
 				...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
 			});
 		}
@@ -601,7 +616,7 @@ function alive(pid: number): boolean {
 export async function defaultKillProcessTree(
 	pid: number,
 ): Promise<{ ok: boolean; message: string }> {
-	if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+	if (isUnsafePid(pid)) {
 		return { ok: false, message: "Refusing to stop an unsafe process id" };
 	}
 	const rows = await psTable();
@@ -615,6 +630,13 @@ export async function defaultKillProcessTree(
 		tree.push(current);
 	};
 	visit(pid);
+	const self = rows.find((row) => row.pid === process.pid);
+	if (tree.includes(process.pid) || self?.pgid === pid) {
+		return {
+			ok: false,
+			message: "Refusing to stop the monitor process or its ancestor",
+		};
+	}
 	for (const target of tree) {
 		try {
 			process.kill(target, "SIGTERM");
@@ -786,7 +808,10 @@ export function createCodexCliProvider(
 							}
 						: { available: false, reason: "No token counts in rollout log" },
 					capabilities: {
-						canKill: true,
+						canKill: !isUnsafePid(proc.pid),
+						...(isUnsafePid(proc.pid)
+							? { killReason: "Process id is not safe to stop" }
+							: {}),
 						hasTokens: counters !== undefined,
 						hasLiveActivity: true,
 					},
@@ -828,6 +853,9 @@ export function createCodexCliProvider(
 				};
 			}
 			const match = found.matches.find((entry) => entry.log.id === id);
+			if (match && isUnsafePid(match.proc.pid)) {
+				return { ok: false, message: "Refusing to stop an unsafe process id" };
+			}
 			if (!match) {
 				return {
 					ok: false,

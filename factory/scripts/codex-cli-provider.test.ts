@@ -754,3 +754,116 @@ test("Rollout heads are cached by path, mtime and size", async () => {
 	utimesSync(path, minutesAgo(0.5), minutesAgo(0.5));
 	expect((await provider.listSessions(NOW)).sessions).toEqual([]);
 });
+
+test("Concurrent same-cwd processes bind to their own rollout logs", async () => {
+	const codexDir = tmp("codex-home-");
+	rollout(
+		codexDir,
+		SID_A,
+		[meta(SID_A, WORK, minutesAgo(40)), userMsg("older task")],
+		minutesAgo(10),
+	);
+	rollout(
+		codexDir,
+		SID_B,
+		[meta(SID_B, WORK, minutesAgo(3)), userMsg("newer task")],
+		minutesAgo(1),
+	);
+	const killed: number[] = [];
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{ ...codexProc(100), startedAtMs: minutesAgo(30).getTime() },
+			{ ...codexProc(200), startedAtMs: minutesAgo(2).getTime() },
+		],
+		killProcessTree: async (pid) => {
+			killed.push(pid);
+			return { ok: true, message: "ok" };
+		},
+	});
+	const sessions = (await provider.listSessions(NOW)).sessions;
+	expect(sessions.map((s) => `${s.id}:${s.task}`).sort()).toEqual([
+		`codex-cli:${SID_A}:older task`,
+		`codex-cli:${SID_B}:newer task`,
+	]);
+	await provider.stopSession?.(`codex-cli:${SID_A}`);
+	await provider.stopSession?.(`codex-cli:${SID_B}`);
+	expect(killed).toEqual([100, 200]);
+});
+
+test("Session ids match whole command-line tokens only", async () => {
+	const codexDir = tmp("codex-home-");
+	rollout(
+		codexDir,
+		"xec",
+		[meta("xec", "/elsewhere", minutesAgo(5)), userMsg("hijack bait")],
+		minutesAgo(1),
+	);
+	rollout(
+		codexDir,
+		SID_A,
+		[meta(SID_A, WORK, minutesAgo(5)), userMsg("real")],
+		minutesAgo(1),
+	);
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{ pid: 8, command: "codex exec fix the tests", cwd: WORK },
+		],
+	});
+	const ids = (await provider.listSessions(NOW)).sessions.map((s) => s.id);
+	expect(ids).toEqual([`codex-cli:${SID_A}`]);
+
+	const flag = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{ pid: 8, command: `codex --resume=${SID_A}`, cwd: "/nowhere" },
+		],
+	});
+	expect((await flag.listSessions(NOW)).sessions).toHaveLength(1);
+});
+
+test("Unsafe pids and the monitor itself can never be stopped", async () => {
+	const codexDir = tmp("codex-home-");
+	rollout(
+		codexDir,
+		SID_A,
+		[meta(SID_A, WORK, minutesAgo(5)), userMsg("a")],
+		minutesAgo(1),
+	);
+	rollout(
+		codexDir,
+		SID_B,
+		[meta(SID_B, "/other", minutesAgo(5)), userMsg("b")],
+		minutesAgo(1),
+	);
+	const killed: number[] = [];
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			codexProc(1, WORK),
+			codexProc(process.pid, "/other"),
+		],
+		killProcessTree: async (pid) => {
+			killed.push(pid);
+			return { ok: true, message: "ok" };
+		},
+	});
+	const sessions = (await provider.listSessions(NOW)).sessions;
+	expect(sessions).toHaveLength(2);
+	for (const session of sessions) {
+		expect(session.capabilities.canKill).toBe(false);
+		expect(session.capabilities.killReason).toBeDefined();
+		expect((await provider.stopSession?.(session.id))?.ok).toBe(false);
+	}
+	expect(killed).toEqual([]);
+	for (const pid of [0, 1, -5, process.pid, 1.5]) {
+		expect((await defaultKillProcessTree(pid)).ok).toBe(false);
+	}
+});
+
+test("Default stop refuses an ancestor of the monitor", async () => {
+	const result = await defaultKillProcessTree(process.ppid);
+	expect(result.ok).toBe(false);
+	expect(result.message).toContain("monitor");
+});
