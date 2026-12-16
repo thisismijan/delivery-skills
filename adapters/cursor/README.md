@@ -75,8 +75,12 @@ Cursor-only behaviour:
   enforcement: `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`
   run `commit-guard.ts --protocol cursor` with `failClosed: true`, so a crash
   or empty response denies the action. It blocks merge/close, force-push, hard
-  reset, tracker mutation, and equivalent API calls. Reload Cursor after
-  install. Until doctor shows Mutation guard as ready, mutating stages stay
+  reset, tracker mutation, equivalent API calls, and a close or malformed
+  status sent through the native `ManagePullRequest` tool (create, update, and
+  CI status calls stay allowed). That tool records the change it creates with
+  the host, so list the URL it returned for the branch under `registered` when
+  `/execute` reconciles publication with `change-publication.ts`. Reload
+  Cursor after install. Until doctor shows Mutation guard as ready, mutating stages stay
   blocked. Do not merge, close, force-push, hard-reset, or mutate GitHub,
   GitLab, or Jira state as a workaround.
 

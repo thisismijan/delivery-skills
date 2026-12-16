@@ -200,7 +200,7 @@ Add no scope the frozen plan does not name.
       ```
       bun "${FACTORY_ROOT}/scripts/change-description.ts" check "<reviewDir>/create-input.json"
       ```
-      Non-zero exit → rewrite the description to answer each problem it prints, then check again. Never create the change without a passing check. Then create the draft change, which always squashes its commits on merge:
+      Non-zero exit → rewrite the description to answer each problem it prints, then check again. Never create the change without a passing check. Then run `bun "${FACTORY_ROOT}/scripts/change-publication.ts" reconcile "<reviewDir>/reconcile-input.json"` (`reference/re-entry.md` gives its input and the `update` steps); `escalate` stops. Create the draft change only on `create`; it always squashes its commits on merge:
       ```
       bun "${FACTORY_ROOT}/scripts/forge-provider.ts" create "<reviewDir>/create-input.json"
       ```

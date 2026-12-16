@@ -1,0 +1,13 @@
+{
+  "workItemKey": "DSK-7",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/commit-guard.ts",
+    "factory/scripts/change-publication.ts",
+    "skills/execute/SKILL.md",
+    "skills/execute/reference/re-entry.md",
+    "factory/skill-size-ceilings.json",
+    "docs/reference.md",
+    "adapters/cursor/README.md"
+  ]
+}

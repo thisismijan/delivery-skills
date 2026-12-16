@@ -1,7 +1,7 @@
 {
 	"cold-start:auto": 69410,
 	"cold-start:draft": 34524,
-	"cold-start:execute": 33863,
+	"cold-start:execute": 34064,
 	"cold-start:review": 53602,
 	"cold-start:single-step": 52281,
 	"factory/agents/approach-challenger.md": 3458,
@@ -37,7 +37,7 @@
 	"skills/delivery/workflows/ticket-to-mr.md": 6151,
 	"skills/delivery/workflows/walkthrough.md": 4450,
 	"skills/draft/SKILL.md": 18766,
-	"skills/execute/SKILL.md": 18105,
+	"skills/execute/SKILL.md": 18306,
 	"skills/groom/SKILL.md": 19435,
 	"skills/mr-review/SKILL.md": 11479,
 	"skills/openspec-archive/SKILL.md": 4755
