@@ -9,7 +9,7 @@ import {
 	sanitizeMessage,
 } from "./monitor-types";
 import { assertSafeRunId, readSpend } from "./run-spend";
-import { loadSandbox } from "./sandbox-run";
+import { type SandboxHost, loadSandbox, stopSandbox } from "./sandbox-run";
 import {
 	WorkerDispatch,
 	isTerminalStatus,
@@ -107,14 +107,76 @@ function sandboxState(repoRoot: string): SandboxState {
 	}
 }
 
+export type StopSandboxWorker = (
+	repoRoot: string,
+	runId: string,
+	key: string,
+) => Promise<{ ok: boolean; message: string }>;
+
+const stopWithHost =
+	(host: SandboxHost | undefined): StopSandboxWorker =>
+	async (repoRoot, runId, key) => {
+		try {
+			const result =
+				host === undefined
+					? stopSandbox(repoRoot, runId, key)
+					: stopSandbox(repoRoot, runId, key, host);
+			return result.stopped
+				? { ok: true, message: `Stopped ${result.name}` }
+				: { ok: false, message: `Could not stop ${result.name}` };
+		} catch (error) {
+			return { ok: false, message: sanitizeMessage(reasonOf(error)) };
+		}
+	};
+
 export function createDeliveryWorkerProvider(options: {
 	repoRoot: string;
 	stateRoot?: string;
 	env?: Record<string, string | undefined>;
 	idleLimitMinutes?: number;
+	stopSandboxWorker?: StopSandboxWorker;
+	sandboxHost?: SandboxHost;
 }): SessionProvider {
-	return {
+	const stopSandboxWorker =
+		options.stopSandboxWorker ?? stopWithHost(options.sandboxHost);
+	const refuse = (message: string) => ({ ok: false, message });
+	const provider: SessionProvider = {
 		id: "delivery",
+		async stopSession(sessionId) {
+			const parts = sessionId.split(":");
+			const [prefix, rawRunId, key] = parts;
+			if (parts.length !== 3 || prefix !== "delivery" || !rawRunId || !key) {
+				return refuse("Not a delivery worker session id");
+			}
+			let runId: string;
+			try {
+				runId = assertSafeRunId(rawRunId);
+			} catch {
+				return refuse("Unsafe run id");
+			}
+			const sandbox = sandboxState(options.repoRoot);
+			if (!sandbox.ok) return refuse(sandbox.reason);
+			const listed = await provider.listSessions(new Date());
+			const target = listed.sessions.find(
+				(session) =>
+					session.delivery?.runId === runId && session.delivery.key === key,
+			);
+			if (!target) return refuse("Worker not found");
+			if (target.status === "finished") {
+				return refuse("Worker has already finished");
+			}
+			if (!target.capabilities.canKill) {
+				return refuse(
+					target.capabilities.killReason ?? "Worker is not killable",
+				);
+			}
+			try {
+				const result = await stopSandboxWorker(options.repoRoot, runId, key);
+				return { ok: result.ok, message: sanitizeMessage(result.message) };
+			} catch (error) {
+				return refuse(sanitizeMessage(reasonOf(error)));
+			}
+		},
 		async listSessions(now) {
 			const env = options.env ?? process.env;
 			const stateRoot =
@@ -338,4 +400,5 @@ export function createDeliveryWorkerProvider(options: {
 			};
 		},
 	};
+	return provider;
 }

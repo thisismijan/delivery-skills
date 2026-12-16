@@ -1,5 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -292,5 +298,329 @@ test("CLI rejects missing flag values, empty port, and unknown flags with exit c
 		});
 		expect(proc.exitCode).toBe(2);
 		expect(proc.stderr.toString()).toContain("usage:");
+	}
+});
+
+function killable(id: string, over: Partial<AgentSession> = {}): AgentSession {
+	return session(id, {
+		task: `task ${id}`,
+		capabilities: { canKill: true, hasTokens: false, hasLiveActivity: true },
+		...over,
+	});
+}
+
+function stoppable(
+	id: string,
+	sessions: AgentSession[],
+	stops: string[],
+	reply: (sessionId: string) => { ok: boolean; message: string } = () => ({
+		ok: true,
+		message: "stopped",
+	}),
+): SessionProvider {
+	return {
+		...fakeProvider(id, sessions),
+		stopSession: async (sessionId) => {
+			stops.push(sessionId);
+			return reply(sessionId);
+		},
+	};
+}
+
+const post = (
+	handle: MonitorServerHandle,
+	path: string,
+	body: unknown,
+	headers: Record<string, string> = { "Content-Type": "application/json" },
+) =>
+	fetch(`${handle.url}${path}`, {
+		method: "POST",
+		headers,
+		body: typeof body === "string" ? body : JSON.stringify(body),
+	});
+
+test("POST /api/sessions/:id/kill stops only that session and decodes the id", async () => {
+	const stops: string[] = [];
+	const handle = start([
+		stoppable(
+			"fake",
+			[killable("fake:a b"), killable("fake:2"), session("fake:ro")],
+			stops,
+		),
+	]);
+
+	const res = await post(
+		handle,
+		`/api/sessions/${encodeURIComponent("fake:a b")}/kill`,
+		{},
+	);
+	expect(res.status).toBe(200);
+	expect(await res.json()).toEqual({
+		id: "fake:a b",
+		ok: true,
+		status: "stopped",
+		message: "stopped",
+	});
+	expect(stops).toEqual(["fake:a b"]);
+
+	const ro = await post(handle, "/api/sessions/fake:ro/kill", {});
+	expect(ro.status).toBe(200);
+	const roBody = await ro.json();
+	expect(roBody.status).toBe("skipped");
+	expect(roBody.ok).toBe(false);
+	expect(stops).toEqual(["fake:a b"]);
+
+	const missing = await post(handle, "/api/sessions/fake:zzz/kill", {});
+	expect(missing.status).toBe(404);
+	expect(stops).toEqual(["fake:a b"]);
+});
+
+test("a single kill whose provider fails or throws reports failed with a sanitized message", async () => {
+	const stops: string[] = [];
+	const handle = start([
+		{
+			...stoppable("fake", [killable("fake:1"), killable("fake:2")], stops),
+			stopSession: async (id) => {
+				if (id === "fake:2") throw new Error("bad\nthing\u0007");
+				return { ok: false, message: "engine said no" };
+			},
+		},
+	]);
+	const failed = await (
+		await post(handle, "/api/sessions/fake:1/kill", {})
+	).json();
+	expect(failed).toMatchObject({
+		status: "failed",
+		ok: false,
+		message: "engine said no",
+	});
+	const thrown = await (
+		await post(handle, "/api/sessions/fake:2/kill", {})
+	).json();
+	expect(thrown.status).toBe("failed");
+	expect(thrown.message).toBe("bad thing");
+});
+
+test("a canKill session whose provider has no stopSession is skipped, not stopped", async () => {
+	const handle = start([fakeProvider("fake", [killable("fake:1")])]);
+	const body = await (
+		await post(handle, "/api/sessions/fake:1/kill", {})
+	).json();
+	expect(body.status).toBe("skipped");
+});
+
+test("kill-all stops only the confirmed target ids even when a new killable session appears mid-request", async () => {
+	const stops: string[] = [];
+	const sessions = [killable("fake:1"), killable("fake:2"), session("fake:ro")];
+	const handle = start([stoppable("fake", sessions, stops)]);
+	const targetIds = sessions.map((s) => s.id);
+	sessions.push(killable("fake:new"));
+
+	const res = await post(handle, "/api/sessions/kill-all", {
+		targetIds: [...targetIds, "fake:1"],
+	});
+	expect(res.status).toBe(200);
+	const body = await res.json();
+	expect(stops.sort()).toEqual(["fake:1", "fake:2"]);
+	expect(stops).not.toContain("fake:new");
+	expect(body.stopped).toBe(2);
+	expect(body.skipped).toBe(1);
+	expect(body.failed).toBe(0);
+	expect(body.results).toHaveLength(3);
+	expect(
+		body.results.map((r: { id: string; status: string }) => [r.id, r.status]),
+	).toEqual([
+		["fake:1", "stopped"],
+		["fake:2", "stopped"],
+		["fake:ro", "skipped"],
+	]);
+});
+
+test("kill-all counts missing and read-only ids as skipped and false or throwing stops as failed", async () => {
+	const stops: string[] = [];
+	const handle = start([
+		stoppable(
+			"fake",
+			[
+				killable("fake:ok"),
+				killable("fake:no"),
+				killable("fake:boom"),
+				session("fake:ro"),
+			],
+			stops,
+			(id) => {
+				if (id === "fake:boom") throw new Error("x\ny\u0000z");
+				return id === "fake:no"
+					? { ok: false, message: "nope" }
+					: { ok: true, message: "done" };
+			},
+		),
+	]);
+	const body = await (
+		await post(handle, "/api/sessions/kill-all", {
+			targetIds: ["fake:ok", "fake:no", "fake:boom", "fake:ro", "fake:gone"],
+		})
+	).json();
+	expect({
+		stopped: body.stopped,
+		skipped: body.skipped,
+		failed: body.failed,
+	}).toEqual({ stopped: 1, skipped: 2, failed: 2 });
+	const boom = body.results.find((r: { id: string }) => r.id === "fake:boom");
+	expect(boom.message).toBe("x y z");
+	expect(boom.status).toBe("failed");
+});
+
+test("kill-all rejects invalid bodies with 400 and stops nothing", async () => {
+	const stops: string[] = [];
+	const handle = start([stoppable("fake", [killable("fake:1")], stops)]);
+	for (const body of [
+		"{",
+		"[]",
+		{},
+		{ targetIds: "fake:1" },
+		{ targetIds: [1] },
+	]) {
+		const res = await post(handle, "/api/sessions/kill-all", body);
+		expect(res.status).toBe(400);
+	}
+	expect(stops).toEqual([]);
+});
+
+test("POST routes reject non-JSON content types and non-loopback Origin and Host without stopping anything", async () => {
+	const stops: string[] = [];
+	const handle = start([stoppable("fake", [killable("fake:1")], stops)]);
+
+	for (const path of ["/api/sessions/fake:1/kill", "/api/sessions/kill-all"]) {
+		const body = { targetIds: ["fake:1"] };
+		expect(
+			(await post(handle, path, body, { "Content-Type": "text/plain" })).status,
+		).toBe(415);
+		expect((await post(handle, path, body, {})).status).toBe(415);
+		for (const origin of [
+			"http://evil.example",
+			"http://localhost:3000",
+			"null",
+			"http://127.0.0.1.evil.example",
+		]) {
+			const res = await post(handle, path, body, {
+				"Content-Type": "application/json",
+				Origin: origin,
+			});
+			expect(res.status).toBe(403);
+		}
+		expect(stops).toEqual([]);
+		const okOrigin = await post(handle, path, body, {
+			"Content-Type": "application/json; charset=utf-8",
+			Origin: handle.url,
+		});
+		expect(okOrigin.status).toBe(200);
+		stops.length = 0;
+	}
+	const hostile = await rawPost(
+		handle.port,
+		"/api/sessions/fake:1/kill",
+		"evil.example",
+	);
+	expect(hostile).toBe(403);
+	expect(stops).toEqual([]);
+});
+
+function rawPost(port: number, path: string, host: string): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const req = request(
+			{
+				host: "127.0.0.1",
+				port,
+				path,
+				method: "POST",
+				headers: { Host: host, "Content-Type": "application/json" },
+			},
+			(res) => {
+				res.resume();
+				res.on("end", () => resolve(res.statusCode ?? 0));
+			},
+		);
+		req.on("error", reject);
+		req.end("{}");
+	});
+}
+
+test("POST to unknown routes and non-POST kill routes are not found or rejected", async () => {
+	const handle = start([]);
+	expect((await post(handle, "/api/nope", {})).status).toBe(404);
+	const get = await fetch(`${handle.url}/api/sessions/kill-all`);
+	expect([404, 405]).toContain(get.status);
+});
+
+test("the delivery sandbox stop through the server leaves ledgers untouched", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "workers", "run1"), { recursive: true });
+	mkdirSync(join(stateRoot, "runs"), { recursive: true });
+	writeFileSync(join(stateRoot, "runs", "run1.md"), "# ledger\n");
+	writeFileSync(
+		join(stateRoot, "workers", "run1", "dispatch.json"),
+		JSON.stringify({
+			workers: [
+				{
+					key: "WORK-1",
+					dispatchedAt: new Date(NOW.getTime() - 60_000).toISOString(),
+				},
+				{
+					key: "WORK-2",
+					dispatchedAt: new Date(NOW.getTime() - 60_000).toISOString(),
+				},
+			],
+		}),
+	);
+	writeFileSync(
+		join(stateRoot, "sandbox.json"),
+		JSON.stringify({
+			version: 1,
+			engine: "docker",
+			image: "node:22",
+			network: "none",
+			env: [],
+			setup: [],
+			worker: ["claude", "{key}"],
+			approval: { who: "op", words: "yes", at: "2026-10-29T10:00:00.000Z" },
+		}),
+	);
+	const calls: string[] = [];
+	const handle = startMonitorServer({
+		repoRoot,
+		providers: [
+			createDeliveryWorkerProvider({
+				repoRoot,
+				env: {},
+				stopSandboxWorker: async (_root, runId, key) => {
+					calls.push(`${runId}/${key}`);
+					return { ok: true, message: "stopped" };
+				},
+			}),
+		],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+	const res = await post(handle, "/api/sessions/delivery:run1:WORK-1/kill", {});
+	expect((await res.json()).status).toBe("stopped");
+	expect(calls).toEqual(["run1/WORK-1"]);
+	expect(readFileSync(join(stateRoot, "runs", "run1.md"), "utf8")).toBe(
+		"# ledger\n",
+	);
+});
+
+test("dashboard script never uses HTML-injecting APIs", async () => {
+	const handle = start([]);
+	const html = await (await fetch(`${handle.url}/`)).text();
+	for (const banned of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(html).not.toContain(banned);
 	}
 });
