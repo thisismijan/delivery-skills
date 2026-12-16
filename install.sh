@@ -256,6 +256,7 @@ activated=0
 adapter_runtime=""
 provider_runtime=""
 composed_runtime=""
+install_scratch=""
 cleanup() {
   if declare -F release_bun_install_lock >/dev/null 2>&1; then
     release_bun_install_lock
@@ -264,6 +265,15 @@ cleanup() {
     rm -rf -- "$staging"
   fi
   rm -f -- "$adapter_runtime" "$provider_runtime" "$composed_runtime"
+  if [[ "$activated" -eq 1 && -n "$install_scratch" ]]; then
+    if ! bash "$adapters_root/$adapter/rollback.sh"; then
+      echo "warning: the $adapter rollback did not finish; its saved copies are kept at: $install_scratch" >&2
+      install_scratch=""
+    fi
+  fi
+  if [[ -n "$install_scratch" ]]; then
+    rm -rf -- "$install_scratch"
+  fi
   if [[ "$activated" -eq 1 ]]; then
     rm -rf -- "$skills_dir" 2>/dev/null || true
   fi
@@ -333,10 +343,19 @@ mv "$staging" "$skills_dir"
 staging=""
 activated=1
 
+if [[ -n "$backup" && -f "$backup/_factory/runtime-manifest.json" ]]; then
+  export DELIVERY_PRIOR_RUNTIME_MANIFEST="$backup/_factory/runtime-manifest.json"
+else
+  unset DELIVERY_PRIOR_RUNTIME_MANIFEST
+fi
 if [[ -n "$adapter" || ${#providers[@]} -gt 0 ]]; then
   export DELIVERY_SKILLS_DIR="$skills_dir"
   export DELIVERY_FACTORY_ROOT="$skills_dir/_factory"
   export DELIVERY_PACK_ROOT="$root"
+fi
+if [[ -n "$adapter" && -f "$adapters_root/$adapter/rollback.sh" ]]; then
+  install_scratch="$(mktemp -d "$parent/.delivery-scratch.XXXXXX")"
+  export DELIVERY_INSTALL_SCRATCH="$install_scratch"
 fi
 if [[ -n "$adapter" ]]; then
   if [[ -f "$adapters_root/$adapter/setup.sh" ]]; then
@@ -388,6 +407,10 @@ done
 
 activated=0
 trap - EXIT
+if [[ -n "$install_scratch" ]]; then
+  rm -rf -- "$install_scratch"
+  install_scratch=""
+fi
 if [[ -n "$backup" ]]; then
   if ! rm -rf -- "$backup" 2>/dev/null; then
     echo "warning: could not remove the previous skills directory backup: $backup" >&2

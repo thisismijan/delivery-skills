@@ -9,8 +9,9 @@ adapter directory.
 | [`cursor`](cursor/README.md) | `adapters/cursor/install.sh`, or `adapters/cursor/install-plugin.sh` for a local plugin that declares the judging agents read-only | Enforced after setup verifies `hooks.json`. |
 | [`claude-code`](claude-code/README.md) | `adapters/claude-code/install.sh` | Enforced after setup verifies the PreToolUse hook. |
 | [`codex`](codex/README.md) | `adapters/codex/install.sh` | Enforced after setup verifies `hooks.json` (`PreToolUse`) and you trust it in `/hooks`. |
+| [`claude-desktop`](claude-desktop/README.md) | `adapters/claude-desktop/install.sh` | Read-only profile when no local Code hook file exists, with no daemon or preload step. Enforced after setup verifies the denial hook in the local Code hook file. |
 
-The Cursor, Claude, and Codex wrappers currently also pass `--provider gitlab` as a
+The Cursor, Claude Code, Claude Desktop, and Codex wrappers currently also pass `--provider gitlab` as a
 convenience. That is not the only supported stack. Extra arguments are
 forwarded to `install.sh`, so you can add another provider or replace GitLab:
 
@@ -55,6 +56,13 @@ directory only when it already holds an installed
 | `plugin` | `${CURSOR_PLUGIN_DIR:-~/.cursor/plugins/local/delivery}/skills` | The agents and plugin manifest are rebuilt, as `adapters/cursor/install-plugin.sh` does. |
 | `desktop` | `DELIVERY_DESKTOP_SKILLS_DIR` | The adapter is the one its runtime manifest records. |
 | `skills` | `CURSOR_SKILLS_DIR` / `CLAUDE_SKILLS_DIR` / `CODEX_SKILLS_DIR`, or `~/.cursor/skills`, `~/.claude/skills`, and `~/.agents/skills` (when `adapter` is `codex`, falling back to `${CODEX_HOME:-~/.codex}/skills`) | |
+
+A `skills` directory is synced with the adapter its manifest records when this
+pack has an adapter of that name, so a directory installed by one adapter is
+never converted into another's by the rule that found it. A manifest that
+records no adapter, or an unknown one, keeps the adapter the rule assumes. A
+read-only desktop install (no local Code hook file) verifies as `hooks=read-only`,
+and a full-lifecycle install as `hooks=verified`.
 
 A store and a plugin must not record an adapter other than `cursor`. A `desktop`
 directory must record an adapter that this pack knows. A directory that lacks a

@@ -15,6 +15,12 @@ target's adapter manifest, constitution digest, and mutation-guard hooks. Withou
 store, and the desktop skills directory in `DELIVERY_DESKTOP_SKILLS_DIR`, and
 skips any directory that has no installed runtime manifest.
 
+`bash adapters/claude-desktop/install.sh` installs for Claude Desktop with no
+daemon restart or preload. It runs the `read-only` profile when
+`CLAUDE_DESKTOP_HOOKS_FILE` does not exist and the `full-lifecycle` profile once
+that local Code hook file carries a verified denial hook; see
+`adapters/claude-desktop/README.md`.
+
 `bash adapters/cursor/install-plugin.sh` runs the same install inside a local
 Cursor plugin and adds the agents, with the judging ones declared read-only;
 see `adapters/cursor/README.md`.
@@ -32,10 +38,12 @@ Environment:
 | `CURSOR_SKILLS_DIR` | Cursor wrapper destination |
 | `CURSOR_AGENT_STORE` | Cloud store install destination, also how doctor finds the mounted store and how multi-host sync discovers it when writable and already installed |
 | `CURSOR_PLUGIN_DIR` | Local Cursor plugin directory (`~/.cursor/plugins/local/delivery`), also discovered by multi-host sync when already installed |
-| `DELIVERY_DESKTOP_SKILLS_DIR` | Desktop skills directory that multi-host sync updates when it already holds an installed runtime manifest |
+| `DELIVERY_DESKTOP_SKILLS_DIR` | Desktop skills directory: the Claude Desktop wrapper's install destination (`~/.claude/skills`), and the directory multi-host sync updates when it already holds an installed runtime manifest |
 | `CLAUDE_SKILLS_DIR` | Claude wrapper destination |
 | `CLAUDE_SETTINGS_FILE` | Claude settings for the mutation hook and agent-summary preload |
 | `CLAUDE_AGENTS_DIR` | Where the Claude Code adapter installs the factory agents as native subagents (`~/.claude/agents`) |
+| `CLAUDE_DESKTOP_HOOKS_FILE` | Local Code hook file the Claude Desktop adapter reads, updates, and verifies (`~/.claude/settings.json`). When it does not exist the install runs the read-only profile |
+| `CLAUDE_DESKTOP_AGENTS_DIR` | Where the Claude Desktop adapter installs the factory agents as native subagents when a local Code hook file exists (`~/.claude/agents`) |
 | `CURSOR_HOOKS_FILE` | Cursor `hooks.json` for the mutation hook |
 | `CODEX_SKILLS_DIR` | Codex wrapper destination (`~/.agents/skills`) |
 | `CODEX_HOME` | Codex home directory (`~/.codex`), used as the base for default Codex hooks and agents paths |
@@ -61,7 +69,7 @@ Environment:
 | `DELIVERY_FRONTIER_MODEL` | Optional exact advertised model identifier to pin for the `frontier` tier. Must appear in the recorded runtime inventory and cannot target an `evaluation-only` model (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
 | `DELIVERY_STANDARD_MODEL` | Optional exact advertised model identifier to pin for the `standard` tier. Must appear in the recorded runtime inventory and cannot target an `evaluation-only` model (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
 | `PREFERRED_MODEL_FAMILY` | Optional same-tier model family preference (e.g. `gemini`, `claude`, `gpt`, `deepseek`). Reorders only `live` candidates inside the requested tier and never lowers safety floors (`scripts/config.ts`, `scripts/model-catalogue.ts`) |
-| `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`, `codex`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
+| `DELIVERY_HOST` | Optional host adapter id override (e.g. `cursor`, `claude-code`, `claude-desktop`, `codex`) for host-scoped MCP and model inventories (`scripts/config.ts`, `scripts/mcp-inventory.ts`, `scripts/model-catalogue.ts`) |
 
 ## Cost-control scripts
 

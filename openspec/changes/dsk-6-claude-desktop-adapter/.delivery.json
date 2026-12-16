@@ -1,0 +1,17 @@
+{
+  "workItemKey": "DSK-6",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "adapters/claude-desktop/",
+    "install.sh",
+    "adapters/sync-hosts.sh",
+    "factory/scripts/doctor.ts",
+    "factory/scripts/claude-settings.ts",
+    "factory/scripts/claude-settings.test.ts",
+    "docs/extending.md",
+    "factory/scripts/claude-desktop-adapter.test.ts",
+    "adapters/README.md",
+    "docs/reference.md",
+    "docs/getting-started.md"
+  ]
+}

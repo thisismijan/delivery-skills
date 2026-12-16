@@ -53,7 +53,9 @@ manifest does not record codex, are ignored without a note. Discovered targets, 
            \$HOME/.cursor/skills, \$HOME/.claude/skills, and
            \$HOME/.agents/skills (when adapter is codex)
 A directory found by more than one rule is synced once, as the first kind above
-that accepts it. A desktop directory with no usable adapter does not claim the
+that accepts it. A skills rule syncs a directory with the adapter its manifest
+records when the pack has that adapter, so sync never converts one adapter's
+install into another's. A desktop directory with no usable adapter does not claim the
 path, so a skills rule that names the same path can still sync it.
 
 When no --provider is given, each existing target preserves the providers
@@ -182,6 +184,13 @@ discover_target() {
       skip_note "$kind" "$dir" "unknown adapter $found"
       return 0
     fi
+    adapter="$found"
+  fi
+  # A CLI rule keeps the adapter the installed manifest records, so sync never
+  # turns one adapter's install into another's. A manifest that records no
+  # adapter, or one this pack does not know, keeps the rule's adapter.
+  if [[ "$kind" == "skills" && -n "$found" && "$found" != "$adapter" &&
+    -f "$adapters_root/$found/adapter.json" ]]; then
     adapter="$found"
   fi
   # A store or plugin rule claims a directory before it judges it, so a
@@ -372,10 +381,15 @@ print_command() {
 # store copy. The steps match adapters/cursor/install-store.sh, minus its
 # default provider, so each store keeps the providers it already records.
 store_scratch=""
+verify_err_file=""
 cleanup_store_scratch() {
   if [[ -n "$store_scratch" ]]; then
     rm -rf -- "$store_scratch"
     store_scratch=""
+  fi
+  if [[ -n "$verify_err_file" ]]; then
+    rm -f -- "$verify_err_file"
+    verify_err_file=""
   fi
 }
 trap cleanup_store_scratch EXIT
@@ -473,7 +487,7 @@ verify_target() {
     const { join } = require("node:path");
     const [packRoot, adapter, skillsDir, expectedHash] = process.argv.slice(1);
     const factoryRoot = join(skillsDir, "_factory");
-    const { loadRuntimeManifest } = await import(
+    const { hostProfile, loadRuntimeManifest } = await import(
       join(packRoot, "factory", "scripts", "runtime-manifest.ts")
     );
     const { loadConstitution } = await import(
@@ -525,20 +539,34 @@ verify_target() {
       runtime,
       env: process.env,
     });
+    let hooks = "verified";
     if (!guardCheck.ok) {
-      problems.push(`hooks verification failed: ${guardCheck.detail}`);
+      if (
+        guardCheck.readOnlyInstall === true &&
+        runtime !== null &&
+        hostProfile(runtime) === "read-only"
+      ) {
+        hooks = "read-only";
+      } else {
+        problems.push(`hooks verification failed: ${guardCheck.detail}`);
+      }
     }
 
     if (problems.length > 0) {
       console.error(problems.join("; "));
       process.exit(1);
     }
+    console.log(hooks);
   ' "$root" "$expected_adapter" "$skills_dir" "$constitution_hash"
 }
 
 echo ""
 echo "Post-sync verification:"
 failures=0
+verify_err_file="$(mktemp)" || {
+  echo "Sync failed: could not create a scratch file for verification." >&2
+  exit 1
+}
 for ((i = 0; i < total; i++)); do
   adapter="${target_adapters[$i]}"
   dir="${target_dirs[$i]}"
@@ -548,10 +576,10 @@ for ((i = 0; i < total; i++)); do
     failures=$((failures + 1))
     continue
   fi
-  if verify_err="$(verify_target "$adapter" "$dir" 2>&1)"; then
-    echo "  ✓ $adapter ($dir) — adapter=$adapter, constitution=$constitution_hash, hooks=verified"
+  if verify_hooks="$(verify_target "$adapter" "$dir" 2>"$verify_err_file")"; then
+    echo "  ✓ $adapter ($dir) - adapter=$adapter, constitution=$constitution_hash, hooks=$verify_hooks"
   else
-    echo "  ✗ $adapter ($dir) — $verify_err"
+    echo "  ✗ $adapter ($dir) - $(cat "$verify_err_file")"
     failures=$((failures + 1))
   fi
 done
