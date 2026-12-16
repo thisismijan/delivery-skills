@@ -910,6 +910,44 @@ exact revision. Delivery uses normalized pipeline evidence from `read` for the
 open change head, then calls `pipeline` for `revisions.merged` after merge.
 Evidence for a branch's latest commit or a different revision is not accepted.
 
+## Change publication
+
+```text
+bun "$FACTORY_ROOT/scripts/change-publication.ts" reconcile <reconcile-input.json>
+```
+
+Execute and its re-entry path run this on every host before they create a
+change, so a retry updates the one open change for a ticket branch and never
+opens a second. The input holds `sourceBranch`, `find`, the fresh result of the
+forge `find` operation, and `registered`. `registered` lists the change refs or
+URLs the host already recorded for the branch. A host that opens changes through
+its own tool records them; any other host lists none. A leading `#` or `!`, a
+trailing slash, and surrounding spaces are ignored when an entry is matched.
+Run `--help` for the exact shape.
+
+| Decision | Meaning | Exit |
+|----------|---------|------|
+| `create` | No open change and no registered change exists for the branch | 0 |
+| `update` | One open change exists; push and refresh it, never create. Carries its `ref` and `draft` | 0 |
+| `escalate` | More than one open change, or a registered change that is not the open one | 3 |
+
+Input it cannot read or validate exits 1, and a usage error exits 2. The
+command never creates a change itself.
+
+## Native pull request tools
+
+Some hosts expose a native pull request tool beside shell and MCP tools. The
+mutation guard decides a call to the `ManagePullRequest` tool from its
+structured payload, on every protocol, whatever host or server prefix its name
+carries. It denies, with the human-owned merge and close reason, a status or
+state key other than `open` at any depth, a `set_pr_status` call without a
+string status, a merge or close key that is set, an unknown action, an input
+that is not an object, and an auto-merge request. It
+allows `create_pr`, `update_pr`, `get_ci_status`, and `set_pr_status` with
+`open`. A create or update whose title or description credits an AI or tool is
+refused as an attribution violation. Words in a description are never read as a
+command.
+
 ## Pipeline route
 
 ```text

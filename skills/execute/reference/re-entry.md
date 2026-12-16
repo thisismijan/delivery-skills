@@ -26,6 +26,22 @@ Re-run the gate. Do not reuse it.
   Non-zero exit → **stop + escalate** (fail closed). If an open change already
   points at the current branch head, report that change ref and stop
   successfully. **Never open a duplicate MR.**
+- Reconcile publication before any create, on every host. At step 3a this only
+  records the answer: push nothing before step 11 `approve`. At step 11, run
+  the forge `find` again right after the push. Write
+  `<reviewDir>/reconcile-input.json` with `sourceBranch`, that fresh `find`
+  result, and `registered`, the change refs or URLs the host recorded for the
+  branch (a host that registers changes through its own tool records them; any
+  other host lists none). See `change-publication.ts --help` for input shape:
+  ```
+  bun "${FACTORY_ROOT}/scripts/change-publication.ts" reconcile "<reviewDir>/reconcile-input.json"
+  ```
+  - `create` is the only answer that allows a new change.
+  - `update` never runs a create. Push the branch, record `ref` as the change
+    ref, and refresh its description with the host's own change update tool
+    when it has one. Leave the draft flag as it is, because Stage 3 owns it.
+    Then do the board move and post the notes once, as after a create.
+  - `escalate` (exit 3) or any other non-zero exit → **stop + escalate**.
 - Resume from the earliest incomplete gate. Never repeat a completed write,
   **never rewrite already-proven tests**, and never discard dirty work without
   identifying whether it belongs to this run.

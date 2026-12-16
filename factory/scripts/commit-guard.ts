@@ -472,10 +472,13 @@ function attributionIn(line: string, shell: ShellFindings): GuardResult {
 	const credit = CREDIT_LINES.find(
 		([pattern]) => pattern.test(line) || pattern.test(unquoted),
 	);
-	if (credit === undefined) return { blocked: false };
+	return credit === undefined ? { blocked: false } : creditRefusal(credit[1]);
+}
+
+function creditRefusal(credit: string): GuardResult {
 	return {
 		blocked: true,
-		reason: `The text of this commit or merge request command contains ${credit[1]}. This repository does not allow a commit or merge request description to credit any AI or tool. Delete that line and run the command again.`,
+		reason: `The text of this commit or merge request command contains ${credit}. This repository does not allow a commit or merge request description to credit any AI or tool. Delete that line and run the command again.`,
 	};
 }
 
@@ -640,6 +643,95 @@ export function evaluateCommand(command: string): GuardResult {
 	return attributionIn(command, shell);
 }
 
+// A host can expose its own pull request tool beside the shell and MCP tools.
+// Its verb and target state travel in structured fields, so the call is judged
+// from those fields and its description text is only checked for attribution.
+const NATIVE_PR_TOOL = /managepullrequest$/;
+const NATIVE_PR_SAFE_ACTIONS = new Set([
+	"create_pr",
+	"update_pr",
+	"get_ci_status",
+	"set_pr_status",
+]);
+const NATIVE_PR_TEXT_ACTIONS = new Set(["create_pr", "update_pr"]);
+// Keys compare in a normal form, lower case with no punctuation, so
+// auto_merge, autoMerge, and Auto-Merge are one key.
+const NATIVE_PR_MERGE_KEY = /automerge|^merge|^enablemerge/;
+const NATIVE_PR_MERGE_SETTING =
+	/^merge(?:commit|message|title|method|strategy)/;
+const NATIVE_PR_CLOSE_KEY = /^(?:close|abandon)/;
+const NATIVE_PR_STATE_KEYS = new Set(["status", "state", "stateevent"]);
+const NATIVE_PR_MAX_DEPTH = 6;
+const NATIVE_PR_OPEN = "open";
+
+function recordIn(toolInput: unknown): Record<string, unknown> | undefined {
+	let decoded = toolInput;
+	if (typeof decoded === "string") {
+		try {
+			decoded = JSON.parse(decoded);
+		} catch {
+			return undefined;
+		}
+	}
+	const isRecord =
+		typeof decoded === "object" && decoded !== null && !Array.isArray(decoded);
+	return isRecord ? (decoded as Record<string, unknown>) : undefined;
+}
+
+function isSet(value: unknown): boolean {
+	return (
+		value !== false && value !== null && value !== undefined && value !== ""
+	);
+}
+
+const normalKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// True when any key at any depth asks for a merge or a close, or holds a
+// state other than open. A payload nested deeper than the limit cannot be read,
+// so it counts as a refusal.
+function movesPullRequest(value: unknown, depth: number): boolean {
+	if (typeof value !== "object" || value === null) return false;
+	if (depth > NATIVE_PR_MAX_DEPTH) return true;
+	const children = Array.isArray(value) ? value : Object.values(value);
+	if (!Array.isArray(value)) {
+		for (const [rawKey, child] of Object.entries(value)) {
+			const key = normalKey(rawKey);
+			const merges =
+				NATIVE_PR_MERGE_KEY.test(key) &&
+				!NATIVE_PR_MERGE_SETTING.test(key) &&
+				isSet(child);
+			const closes = NATIVE_PR_CLOSE_KEY.test(key) && isSet(child);
+			const state = NATIVE_PR_STATE_KEYS.has(key) && child !== NATIVE_PR_OPEN;
+			if (merges || closes || state) return true;
+		}
+	}
+	return children.some((child) => movesPullRequest(child, depth + 1));
+}
+
+export function nativePullRequestDecision(
+	toolName: string,
+	toolInput: unknown,
+): GuardResult | undefined {
+	if (!NATIVE_PR_TOOL.test(normalKey(toolName))) return undefined;
+	const refuse: GuardResult = { blocked: true, reason: HUMAN_OWNED_MERGE };
+	const input = recordIn(toolInput);
+	if (input === undefined) return refuse;
+	const { action } = input;
+	if (typeof action !== "string" || !NATIVE_PR_SAFE_ACTIONS.has(action)) {
+		return refuse;
+	}
+	if (movesPullRequest(input, 0)) return refuse;
+	if (action === "set_pr_status") {
+		return input.status === NATIVE_PR_OPEN ? { blocked: false } : refuse;
+	}
+	if (!NATIVE_PR_TEXT_ACTIONS.has(action)) return { blocked: false };
+	const text = [input.title, input.body]
+		.filter((value): value is string => typeof value === "string")
+		.join("\n");
+	const credit = CREDIT_LINES.find(([pattern]) => pattern.test(text));
+	return credit === undefined ? { blocked: false } : creditRefusal(credit[1]);
+}
+
 export type GuardProtocol = "claude" | "cursor" | "codex";
 
 export function parseGuardProtocol(argv: string[]): GuardProtocol {
@@ -670,7 +762,9 @@ function shellCommandIn(toolInput: unknown): string | undefined {
 	return command;
 }
 
-type Payload = { ok: true; command: string } | { ok: false; reason: string };
+type Payload =
+	| { ok: true; command: string; verdict?: GuardResult }
+	| { ok: false; reason: string };
 
 const MALFORMED_PAYLOAD =
 	"The guard payload is malformed, so the guard refuses instead of allowing the call.";
@@ -693,7 +787,11 @@ export function commandFromPayload(raw: string): Payload {
 		const encoded =
 			typeof input === "string" ? input : JSON.stringify(input ?? {});
 		const tool = toolName.replace(/^mcp__.+?__/, "");
-		return { ok: true, command: `${tool} ${encoded}` };
+		const command = `${tool} ${encoded}`;
+		const verdict = nativePullRequestDecision(toolName, input);
+		return verdict === undefined
+			? { ok: true, command }
+			: { ok: true, command, verdict };
 	}
 	const command =
 		shellCommandIn(payload.tool_input) ??
@@ -728,12 +826,15 @@ export function formatGuardStdout(
 	return JSON.stringify({ hookSpecificOutput });
 }
 
+export function evaluatePayload(raw: string): GuardResult {
+	const payload = commandFromPayload(raw);
+	if (!payload.ok) return { blocked: true, reason: payload.reason };
+	return payload.verdict ?? evaluateCommand(payload.command);
+}
+
 if (import.meta.main) {
 	const protocol = parseGuardProtocol(process.argv.slice(2));
-	const payload = commandFromPayload(await Bun.stdin.text());
-	const verdict: GuardResult = payload.ok
-		? evaluateCommand(payload.command)
-		: { blocked: true, reason: payload.reason };
+	const verdict = evaluatePayload(await Bun.stdin.text());
 	const stdout = formatGuardStdout(protocol, verdict);
 	if (stdout !== "") console.log(stdout);
 	process.exit(0);
