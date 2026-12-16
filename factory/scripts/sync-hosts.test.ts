@@ -2,10 +2,13 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
 	chmod,
+	cp,
 	lstat,
 	mkdir,
 	mkdtemp,
 	readFile,
+	readdir,
+	readlink,
 	rm,
 	writeFile,
 } from "node:fs/promises";
@@ -53,9 +56,16 @@ async function runSync(
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
 	const mergedEnv: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) {
-		if (value !== undefined) mergedEnv[key] = value;
+		if (value !== undefined && key !== "DELIVERY_DESKTOP_SKILLS_DIR") {
+			mergedEnv[key] = value;
+		}
 	}
 	mergedEnv.DELIVERY_INSTALL_SKIP_BUN = "1";
+	// The store default lies outside HOME and a Cloud Agent VM has a real store
+	// there, so isolate every non-CLI discovery root unless a test overrides it.
+	const home = env.HOME ?? join(tmpdir(), "delivery-sync-hosts-no-home");
+	mergedEnv.CURSOR_PLUGIN_DIR = join(home, ".isolated-plugin");
+	mergedEnv.CURSOR_AGENT_STORE = join(home, ".isolated-store");
 	for (const [key, value] of Object.entries(env)) {
 		if (value === undefined) {
 			delete mergedEnv[key];
@@ -572,4 +582,477 @@ test("--help prints usage to stdout and exits 0", async () => {
 	expect(result.stdout).toContain("--target <adapter>:<skills-dir>");
 	expect(result.stdout).toContain("--dry-run");
 	expect(result.stdout).toContain("--provider <name>");
+});
+
+async function seedInstall(skillsDir: string, adapter?: string): Promise<void> {
+	await mkdir(join(skillsDir, "_factory"), { recursive: true });
+	await writeFile(
+		join(skillsDir, "_factory", "runtime-manifest.json"),
+		JSON.stringify(
+			adapter === undefined
+				? { version: 1, capabilities: {} }
+				: { version: 1, adapter, capabilities: {} },
+		),
+	);
+}
+
+async function snapshotTree(root: string): Promise<string[]> {
+	const lines: string[] = [];
+	async function walk(dir: string): Promise<void> {
+		for (const name of (await readdir(dir)).sort()) {
+			// The Bun runtime keeps its own transpiler cache under HOME.
+			if (name === ".bun") continue;
+			const path = join(dir, name);
+			const info = await lstat(path);
+			if (info.isDirectory()) {
+				lines.push(`d ${path}`);
+				await walk(path);
+			} else if (info.isSymbolicLink()) {
+				lines.push(`l ${path} ${await readlink(path)}`);
+			} else {
+				lines.push(`f ${path} ${sha256File(await readFile(path))}`);
+			}
+		}
+	}
+	await walk(root);
+	return lines;
+}
+
+interface HostLayout {
+	cli: string;
+	plugin: string;
+	pluginSkills: string;
+	store: string;
+	desktop: string;
+	env: Record<string, string | undefined>;
+}
+
+async function layoutHosts(root: string): Promise<HostLayout> {
+	const layout: HostLayout = {
+		cli: join(root, ".cursor", "skills"),
+		plugin: join(root, "plugin"),
+		pluginSkills: join(root, "plugin", "skills"),
+		store: join(root, "store"),
+		desktop: join(root, "desktop", "skills"),
+		env: {
+			HOME: root,
+			CURSOR_SKILLS_DIR: undefined,
+			CLAUDE_SKILLS_DIR: undefined,
+			CODEX_SKILLS_DIR: undefined,
+			CODEX_HOME: join(root, ".codex"),
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
+			CLAUDE_SETTINGS_FILE: join(root, "claude-settings.json"),
+			CLAUDE_AGENTS_DIR: join(root, "claude-agents"),
+			CODEX_HOOKS_FILE: join(root, "codex-hooks.json"),
+			CODEX_AGENTS_DIR: join(root, "codex-agents"),
+			CURSOR_PLUGIN_DIR: join(root, "plugin"),
+			CURSOR_AGENT_STORE: join(root, "store"),
+			DELIVERY_DESKTOP_SKILLS_DIR: join(root, "desktop", "skills"),
+			TMPDIR: join(root, "tmp"),
+		},
+	};
+	await mkdir(join(root, "tmp"), { recursive: true });
+	await seedInstall(layout.cli, "cursor");
+	await seedInstall(layout.pluginSkills, "cursor");
+	await seedInstall(layout.store, "cursor");
+	await seedInstall(layout.desktop, "claude-code");
+	return layout;
+}
+
+test("dry-run without --target lists installed cli, plugin, store, and desktop targets and writes nothing", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const before = await snapshotTree(root);
+
+		const result = await runSync(["--dry-run"], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Targets: 4");
+		expect(result.stdout).toContain(`[dry-run] cursor -> ${hosts.cli}`);
+		expect(result.stdout).toContain(
+			`[dry-run] cursor (plugin) -> ${hosts.pluginSkills}`,
+		);
+		expect(result.stdout).toContain(
+			`[dry-run] cursor (store) -> ${hosts.store}`,
+		);
+		expect(result.stdout).toContain(
+			`[dry-run] claude-code (desktop) -> ${hosts.desktop}`,
+		);
+		expect(result.stdout).toContain(
+			"CURSOR_HOOKS_FILE=<temporary-folder>/hooks.json",
+		);
+		expect(result.stdout).toContain("cursor-plugin.ts build");
+		expect(result.stdout).toContain("store-sync.ts");
+		expect(result.stdout).toContain(
+			"Dry run complete. No files were modified.",
+		);
+		expect(await snapshotTree(root)).toEqual(before);
+	});
+});
+
+test("a directory found by two rules is listed once as the most specific kind", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const result = await runSync(["--dry-run"], {
+			...hosts.env,
+			CURSOR_SKILLS_DIR: hosts.store,
+		});
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`[dry-run] cursor (store) -> ${hosts.store}`,
+		);
+		expect(result.stdout).not.toContain(`[dry-run] cursor -> ${hosts.store}`);
+		expect(result.stdout).toMatch(
+			new RegExp(`store-sync\\.ts \\S+ ${hosts.store}\\n`),
+		);
+		expect(result.stdout).not.toMatch(
+			new RegExp(`install\\.sh --skills-dir ${hosts.store}( |\\n)`),
+		);
+		expect(result.stdout).toContain("Targets: 3");
+		expect(result.stderr).toContain(
+			`skipped skills ${hosts.store}: already claimed by store`,
+		);
+
+		const storeInode = (await lstat(hosts.store)).ino;
+		const real = await runSync([], {
+			...hosts.env,
+			CURSOR_SKILLS_DIR: hosts.store,
+		});
+		expect(real.exitCode, real.stderr).toBe(0);
+		expect(real.stdout).toContain("Synced 3/3 targets");
+		expect((await lstat(hosts.store)).ino).toBe(storeInode);
+		expect(
+			cursorHooksContainGuard(
+				JSON.parse(
+					await readFile(hosts.env.CURSOR_HOOKS_FILE as string, "utf8"),
+				),
+				join(hosts.store, "_factory"),
+			),
+		).toBe(true);
+		expect(await readdir(join(root, "tmp"))).toEqual([]);
+	});
+});
+
+test("the default plugin directory under HOME is discovered when no plugin variable is set", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const defaultSkills = join(
+			root,
+			".cursor",
+			"plugins",
+			"local",
+			"delivery",
+			"skills",
+		);
+		await seedInstall(defaultSkills, "cursor");
+		const result = await runSync(["--dry-run"], {
+			...hosts.env,
+			CURSOR_PLUGIN_DIR: undefined,
+		});
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`[dry-run] cursor (plugin) -> ${defaultSkills}`,
+		);
+		expect(result.stdout).not.toContain(hosts.pluginSkills);
+	});
+});
+
+test("a store installed before manifests recorded an adapter is still synced and now records cursor", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		await seedInstall(hosts.store);
+		const result = await runSync([], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Synced 4/4 targets");
+		const manifest = JSON.parse(
+			await readFile(
+				join(hosts.store, "_factory", "runtime-manifest.json"),
+				"utf8",
+			),
+		);
+		expect(manifest.adapter).toBe("cursor");
+		expect(loadConstitution(join(hosts.store, "_factory")).hash).toBe(
+			loadConstitution(join(rootDir, "factory")).hash,
+		);
+	});
+});
+
+test("syncs every discovered target from one checkout and verifies manifest, constitution, and hooks", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const storeInode = (await lstat(hosts.store)).ino;
+		const result = await runSync([], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Synced 4/4 targets");
+		expect((await lstat(hosts.store)).ino).toBe(storeInode);
+
+		const checkout = loadConstitution(join(rootDir, "factory")).hash;
+		const expected: Array<[string, string]> = [
+			[hosts.cli, "cursor"],
+			[hosts.pluginSkills, "cursor"],
+			[hosts.store, "cursor"],
+			[hosts.desktop, "claude-code"],
+		];
+		for (const [dir, adapter] of expected) {
+			expect(loadConstitution(join(dir, "_factory")).hash).toBe(checkout);
+			const manifest = JSON.parse(
+				await readFile(join(dir, "_factory", "runtime-manifest.json"), "utf8"),
+			);
+			expect(manifest.adapter).toBe(adapter);
+			expect(manifest.capabilities["mutation.guard"]).toMatchObject({
+				available: true,
+				enforcement: "enforced",
+			});
+		}
+
+		const cursorHooks = JSON.parse(
+			await readFile(hosts.env.CURSOR_HOOKS_FILE as string, "utf8"),
+		);
+		for (const dir of [hosts.cli, hosts.pluginSkills, hosts.store]) {
+			expect(cursorHooksContainGuard(cursorHooks, join(dir, "_factory"))).toBe(
+				true,
+			);
+		}
+		expect(
+			claudeSettingsContainGuard(
+				JSON.parse(
+					await readFile(hosts.env.CLAUDE_SETTINGS_FILE as string, "utf8"),
+				),
+				join(hosts.desktop, "_factory"),
+			),
+		).toBe(true);
+
+		expect(
+			await pathExists(join(hosts.plugin, ".cursor-plugin", "plugin.json")),
+		).toBe(true);
+		expect(
+			(await readdir(join(hosts.plugin, "agents"))).length,
+		).toBeGreaterThan(0);
+		expect(await pathExists(join(hosts.store, "delivery", "SKILL.md"))).toBe(
+			true,
+		);
+		expect(await readdir(join(root, "tmp"))).toEqual([]);
+	});
+});
+
+test("a target that fails verification fails the sync while the other targets still update", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const fakeAdapters = join(root, "fake-adapters");
+		await cp(join(rootDir, "adapters"), fakeAdapters, { recursive: true });
+		await writeFile(
+			join(fakeAdapters, "claude-code", "setup.sh"),
+			"#!/usr/bin/env bash\nexit 0\n",
+		);
+		const result = await runSync([], {
+			...hosts.env,
+			DELIVERY_ADAPTERS_DIR: fakeAdapters,
+		});
+		expect(result.exitCode).not.toBe(0);
+		const output = `${result.stdout}\n${result.stderr}`;
+		expect(output).toMatch(
+			new RegExp(
+				`✗ claude-code \\(${hosts.desktop}\\).*hooks verification failed`,
+			),
+		);
+		for (const dir of [hosts.cli, hosts.pluginSkills, hosts.store]) {
+			expect(output).toContain(`✓ cursor (${dir})`);
+		}
+		expect(output).toMatch(/Sync failed: 1\/4/);
+		const checkout = loadConstitution(join(rootDir, "factory")).hash;
+		for (const dir of [hosts.cli, hosts.pluginSkills, hosts.store]) {
+			expect(loadConstitution(join(dir, "_factory")).hash).toBe(checkout);
+		}
+	});
+});
+
+test("a rejected desktop directory does not hide the same directory from the CLI rule", async () => {
+	for (const [recorded, reason] of [
+		[undefined, "no adapter recorded"],
+		["not-an-adapter", "unknown adapter not-an-adapter"],
+	] as const) {
+		await withTempRoot(async (root) => {
+			const hosts = await layoutHosts(root);
+			await seedInstall(hosts.cli, recorded);
+			const result = await runSync(["--dry-run"], {
+				...hosts.env,
+				DELIVERY_DESKTOP_SKILLS_DIR: hosts.cli,
+			});
+			expect(result.exitCode, result.stderr).toBe(0);
+			expect(result.stderr).toContain(
+				`skipped desktop ${hosts.cli}: ${reason}`,
+			);
+			expect(result.stdout).toContain(`[dry-run] cursor -> ${hosts.cli}`);
+			expect(result.stdout).toContain("Targets: 3");
+		});
+	}
+});
+
+test("a step after the base install that fails marks that target failed and leaves no temporary folder", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		const fakeAdapters = join(root, "fake-adapters");
+		await cp(join(rootDir, "adapters"), fakeAdapters, { recursive: true });
+		const realSetup = join(rootDir, "adapters", "cursor", "setup.sh");
+		await writeFile(
+			join(fakeAdapters, "cursor", "setup.sh"),
+			`#!/usr/bin/env bash\ncase "$DELIVERY_FACTORY_ROOT" in "${hosts.store}"/*) echo "forced store setup failure" >&2; exit 1;; esac\nexec bash "${realSetup}"\n`,
+		);
+		const result = await runSync([], {
+			...hosts.env,
+			DELIVERY_ADAPTERS_DIR: fakeAdapters,
+		});
+		expect(result.exitCode).not.toBe(0);
+		const output = `${result.stdout}\n${result.stderr}`;
+		expect(output).toContain(`✗ cursor (${hosts.store})`);
+		expect(output).toContain(`✓ cursor (${hosts.cli})`);
+		expect(output).toContain(`✓ cursor (${hosts.pluginSkills})`);
+		expect(output).toContain(`✓ claude-code (${hosts.desktop})`);
+		expect(output).toMatch(/Sync failed: 1\/4/);
+		expect(await readdir(join(root, "tmp"))).toEqual([]);
+	});
+});
+
+test("directories without an installed runtime manifest are skipped and left untouched", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		await rm(join(hosts.pluginSkills, "_factory"), { recursive: true });
+		await rm(join(hosts.store, "_factory"), { recursive: true });
+		await rm(join(hosts.desktop, "_factory"), { recursive: true });
+		const emptyClaude = join(root, "claude-empty");
+		await mkdir(emptyClaude, { recursive: true });
+		const before = await snapshotTree(root);
+
+		const result = await runSync(["--dry-run"], {
+			...hosts.env,
+			CLAUDE_SKILLS_DIR: emptyClaude,
+		});
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Targets: 1");
+		expect(result.stdout).toContain(`[dry-run] cursor -> ${hosts.cli}`);
+		for (const [kind, dir] of [
+			["plugin", hosts.pluginSkills],
+			["store", hosts.store],
+			["desktop", hosts.desktop],
+			["skills", emptyClaude],
+		] as const) {
+			expect(result.stderr).toContain(
+				`skipped ${kind} ${dir}: no installed runtime manifest`,
+			);
+		}
+		expect(await snapshotTree(root)).toEqual(before);
+
+		const skipped = [
+			hosts.plugin,
+			hosts.store,
+			join(root, "desktop"),
+			emptyClaude,
+		];
+		const skippedBefore = await Promise.all(skipped.map(snapshotTree));
+		const real = await runSync([], {
+			...hosts.env,
+			CLAUDE_SKILLS_DIR: emptyClaude,
+		});
+		expect(await Promise.all(skipped.map(snapshotTree))).toEqual(skippedBefore);
+		expect(real.exitCode, real.stderr).toBe(0);
+		expect(real.stdout).toContain("Synced 1/1 targets");
+		for (const dir of [
+			hosts.pluginSkills,
+			hosts.store,
+			hosts.desktop,
+			emptyClaude,
+		]) {
+			expect(await pathExists(join(dir, "_factory"))).toBe(false);
+			expect(await pathExists(join(dir, "delivery"))).toBe(false);
+		}
+	});
+});
+
+test("exits 2 and creates nothing when only directories without a runtime manifest exist", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		for (const dir of [
+			hosts.cli,
+			hosts.pluginSkills,
+			hosts.store,
+			hosts.desktop,
+		]) {
+			await rm(join(dir, "_factory"), { recursive: true });
+		}
+		const before = await snapshotTree(root);
+		const result = await runSync([], hosts.env);
+		expect(result.exitCode).toBe(2);
+		expect(result.stderr).toContain("no configured host targets found");
+		expect(await snapshotTree(root)).toEqual(before);
+	});
+});
+
+test("a manifest that records the wrong or no adapter is skipped", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		await seedInstall(hosts.pluginSkills, "claude-code");
+		await seedInstall(hosts.desktop);
+		await rm(join(hosts.store, "_factory"), { recursive: true });
+		const skipped = [hosts.plugin, join(root, "desktop")];
+		const before = await Promise.all(skipped.map(snapshotTree));
+
+		const result = await runSync([], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Synced 1/1 targets");
+		expect(result.stderr).toContain(
+			`skipped plugin ${hosts.pluginSkills}: manifest adapter is claude-code, expected cursor`,
+		);
+		expect(result.stderr).toContain(
+			`skipped desktop ${hosts.desktop}: no adapter recorded`,
+		);
+		expect(await Promise.all(skipped.map(snapshotTree))).toEqual(before);
+	});
+});
+
+test("a desktop directory whose manifest records an unknown adapter is skipped", async () => {
+	await withTempRoot(async (root) => {
+		const hosts = await layoutHosts(root);
+		await seedInstall(hosts.desktop, "not-an-adapter");
+		await rm(join(hosts.store, "_factory"), { recursive: true });
+		await rm(join(hosts.pluginSkills, "_factory"), { recursive: true });
+		const before = await snapshotTree(join(root, "desktop"));
+		const result = await runSync([], hosts.env);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("Synced 1/1 targets");
+		expect(result.stderr).toContain(
+			`skipped desktop ${hosts.desktop}: unknown adapter not-an-adapter`,
+		);
+		expect(await snapshotTree(join(root, "desktop"))).toEqual(before);
+	});
+});
+
+test.skipIf(process.getuid?.() === 0)(
+	"a store that is not writable is skipped without failing the sync",
+	async () => {
+		await withTempRoot(async (root) => {
+			const hosts = await layoutHosts(root);
+			await chmod(hosts.store, 0o555);
+			const result = await runSync([], hosts.env);
+			expect(result.exitCode, result.stderr).toBe(0);
+			expect(result.stderr).toContain(
+				`skipped store ${hosts.store}: not writable`,
+			);
+			expect(result.stdout).toContain("Synced 3/3 targets");
+
+			const alsoCli = await runSync([], {
+				...hosts.env,
+				CURSOR_SKILLS_DIR: hosts.store,
+			});
+			expect(alsoCli.exitCode, alsoCli.stderr).toBe(0);
+			expect(alsoCli.stdout).toContain("Synced 2/2 targets");
+			expect(alsoCli.stderr).toContain(
+				`skipped skills ${hosts.store}: already claimed by store`,
+			);
+		});
+	},
+);
+
+test("--help names the desktop skills variable", async () => {
+	const result = await runSync(["--help"], {});
+	expect(result.stdout).toContain("DELIVERY_DESKTOP_SKILLS_DIR");
 });
