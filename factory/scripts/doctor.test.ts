@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGENT_SUMMARY_PRELOAD_RELATIVE } from "./claude-settings";
+import { storeHookBootstrapCommand } from "./cursor-store-hook";
 import {
 	type DoctorReport,
 	agentSummaryDoctorCheck,
@@ -507,6 +508,232 @@ test("the Codex mutation guard is setup until both Bash and MCP entries are live
 		expect(
 			await mutationGuardDoctorCheck({ factoryRoot: factory, runtime, env }),
 		).toMatchObject({ category: "Ready now", ok: true });
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+async function cursorStoreFixture(
+	options: {
+		sibling?: boolean;
+		evidence?: boolean;
+		enforcement?: "enforced" | "unenforced";
+		script?: boolean;
+	} = {},
+) {
+	const sibling = options.sibling ?? false;
+	const root = await mkdtemp(join(tmpdir(), "doctor-store-guard-"));
+	const store = join(root, "skills");
+	const factory = join(sibling ? join(root, "skills-old") : store, "_factory");
+	const hooks = join(root, "home", ".cursor", "hooks.json");
+	await mkdir(factory, { recursive: true });
+	await mkdir(join(root, "home", ".cursor"), { recursive: true });
+	await mkdir(join(factory, "scripts"), { recursive: true });
+	if (options.evidence !== false) {
+		await writeFile(join(factory, ".mutation-guard-enforced"), "verified\n");
+	}
+	if (options.script !== false) {
+		await writeFile(join(factory, "scripts", "cursor-store-hook.ts"), "\n");
+	}
+	const runtime = overlayRuntimeManifest(defaultRuntimeManifest(true), {
+		version: 1,
+		capabilities: {
+			...defaultRuntimeManifest(true).capabilities,
+			"mutation.guard": {
+				available: true,
+				mode: "native",
+				enforcement: options.enforcement ?? "enforced",
+				invocation: "adapters/cursor/hooks.json",
+			},
+		},
+	});
+	const env = { CURSOR_AGENT_STORE: store, CURSOR_HOOKS_FILE: hooks };
+	return { root, factory, hooks, runtime, env };
+}
+
+test("a mounted store with enforced evidence and no local hook file fails closed with the exact bootstrap command", async () => {
+	const { root, factory, hooks, runtime, env } = await cursorStoreFixture();
+	try {
+		const check = await mutationGuardDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env,
+		});
+		expect(check).toMatchObject({
+			name: "Mutation guard",
+			category: "Needs setup",
+			ok: false,
+		});
+		expect(check.detail).toContain(storeHookBootstrapCommand(factory, hooks));
+		expect(check.detail).toContain(
+			`bun "${factory}/scripts/cursor-store-hook.ts" bootstrap "${factory}" --hooks-file "${hooks}"`,
+		);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a mounted store with stale local hook entries fails closed with the exact bootstrap command", async () => {
+	const { root, factory, hooks, runtime, env } = await cursorStoreFixture();
+	try {
+		const stale = {
+			command: `bun ${JSON.stringify("/old/_factory/scripts/commit-guard.ts")} --protocol cursor`,
+			failClosed: true,
+		};
+		await writeFile(
+			hooks,
+			JSON.stringify({
+				version: 1,
+				hooks: {
+					beforeShellExecution: [stale],
+					beforeMCPExecution: [stale],
+					preToolUse: [stale],
+				},
+			}),
+		);
+		const check = await mutationGuardDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env,
+		});
+		expect(check).toMatchObject({ category: "Needs setup", ok: false });
+		expect(check.detail).toContain(storeHookBootstrapCommand(factory, hooks));
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a mounted store with a store guard entry that is not fail closed fails closed with the exact bootstrap command", async () => {
+	const { root, factory, hooks, runtime, env } = await cursorStoreFixture();
+	try {
+		const open = {
+			command: `bun ${JSON.stringify(join(factory, "scripts", "commit-guard.ts"))} --protocol cursor`,
+			failClosed: false,
+		};
+		await writeFile(
+			hooks,
+			JSON.stringify({
+				version: 1,
+				hooks: {
+					beforeShellExecution: [open],
+					beforeMCPExecution: [open],
+					preToolUse: [open],
+				},
+			}),
+		);
+		const check = await mutationGuardDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env,
+		});
+		expect(check).toMatchObject({ category: "Needs setup", ok: false });
+		expect(check.detail).toContain(storeHookBootstrapCommand(factory, hooks));
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a mounted store keeps the generic remedy unless the guard evidence is enforced and the bootstrap script is present", async () => {
+	const variants = [
+		{ evidence: false },
+		{ enforcement: "unenforced" as const },
+		{ script: false },
+	];
+	for (const variant of variants) {
+		const { root, factory, runtime, env } = await cursorStoreFixture(variant);
+		try {
+			const check = await mutationGuardDoctorCheck({
+				factoryRoot: factory,
+				runtime,
+				env,
+			});
+			expect(check, JSON.stringify(variant)).toMatchObject({
+				category: "Needs setup",
+				ok: false,
+			});
+			expect(check.detail).toContain("rerun the Cursor adapter");
+			expect(check.detail).not.toContain("cursor-store-hook");
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	}
+});
+
+test("an empty CURSOR_HOOKS_FILE counts as unset and adds no hook file flag to the command", async () => {
+	const { root, factory, runtime, env } = await cursorStoreFixture();
+	try {
+		const check = await mutationGuardDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env: { ...env, CURSOR_HOOKS_FILE: "" },
+		});
+		expect(check.detail).toContain(storeHookBootstrapCommand(factory));
+		expect(check.detail).not.toContain("--hooks-file");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("a factory root outside the mounted store keeps the generic adapter remedy", async () => {
+	const { root, factory, runtime, env } = await cursorStoreFixture({
+		sibling: true,
+	});
+	try {
+		const check = await mutationGuardDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env,
+		});
+		expect(check).toMatchObject({ category: "Needs setup", ok: false });
+		expect(check.detail).toContain("rerun the Cursor adapter");
+		expect(check.detail).not.toContain("cursor-store-hook");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("an empty CURSOR_HOOKS_FILE makes doctor read the home hook file", async () => {
+	const { root, factory, runtime, env } = await cursorStoreFixture();
+	try {
+		const home = join(root, "fake-home");
+		await mkdir(join(home, ".cursor"), { recursive: true });
+		const command = `bun ${JSON.stringify(join(factory, "scripts", "commit-guard.ts"))} --protocol cursor`;
+		const entry = [{ command, failClosed: true }];
+		await writeFile(
+			join(home, ".cursor", "hooks.json"),
+			JSON.stringify({
+				version: 1,
+				hooks: {
+					beforeShellExecution: entry,
+					beforeMCPExecution: entry,
+					preToolUse: entry,
+				},
+			}),
+		);
+		const program = `
+			import { mutationGuardDoctorCheck } from ${JSON.stringify(join(import.meta.dir, "doctor.ts"))};
+			const input = JSON.parse(process.env.CHECK_INPUT ?? "{}");
+			console.log(JSON.stringify(await mutationGuardDoctorCheck(input)));
+		`;
+		const proc = Bun.spawn(["bun", "-e", program], {
+			stdout: "pipe",
+			stderr: "pipe",
+			env: {
+				...process.env,
+				HOME: home,
+				CHECK_INPUT: JSON.stringify({
+					factoryRoot: factory,
+					runtime,
+					env: { ...env, CURSOR_HOOKS_FILE: "" },
+				}),
+			},
+		});
+		const stdout = await new Response(proc.stdout).text();
+		await proc.exited;
+		expect(JSON.parse(stdout)).toMatchObject({
+			category: "Ready now",
+			ok: true,
+		});
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

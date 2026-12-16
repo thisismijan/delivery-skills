@@ -30,7 +30,7 @@ Environment:
 | `DELIVERY_FACTORY_ROOT` | Installed `_factory` for doctor and gates |
 | `DELIVERY_SKILLS_DIR` | Installed skills directory |
 | `CURSOR_SKILLS_DIR` | Cursor wrapper destination |
-| `CURSOR_AGENT_STORE` | Cloud store install destination, also discovered by multi-host sync when writable and already installed |
+| `CURSOR_AGENT_STORE` | Cloud store install destination, also how doctor finds the mounted store and how multi-host sync discovers it when writable and already installed |
 | `CURSOR_PLUGIN_DIR` | Local Cursor plugin directory (`~/.cursor/plugins/local/delivery`), also discovered by multi-host sync when already installed |
 | `DELIVERY_DESKTOP_SKILLS_DIR` | Desktop skills directory that multi-host sync updates when it already holds an installed runtime manifest |
 | `CLAUDE_SKILLS_DIR` | Claude wrapper destination |

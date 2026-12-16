@@ -86,19 +86,11 @@ export function cursorHooksContainGuard(
 	}
 }
 
-export async function installCursorMutationHook(
+export async function writeCursorHooksFile(
 	hooksPath: string,
+	merged: JsonObject,
 	factoryRoot: string,
-	evidencePath: string,
 ): Promise<void> {
-	const command = cursorHookCommand(factoryRoot);
-	let current: unknown = {};
-	try {
-		current = JSON.parse(await readFile(hooksPath, "utf8")) as unknown;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-	}
-	const merged = mergeCursorMutationHook(current, command);
 	await mkdir(dirname(hooksPath), { recursive: true });
 	try {
 		await copyFile(hooksPath, `${hooksPath}.delivery-backup`);
@@ -115,6 +107,22 @@ export async function installCursorMutationHook(
 	if (!cursorHooksContainGuard(persisted, factoryRoot)) {
 		throw new Error("Cursor mutation hook verification failed");
 	}
+}
+
+export async function installCursorMutationHook(
+	hooksPath: string,
+	factoryRoot: string,
+	evidencePath: string,
+): Promise<void> {
+	const command = cursorHookCommand(factoryRoot);
+	let current: unknown = {};
+	try {
+		current = JSON.parse(await readFile(hooksPath, "utf8")) as unknown;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+	const merged = mergeCursorMutationHook(current, command);
+	await writeCursorHooksFile(hooksPath, merged, factoryRoot);
 	await writeFile(evidencePath, "verified\n");
 }
 
