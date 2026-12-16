@@ -1,11 +1,14 @@
 import { resolve } from "node:path";
+import { z } from "zod";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
+	type AgentSession,
 	type SessionFilter,
 	type SessionProvider,
 	SessionRuntime,
 	aggregateSessions,
 	filterSessions,
+	sanitizeMessage,
 } from "./monitor-types";
 import { renderMonitorHtml } from "./monitor-ui";
 
@@ -30,6 +33,68 @@ const HTML_HEADERS = {
 		"default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
 	"X-Content-Type-Options": "nosniff",
 };
+
+const LOOPBACK_ORIGIN = /^http:\/\/127\.0\.0\.1(:\d+)?$/;
+const MAX_KILL_TARGETS = 500;
+const KillAllBody = z.object({
+	targetIds: z.array(z.string().min(1).max(500)).max(MAX_KILL_TARGETS),
+});
+
+type KillStatus = "stopped" | "skipped" | "failed";
+interface KillResult {
+	id: string;
+	ok: boolean;
+	status: KillStatus;
+	message: string;
+}
+
+async function killSession(
+	providers: readonly SessionProvider[],
+	sessions: readonly AgentSession[],
+	id: string,
+): Promise<KillResult> {
+	const session = sessions.find((candidate) => candidate.id === id);
+	const provider = providers.find((p) => p.id === session?.provider);
+	if (!session) {
+		return { id, ok: false, status: "skipped", message: "Session not found" };
+	}
+	if (!session.capabilities.canKill) {
+		return {
+			id,
+			ok: false,
+			status: "skipped",
+			message: sanitizeMessage(
+				session.capabilities.killReason ?? "Session cannot be killed",
+			),
+		};
+	}
+	if (!provider?.stopSession) {
+		return {
+			id,
+			ok: false,
+			status: "skipped",
+			message: "Provider cannot stop sessions",
+		};
+	}
+	try {
+		const result = await provider.stopSession(id);
+		return {
+			id,
+			ok: result.ok,
+			status: result.ok ? "stopped" : "failed",
+			message: sanitizeMessage(result.message),
+		};
+	} catch (error) {
+		return {
+			id,
+			ok: false,
+			status: "failed",
+			message: sanitizeMessage(
+				error instanceof Error ? error.message : String(error),
+			),
+		};
+	}
+}
 
 const json = (body: unknown, status: number, headers: HeadersInit = {}) =>
 	Response.json(body, { status, headers });
@@ -66,6 +131,66 @@ export function startMonitorServer(options: {
 				return json({ error: "Forbidden host" }, 403);
 			}
 			const url = new URL(request.url);
+			if (request.method === "POST") {
+				const origin = request.headers.get("origin");
+				if (origin !== null && !LOOPBACK_ORIGIN.test(origin)) {
+					return json({ error: "Forbidden origin" }, 403);
+				}
+				const type = request.headers.get("content-type") ?? "";
+				if (type.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+					return json({ error: "Content-Type must be application/json" }, 415);
+				}
+				if (url.pathname === "/api/sessions/kill-all") {
+					let body: unknown;
+					try {
+						body = await request.json();
+					} catch {
+						return json({ error: "Invalid JSON body" }, 400);
+					}
+					const parsed = KillAllBody.safeParse(body);
+					if (!parsed.success) {
+						return json({ error: "Body must be { targetIds: string[] }" }, 400);
+					}
+					const snapshot = await aggregateSessions(providers, now());
+					const results: KillResult[] = [];
+					for (const id of new Set(parsed.data.targetIds)) {
+						results.push(await killSession(providers, snapshot.sessions, id));
+					}
+					const count = (status: KillStatus) =>
+						results.filter((r) => r.status === status).length;
+					return json(
+						{
+							stopped: count("stopped"),
+							skipped: count("skipped"),
+							failed: count("failed"),
+							results,
+						},
+						200,
+						{ "Cache-Control": "no-store" },
+					);
+				}
+				const match = /^\/api\/sessions\/([^/]+)\/kill$/.exec(url.pathname);
+				if (match) {
+					let id: string;
+					try {
+						id = decodeURIComponent(match[1] as string);
+					} catch {
+						return json({ error: "Invalid session id" }, 400);
+					}
+					const snapshot = await aggregateSessions(providers, now());
+					if (!snapshot.sessions.some((session) => session.id === id)) {
+						return json({ error: "Session not found" }, 404);
+					}
+					return json(
+						await killSession(providers, snapshot.sessions, id),
+						200,
+						{
+							"Cache-Control": "no-store",
+						},
+					);
+				}
+				return json({ error: "Not found" }, 404);
+			}
 			if (request.method === "GET" && url.pathname === "/") {
 				return new Response(renderMonitorHtml(), { headers: HTML_HEADERS });
 			}

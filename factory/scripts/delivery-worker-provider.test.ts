@@ -16,6 +16,7 @@ import {
 	parseKeysTable,
 } from "./delivery-worker-provider";
 import type { AgentSession } from "./monitor-types";
+import type { SandboxHost } from "./sandbox-run";
 
 const hasControlChar = (text: string | undefined): boolean =>
 	[...(text ?? "")].some((c) => {
@@ -626,4 +627,148 @@ test("a non-ENOENT workers directory read error returns mode failed with a sanit
 	expect(result.mode).toBe("failed");
 	expect(result.sessions).toEqual([]);
 	expect(result.message).toBeTruthy();
+});
+
+type StopCall = { repoRoot: string; runId: string; key: string };
+
+function stopHarness(
+	reply: { ok: boolean; message: string } = { ok: true, message: "stopped" },
+) {
+	const calls: StopCall[] = [];
+	const stopSandboxWorker = async (
+		repoRoot: string,
+		runId: string,
+		key: string,
+	) => {
+		calls.push({ repoRoot, runId, key });
+		return reply;
+	};
+	return { calls, stopSandboxWorker };
+}
+
+test("stopSession stops only the chosen sandbox worker and writes nothing under .delivery", async () => {
+	const { repoRoot, stateRoot } = repo();
+	seedMixedRun(stateRoot);
+	writeFileSync(join(stateRoot, "sandbox.json"), JSON.stringify(VALID_SANDBOX));
+	const before = snapshotTree(stateRoot);
+	const { calls, stopSandboxWorker } = stopHarness();
+	const provider = createDeliveryWorkerProvider({
+		repoRoot,
+		env: {},
+		stopSandboxWorker,
+	});
+
+	const result = await provider.stopSession?.("delivery:run1:WORK-1");
+
+	expect(result?.ok).toBe(true);
+	expect(calls).toEqual([{ repoRoot, runId: "run1", key: "WORK-1" }]);
+	expect(snapshotTree(stateRoot)).toEqual(before);
+
+	const idle = await provider.stopSession?.("delivery:run1:WORK-2");
+	expect(idle?.ok).toBe(true);
+	expect(calls.map((c) => c.key)).toEqual(["WORK-1", "WORK-2"]);
+});
+
+test("stopSession refuses malformed ids, unsafe run ids, unknown or finished workers, and missing sandbox", async () => {
+	const { repoRoot, stateRoot } = repo();
+	seedMixedRun(stateRoot);
+	writeFileSync(join(stateRoot, "sandbox.json"), JSON.stringify(VALID_SANDBOX));
+	const { calls, stopSandboxWorker } = stopHarness();
+	const provider = createDeliveryWorkerProvider({
+		repoRoot,
+		env: {},
+		stopSandboxWorker,
+	});
+
+	for (const id of [
+		"nope",
+		"delivery:run1",
+		"delivery:run1:WORK-1:extra",
+		"delivery:../etc:WORK-1",
+		"delivery:run1:WORK-9",
+		"delivery:run1:WORK-3",
+		"cloud:run1:WORK-1",
+		"delivery::",
+	]) {
+		const result = await provider.stopSession?.(id);
+		expect(result?.ok).toBe(false);
+		expect(result?.message).toBeTruthy();
+	}
+	expect(calls).toEqual([]);
+
+	rmSync(join(stateRoot, "sandbox.json"));
+	const noSandbox = await provider.stopSession?.("delivery:run1:WORK-1");
+	expect(noSandbox?.ok).toBe(false);
+	writeFileSync(join(stateRoot, "sandbox.json"), "{broken");
+	const broken = await provider.stopSession?.("delivery:run1:WORK-1");
+	expect(broken?.ok).toBe(false);
+	expect(calls).toEqual([]);
+});
+
+test("stopSession reports the injected stop failure and a thrown stop as sanitized not-ok", async () => {
+	const { repoRoot, stateRoot } = repo();
+	seedMixedRun(stateRoot);
+	writeFileSync(join(stateRoot, "sandbox.json"), JSON.stringify(VALID_SANDBOX));
+	const failing = createDeliveryWorkerProvider({
+		repoRoot,
+		env: {},
+		stopSandboxWorker: async () => ({ ok: false, message: "engine said no" }),
+	});
+	expect(await failing.stopSession?.("delivery:run1:WORK-1")).toEqual({
+		ok: false,
+		message: "engine said no",
+	});
+	const throwing = createDeliveryWorkerProvider({
+		repoRoot,
+		env: {},
+		stopSandboxWorker: async () => {
+			throw new Error("boom\nline2");
+		},
+	});
+	const result = await throwing.stopSession?.("delivery:run1:WORK-1");
+	expect(result?.ok).toBe(false);
+	expect(result?.message).toContain("boom");
+	expect(hasControlChar(result?.message)).toBe(false);
+});
+
+test("the default stop path removes the confirmed container through the injected sandbox host and maps outcomes", async () => {
+	const { repoRoot, stateRoot } = repo();
+	seedMixedRun(stateRoot);
+	writeFileSync(join(stateRoot, "sandbox.json"), JSON.stringify(VALID_SANDBOX));
+	const engineCalls: string[][] = [];
+	let code = 0;
+	let enginePath: string | null = "/fake/bin/docker";
+	const sandboxHost: SandboxHost = {
+		which: () => enginePath,
+		engine: (argv) => {
+			engineCalls.push(argv);
+			return { code, stdout: "", stderr: "" };
+		},
+		attached: async () => 0,
+		uid: () => 1000,
+		gid: () => 1000,
+	};
+	const provider = createDeliveryWorkerProvider({
+		repoRoot,
+		env: {},
+		sandboxHost,
+	});
+
+	const stopped = await provider.stopSession?.("delivery:run1:WORK-1");
+	expect(stopped?.ok).toBe(true);
+	expect(engineCalls).toEqual([
+		["/fake/bin/docker", "rm", "--force", "delivery-run1-work-1"],
+	]);
+
+	code = 1;
+	const failed = await provider.stopSession?.("delivery:run1:WORK-1");
+	expect(failed?.ok).toBe(false);
+	expect(failed?.message).toBeTruthy();
+
+	enginePath = null;
+	engineCalls.length = 0;
+	const missing = await provider.stopSession?.("delivery:run1:WORK-1");
+	expect(missing?.ok).toBe(false);
+	expect(missing?.message).toContain("docker");
+	expect(engineCalls).toEqual([]);
 });
