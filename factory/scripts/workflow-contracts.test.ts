@@ -123,6 +123,7 @@ import {
 } from "./skill-size";
 import { loadFixtures, workflowMismatches } from "./trajectory-check";
 import { MAX_DERIVED_ACCEPTANCE_CRITERIA } from "./verdicts";
+import { WORKER_DISPATCH_CHECK_INVOCATION } from "./worker-dispatch";
 import { MAX_ENVELOPE_BYTES, MAX_SUMMARY_BYTES } from "./worker-result-bounds";
 import { WORKER_WATCH_INVOCATION } from "./worker-watch";
 import { WORKTREE_CLOSE_INVOCATION } from "./worktree-close";
@@ -3641,5 +3642,52 @@ describe("skill reference pointers and stage reference floor", () => {
 		}
 		expect(tooSmall).toEqual([]);
 		expect(orphaned).toEqual([]);
+	});
+});
+
+describe("worker dispatch gate documentation", () => {
+	test("the references name the gate, its exits, the no-fallback rule, and the brief fields", () => {
+		const fanOut = autoFanOut();
+		const contract = plain(fanOut);
+		expect(fanOut).toContain('scripts/worker-dispatch.ts" check <repoRoot>');
+		const reference = referenceDocs.replace(/"\$FACTORY_ROOT\/([^"]+)"/g, "$1");
+		expect(reference).toContain(WORKER_DISPATCH_CHECK_INVOCATION);
+		expect(contract).toMatch(/Exit 3 .* capability/);
+		expect(contract).toMatch(/never fall back to serial/i);
+		expect(contract).toMatch(/--host-dispatch/);
+		expect(contract).toMatch(/--workers-dir/);
+		expect(contract).toMatch(/--repo-root/);
+		expect(contract).toMatch(/gate's exit codes are separate/);
+		expect(contract).toMatch(/Exit 1 is a confirmed sandbox that cannot run/);
+		expect(contract).toMatch(/Exit 0 prints a mode/);
+		expect(fanOut).toContain('scripts/sandbox-run.ts" check <repoRoot>');
+		expect(contract).toMatch(
+			/Never fall back to plain worktrees when a sandbox was confirmed/,
+		);
+		const brief = plain(
+			readFileSync(
+				join(ROOT, "..", "skills", "delivery", "reference", "fan-out-brief.md"),
+				"utf8",
+			),
+		);
+		expect(brief).toMatch(/WORKTREE/);
+		expect(brief).toMatch(/JOURNAL/);
+		expect(brief).toMatch(/--host-dispatch/);
+		expect(brief).toMatch(/--workers-dir/);
+		expect(brief).toMatch(/--repo-root/);
+	});
+
+	test("the reference docs place the worker dispatch section and the adapter rule", () => {
+		const capabilities = referenceDocs.indexOf("## Runtime capabilities");
+		const dispatch = referenceDocs.indexOf("## Worker dispatch");
+		const forge = referenceDocs.indexOf("## Forge command");
+		expect(capabilities).toBeGreaterThan(-1);
+		expect(dispatch).toBeGreaterThan(capabilities);
+		expect(forge).toBeGreaterThan(dispatch);
+		const section = plain(referenceDocs.slice(dispatch, forge));
+		expect(section).toMatch(/worker\.dispatch/);
+		expect(section).toMatch(/adapter file/);
+		expect(section).toMatch(/reinstall/);
+		expect(section).toMatch(/VERIFIED_RECONCILIATION_ADAPTERS/);
 	});
 });

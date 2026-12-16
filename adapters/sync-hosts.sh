@@ -100,12 +100,26 @@ done
 manifest_has_adapter() {
   local manifest="$1"
   local expected="$2"
-  [[ -f "$manifest" ]] && grep -Eq "\"adapter\"[[:space:]]*:[[:space:]]*\"${expected}\"" "$manifest"
+  [[ -f "$manifest" ]] && [[ "$(manifest_adapter "$manifest")" == "$expected" ]]
 }
 
+# Only the manifest's own top-level adapter counts. A capability entry can
+# carry a nested adapter name, such as a worker reconciliation adapter.
 manifest_adapter() {
   local manifest="$1"
   [[ -f "$manifest" ]] || return 0
+  if command -v bun >/dev/null 2>&1; then
+    bun -e '
+      const { readFileSync } = require("node:fs");
+      try {
+        const adapter = JSON.parse(readFileSync(process.argv[1], "utf8")).adapter;
+        if (typeof adapter === "string" && /^[a-z0-9][a-z0-9-]*$/.test(adapter)) {
+          console.log(adapter);
+        }
+      } catch {}
+    ' "$manifest"
+    return 0
+  fi
   { grep -Eo '"adapter"[[:space:]]*:[[:space:]]*"[a-z0-9][a-z0-9-]*"' "$manifest" || true; } |
     head -n 1 |
     sed 's/.*"\([^"]*\)"$/\1/'

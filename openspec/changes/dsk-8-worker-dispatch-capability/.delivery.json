@@ -1,0 +1,13 @@
+{
+  "workItemKey": "DSK-8",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/runtime-manifest.ts",
+    "factory/scripts/worker-dispatch.ts",
+    "factory/scripts/brief-lint.ts",
+    "factory/scripts/adapter-contract.ts",
+    "skills/delivery/reference/auto-fan-out.md",
+    "skills/delivery/reference/fan-out-brief.md",
+    "docs/reference.md"
+  ]
+}

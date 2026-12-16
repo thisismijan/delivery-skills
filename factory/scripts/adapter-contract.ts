@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { HOST_ID_PATTERN } from "./runtime-manifest";
+import {
+	HOST_ID_PATTERN,
+	WORKER_DISPATCH_MODES,
+	type WorkerDispatchMode,
+} from "./runtime-manifest";
 
 export const ADAPTER_CAPABILITY_IDS = [
 	"process.run",
@@ -13,9 +17,16 @@ export const ADAPTER_CAPABILITY_IDS = [
 	"usage.read",
 ] as const;
 
-export type AdapterCapabilityId = (typeof ADAPTER_CAPABILITY_IDS)[number];
+export const OPTIONAL_ADAPTER_CAPABILITY_IDS = ["worker.dispatch"] as const;
 
-const CAPABILITY_ID_SET = new Set<string>(ADAPTER_CAPABILITY_IDS);
+export type AdapterCapabilityId =
+	| (typeof ADAPTER_CAPABILITY_IDS)[number]
+	| (typeof OPTIONAL_ADAPTER_CAPABILITY_IDS)[number];
+
+const CAPABILITY_ID_SET = new Set<string>([
+	...ADAPTER_CAPABILITY_IDS,
+	...OPTIONAL_ADAPTER_CAPABILITY_IDS,
+]);
 const MODES = new Set(["native", "provider", "unenforced", "unavailable"]);
 
 export interface AdapterCapability {
@@ -24,6 +35,8 @@ export interface AdapterCapability {
 	mode: string;
 	invocation?: string;
 	provider?: string;
+	dispatch?: WorkerDispatchMode;
+	reconciliation?: { adapter: string };
 }
 
 export interface AdapterManifest {
@@ -43,12 +56,66 @@ export interface GeneratedRuntimeManifest {
 			invocation?: string;
 			provider?: string;
 			enforcement?: "enforced" | "unenforced";
+			dispatch?: WorkerDispatchMode;
+			reconciliation?: { adapter: string };
 		}
 	>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function validateWorkerDispatch(
+	entry: Record<string, unknown>,
+	index: number,
+	errors: string[],
+): void {
+	const at = `capabilities[${index}]`;
+	const hasDispatch = entry.dispatch !== undefined;
+	const hasReconciliation = entry.reconciliation !== undefined;
+	if (entry.id !== "worker.dispatch") {
+		if (hasDispatch) {
+			errors.push(`${at}.dispatch is only valid on worker.dispatch`);
+		}
+		if (hasReconciliation) {
+			errors.push(`${at}.reconciliation is only valid on worker.dispatch`);
+		}
+		return;
+	}
+	if (entry.available !== true) {
+		if (hasDispatch) {
+			errors.push(`${at}.dispatch needs an available worker.dispatch`);
+		}
+		if (hasReconciliation) {
+			errors.push(`${at}.reconciliation needs an available worker.dispatch`);
+		}
+		return;
+	}
+	if (entry.mode !== "native" && entry.mode !== "provider") {
+		errors.push(`${at}.mode must be native or provider for worker.dispatch`);
+	}
+	if (
+		typeof entry.dispatch !== "string" ||
+		!(WORKER_DISPATCH_MODES as readonly string[]).includes(entry.dispatch)
+	) {
+		errors.push(
+			`${at}.dispatch must be one of ${WORKER_DISPATCH_MODES.join(", ")}`,
+		);
+	}
+	if (!hasReconciliation) return;
+	if (entry.dispatch !== "remote-worker") {
+		errors.push(`${at}.reconciliation is only valid on remote-worker dispatch`);
+	}
+	const reconciliation = entry.reconciliation;
+	if (
+		!isRecord(reconciliation) ||
+		Object.keys(reconciliation).some((key) => key !== "adapter") ||
+		typeof reconciliation.adapter !== "string" ||
+		!HOST_ID_PATTERN.test(reconciliation.adapter)
+	) {
+		errors.push(`${at}.reconciliation must be { adapter: <valid host id> }`);
+	}
 }
 
 export function validateAdapterManifest(
@@ -104,6 +171,7 @@ export function validateAdapterManifest(
 		) {
 			errors.push(`capabilities[${index}].provider is not a valid provider id`);
 		}
+		validateWorkerDispatch(entry, index, errors);
 		if (
 			(entry.id === "tracker.item" ||
 				entry.id === "forge.change" ||
@@ -157,6 +225,12 @@ export function adapterRuntimeManifest(
 							`adapter:${manifest.name}:${capability.id}`,
 						...(capability.provider ? { provider: capability.provider } : {}),
 					}
+				: {}),
+			...(available && capability.dispatch !== undefined
+				? { dispatch: capability.dispatch }
+				: {}),
+			...(available && capability.reconciliation !== undefined
+				? { reconciliation: { adapter: capability.reconciliation.adapter } }
 				: {}),
 			...(capability.id === "mutation.guard"
 				? {
