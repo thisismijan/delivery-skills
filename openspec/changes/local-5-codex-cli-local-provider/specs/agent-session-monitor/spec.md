@@ -20,7 +20,12 @@ The `codex-cli` provider SHALL list a rollout log under `<codexDir>/sessions` as
 - **THEN** only the named log is listed
 
 ### Requirement: Unlinked rollout logs are never active
-A rollout log with no matching live `codex` process SHALL NOT appear as an active or killable session.
+A rollout log with no matching live `codex` process SHALL NOT appear as an active or killable session. A `cwd` match SHALL NOT claim a log last updated before the process started (2 s skew allowed), and utility subcommands such as `login` and `mcp-server` are not sessions.
+
+#### Scenario: Process started after an old rollout does not claim it
+- **GIVEN** a finished rollout log and a live `codex` process in the same directory that started after the log was last updated
+- **WHEN** the provider lists sessions
+- **THEN** the old log is not listed and cannot be stopped
 
 #### Scenario: Older rollout without a live process is excluded
 - **GIVEN** a rollout log and no live `codex` process matching it
@@ -28,7 +33,7 @@ A rollout log with no matching live `codex` process SHALL NOT appear as an activ
 - **THEN** the log is not listed and no session has `canKill` true
 
 ### Requirement: Codex CLI session stop
-`stopSession` SHALL accept `codex-cli:<sessionId>`, require a live matched process, stop its process tree, and return the result. It SHALL refuse unknown or dead sessions without killing anything.
+`stopSession` SHALL accept `codex-cli:<sessionId>`, require a live matched process, stop its process tree, and return `{ ok, message }`. It SHALL refuse unknown or dead sessions. The HTTP stop routes and the `Kill` and `Kill All` UI controls belong to LOCAL-2, which calls `stopSession`.
 
 #### Scenario: Stopping a live session stops its process tree
 - **GIVEN** a live matched Codex session
@@ -39,6 +44,14 @@ A rollout log with no matching live `codex` process SHALL NOT appear as an activ
 - **GIVEN** an id that is malformed, unknown, or whose process has exited
 - **WHEN** the operator stops it
 - **THEN** the result is not ok and no process is killed
+
+### Requirement: Cheap repeated refreshes
+Across refreshes the provider SHALL NOT re-read unchanged rollout logs. It SHALL cache log heads by path, mtime, and size, and parse only appended bytes of matched logs, keeping token totals monotonic.
+
+#### Scenario: Unchanged logs are not re-read and appended bytes are parsed incrementally
+- **GIVEN** a matched rollout log already listed once
+- **WHEN** it is listed again unchanged, and then after new events are appended
+- **THEN** the unchanged refresh reuses cached state and the later refresh reflects only the appended events
 
 ### Requirement: Degraded and read-only operation
 The provider SHALL report `absent` when the Codex directory is missing, skip malformed log lines, and only read `.delivery/` data. It SHALL link a session to a delivery worker when the working directory names that worker key.

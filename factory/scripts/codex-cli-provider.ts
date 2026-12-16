@@ -18,6 +18,7 @@ export interface CodexProcess {
 	pid: number;
 	command: string;
 	cwd?: string;
+	startedAtMs?: number;
 }
 
 export interface CodexCliProviderOptions {
@@ -31,6 +32,19 @@ export interface CodexCliProviderOptions {
 }
 
 const PROVIDER_ID = "codex-cli";
+const START_SKEW_MS = 2000;
+const UTILITY_SUBCOMMANDS = new Set([
+	"login",
+	"logout",
+	"mcp",
+	"mcp-server",
+	"app-server",
+	"completion",
+	"help",
+	"--help",
+	"--version",
+	"-V",
+]);
 const HEAD_BYTES = 64 * 1024;
 const TEXT_LIMIT = 160;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/;
@@ -79,7 +93,13 @@ interface RolloutHead {
 	id: string;
 	cwd?: string;
 	mtimeMs: number;
+	size: number;
 }
+
+type HeadCache = Map<
+	string,
+	{ mtimeMs: number; size: number; head: RolloutHead | undefined }
+>;
 
 function parseLine(text: string): Record<string, unknown> | undefined {
 	try {
@@ -97,6 +117,7 @@ function payloadOf(entry: Record<string, unknown>): Record<string, unknown> {
 async function readHead(
 	path: string,
 	mtimeMs: number,
+	size: number,
 ): Promise<RolloutHead | undefined> {
 	let text: string;
 	const handle = await open(path, "r");
@@ -123,11 +144,15 @@ async function readHead(
 	}
 	id ??= UUID_TAIL.exec(path)?.[1];
 	if (!id || !SESSION_ID.test(id)) return undefined;
-	return { path, id, ...(cwd === undefined ? {} : { cwd }), mtimeMs };
+	return { path, id, ...(cwd === undefined ? {} : { cwd }), mtimeMs, size };
 }
 
-async function discoverRollouts(sessionsDir: string): Promise<RolloutHead[]> {
+async function discoverRollouts(
+	sessionsDir: string,
+	cache: HeadCache,
+): Promise<RolloutHead[]> {
 	const found: RolloutHead[] = [];
+	const seen = new Set<string>();
 	const walk = async (dir: string): Promise<void> => {
 		const entries = await readdir(dir, { withFileTypes: true });
 		for (const entry of entries) {
@@ -141,7 +166,24 @@ async function discoverRollouts(sessionsDir: string): Promise<RolloutHead[]> {
 				entry.name.endsWith(".jsonl")
 			) {
 				try {
-					const head = await readHead(path, (await stat(path)).mtimeMs);
+					const info = await stat(path);
+					seen.add(path);
+					const cached = cache.get(path);
+					let head: RolloutHead | undefined;
+					if (
+						cached &&
+						cached.mtimeMs === info.mtimeMs &&
+						cached.size === info.size
+					) {
+						head = cached.head;
+					} else {
+						head = await readHead(path, info.mtimeMs, info.size);
+						cache.set(path, {
+							mtimeMs: info.mtimeMs,
+							size: info.size,
+							head,
+						});
+					}
 					if (head) found.push(head);
 				} catch {
 					// unreadable log: skip
@@ -150,6 +192,7 @@ async function discoverRollouts(sessionsDir: string): Promise<RolloutHead[]> {
 		}
 	};
 	await walk(sessionsDir);
+	for (const path of cache.keys()) if (!seen.has(path)) cache.delete(path);
 	return found;
 }
 
@@ -185,6 +228,8 @@ function matchProcesses(
 		const log = byRecency.find(
 			(candidate) =>
 				!claimedLogs.has(candidate.path) &&
+				(proc.startedAtMs === undefined ||
+					candidate.mtimeMs >= proc.startedAtMs - START_SKEW_MS) &&
 				candidate.cwd !== undefined &&
 				normalizeCwd(candidate.cwd) === cwd,
 		);
@@ -205,12 +250,17 @@ interface Counters {
 
 const ZERO: Counters = { total: 0, input: 0, output: 0, cached: 0 };
 
-interface ParsedRollout {
+interface RolloutState {
 	startedAt?: string;
 	task?: string;
 	activity?: string;
 	tokens?: Counters;
 	malformed: number;
+	byteOffset: number;
+	carry: Counters;
+	previous?: Counters;
+	firstTimestamp?: string;
+	responseTask?: string;
 }
 
 function readCounters(info: unknown): Counters | undefined {
@@ -262,14 +312,11 @@ function toolActivity(payload: Record<string, unknown>): string {
 	return detail ? `Tool ${name}: ${clip(detail, 120)}` : `Tool ${name}`;
 }
 
-function parseRollout(text: string): ParsedRollout {
-	const out: ParsedRollout = { malformed: 0 };
-	let offset: Counters = ZERO;
-	let previous: Counters | undefined;
-	let reported: Counters | undefined;
-	let firstTimestamp: string | undefined;
-	let responseTask: string | undefined;
+function newRolloutState(): RolloutState {
+	return { malformed: 0, byteOffset: 0, carry: ZERO };
+}
 
+function advanceRollout(out: RolloutState, text: string): void {
 	for (const raw of text.split("\n")) {
 		if (raw.trim() === "") continue;
 		const entry = parseLine(raw);
@@ -278,7 +325,7 @@ function parseRollout(text: string): ParsedRollout {
 			continue;
 		}
 		const timestamp = str(entry.timestamp);
-		firstTimestamp ??= timestamp;
+		out.firstTimestamp ??= timestamp;
 		const payload = payloadOf(entry);
 		const type = entry.type;
 		const kind = str(payload.type);
@@ -289,27 +336,27 @@ function parseRollout(text: string): ParsedRollout {
 			if (kind === "token_count") {
 				const current = readCounters(payload.info);
 				if (!current) continue;
-				if (previous && current.total < previous.total) {
-					offset = {
-						total: offset.total + previous.total,
-						input: offset.input + previous.input,
-						output: offset.output + previous.output,
-						cached: offset.cached + previous.cached,
+				if (out.previous && current.total < out.previous.total) {
+					out.carry = {
+						total: out.carry.total + out.previous.total,
+						input: out.carry.input + out.previous.input,
+						output: out.carry.output + out.previous.output,
+						cached: out.carry.cached + out.previous.cached,
 					};
 				}
-				previous = current;
+				out.previous = current;
 				const next = {
-					total: offset.total + current.total,
-					input: offset.input + current.input,
-					output: offset.output + current.output,
-					cached: offset.cached + current.cached,
+					total: out.carry.total + current.total,
+					input: out.carry.input + current.input,
+					output: out.carry.output + current.output,
+					cached: out.carry.cached + current.cached,
 				};
-				reported = reported
+				out.tokens = out.tokens
 					? {
-							total: Math.max(reported.total, next.total),
-							input: Math.max(reported.input, next.input),
-							output: Math.max(reported.output, next.output),
-							cached: Math.max(reported.cached, next.cached),
+							total: Math.max(out.tokens.total, next.total),
+							input: Math.max(out.tokens.input, next.input),
+							output: Math.max(out.tokens.output, next.output),
+							cached: Math.max(out.tokens.cached, next.cached),
 						}
 					: next;
 			} else if (kind === "user_message") {
@@ -332,7 +379,7 @@ function parseRollout(text: string): ParsedRollout {
 				const message = textOf(payload.content);
 				if (payload.role === "user") {
 					if (message && !INJECTED_CONTEXT.test(message)) {
-						responseTask ??= clip(message);
+						out.responseTask ??= clip(message);
 					}
 				} else if (payload.role === "assistant" && message) {
 					out.activity = `Assistant: ${clip(message, 120)}`;
@@ -348,10 +395,6 @@ function parseRollout(text: string): ParsedRollout {
 			}
 		}
 	}
-	out.task ??= responseTask;
-	out.startedAt ??= firstTimestamp;
-	if (reported) out.tokens = reported;
-	return out;
 }
 
 interface WorkerLink {
@@ -458,6 +501,18 @@ export function isCodexCommand(command: string): boolean {
 	return false;
 }
 
+export function isUtilityCodexCommand(command: string): boolean {
+	const tokens = command.trim().split(/\s+/);
+	const first = tokens[0] ?? "";
+	const start = /^(node|bun)(js)?$/.test(basename(first)) ? 2 : 1;
+	const args = tokens.slice(start).filter((token) => !token.startsWith("-"));
+	const flags = tokens.slice(start).filter((token) => token.startsWith("-"));
+	return (
+		(args[0] !== undefined && UTILITY_SUBCOMMANDS.has(args[0])) ||
+		flags.some((flag) => UTILITY_SUBCOMMANDS.has(flag))
+	);
+}
+
 async function run(argv: string[]): Promise<string> {
 	const child = Bun.spawn(argv, { stdout: "pipe", stderr: "ignore" });
 	const out = await new Response(child.stdout).text();
@@ -465,28 +520,50 @@ async function run(argv: string[]): Promise<string> {
 	return out;
 }
 
-async function psTable(): Promise<
-	Array<{ pid: number; ppid: number; command: string }>
-> {
-	const text = await run(["ps", "-eo", "pid=,ppid=,args="]);
-	const rows: Array<{ pid: number; ppid: number; command: string }> = [];
+export function parseElapsed(text: string): number | undefined {
+	const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(text);
+	if (!match) return undefined;
+	const [, days, hours, minutes, seconds] = match;
+	return (
+		Number(days ?? 0) * 86_400 +
+		Number(hours ?? 0) * 3600 +
+		Number(minutes) * 60 +
+		Number(seconds)
+	);
+}
+
+interface PsRow {
+	pid: number;
+	ppid: number;
+	command: string;
+	elapsedSeconds?: number;
+}
+
+async function psTable(): Promise<PsRow[]> {
+	const text = await run(["ps", "-eo", "pid=,ppid=,etime=,args="]);
+	const rows: PsRow[] = [];
 	for (const row of text.split("\n")) {
-		const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(row);
+		const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(row);
 		if (match) {
+			const elapsedSeconds = parseElapsed(match[3] as string);
 			rows.push({
 				pid: Number(match[1]),
 				ppid: Number(match[2]),
-				command: match[3] as string,
+				command: match[4] as string,
+				...(elapsedSeconds === undefined ? {} : { elapsedSeconds }),
 			});
 		}
 	}
 	return rows;
 }
 
-async function defaultListProcesses(): Promise<CodexProcess[]> {
+export async function defaultListProcesses(): Promise<CodexProcess[]> {
 	const rows = await psTable();
 	const codex = rows.filter(
-		(row) => row.pid !== process.pid && isCodexCommand(row.command),
+		(row) =>
+			row.pid !== process.pid &&
+			isCodexCommand(row.command) &&
+			!isUtilityCodexCommand(row.command),
 	);
 	const codexPids = new Set(codex.map((row) => row.pid));
 	const roots = codex.filter((row) => !codexPids.has(row.ppid));
@@ -502,6 +579,9 @@ async function defaultListProcesses(): Promise<CodexProcess[]> {
 				pid: row.pid,
 				command: row.command,
 				...(cwd === undefined ? {} : { cwd }),
+				...(row.elapsedSeconds === undefined
+					? {}
+					: { startedAtMs: Date.now() - row.elapsedSeconds * 1000 }),
 			};
 		}),
 	);
@@ -570,12 +650,45 @@ export function createCodexCliProvider(
 	const listProcesses = options.listProcesses ?? defaultListProcesses;
 	const killProcessTree = options.killProcessTree ?? defaultKillProcessTree;
 
+	const headCache: HeadCache = new Map();
+	const stateCache = new Map<string, RolloutState>();
+
+	async function stateFor(path: string): Promise<RolloutState> {
+		let state = stateCache.get(path);
+		const size = (await stat(path)).size;
+		if (!state || size < state.byteOffset) {
+			state = newRolloutState();
+			stateCache.set(path, state);
+		}
+		if (size > state.byteOffset) {
+			const handle = await open(path, "r");
+			try {
+				const buffer = Buffer.alloc(size - state.byteOffset);
+				const { bytesRead } = await handle.read(
+					buffer,
+					0,
+					buffer.length,
+					state.byteOffset,
+				);
+				const chunk = buffer.subarray(0, bytesRead);
+				const end = chunk.lastIndexOf(0x0a);
+				if (end >= 0) {
+					advanceRollout(state, chunk.subarray(0, end + 1).toString("utf8"));
+					state.byteOffset += end + 1;
+				}
+			} finally {
+				await handle.close();
+			}
+		}
+		return state;
+	}
+
 	async function collect() {
 		const dir = codexDir();
 		if (!existsSync(dir)) return { mode: "absent" as const, matches: [] };
 		let logs: RolloutHead[];
 		try {
-			logs = await discoverRollouts(join(dir, "sessions"));
+			logs = await discoverRollouts(join(dir, "sessions"), headCache);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
 				return { mode: "available" as const, matches: [] };
@@ -630,15 +743,17 @@ export function createCodexCliProvider(
 			let malformed = 0;
 
 			for (const { log, proc } of found.matches) {
-				let parsed: ParsedRollout;
+				let parsed: RolloutState;
 				try {
-					parsed = parseRollout(await readFile(log.path, "utf8"));
+					parsed = await stateFor(log.path);
 				} catch (error) {
 					warnings.push(`Skipped session ${log.id}: ${reasonOf(error)}`);
 					continue;
 				}
 				malformed += parsed.malformed;
-				const startedMs = Date.parse(parsed.startedAt ?? "");
+				const startedMs = Date.parse(
+					parsed.startedAt ?? parsed.firstTimestamp ?? "",
+				);
 				const started = Number.isNaN(startedMs) ? log.mtimeMs : startedMs;
 				const idleMinutes = Math.max(
 					0,
@@ -659,7 +774,7 @@ export function createCodexCliProvider(
 						0,
 						Math.floor((now.getTime() - started) / 1000),
 					),
-					task: parsed.task ?? "Codex session",
+					task: parsed.task ?? parsed.responseTask ?? "Codex session",
 					currentActivity: parsed.activity ?? "Waiting for first event",
 					tokens: counters
 						? {
@@ -677,6 +792,10 @@ export function createCodexCliProvider(
 					},
 					...(delivery === undefined ? {} : { delivery }),
 				});
+			}
+			const live = new Set(found.matches.map((entry) => entry.log.path));
+			for (const path of stateCache.keys()) {
+				if (!live.has(path)) stateCache.delete(path);
 			}
 			if (malformed > 0) {
 				warnings.push(`Skipped ${malformed} malformed rollout log line(s)`);

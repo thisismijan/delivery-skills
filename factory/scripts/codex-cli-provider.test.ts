@@ -16,6 +16,8 @@ import {
 	createCodexCliProvider,
 	defaultKillProcessTree,
 	isCodexCommand,
+	isUtilityCodexCommand,
+	parseElapsed,
 } from "./codex-cli-provider";
 import { aggregateSessions } from "./monitor-types";
 
@@ -580,15 +582,175 @@ test("Codex CLI processes are recognised and other commands are not", () => {
 	expect(isCodexCommand("")).toBe(false);
 });
 
-test("Default process-tree stop ends a real parent and its child", async () => {
-	const child = Bun.spawn(["bash", "-c", "sleep 60 & sleep 60"], {
-		stdout: "ignore",
+test("Default process-tree stop ends a real parent and its grandchild", async () => {
+	const child = Bun.spawn(["bash", "-c", "sleep 60 & echo $!; wait"], {
+		stdout: "pipe",
 		stderr: "ignore",
 	});
-	await Bun.sleep(200);
-	const result = await defaultKillProcessTree(child.pid);
-	expect(result.ok).toBe(true);
-	await child.exited;
-	expect(child.killed || child.exitCode !== 0 || child.signalCode).toBeTruthy();
-	expect((await defaultKillProcessTree(1)).ok).toBe(false);
+	let grandchild = 0;
+	try {
+		const reader = child.stdout.getReader();
+		const first = await reader.read();
+		grandchild = Number(new TextDecoder().decode(first.value).trim());
+		expect(Number.isInteger(grandchild) && grandchild > 1).toBe(true);
+		const isAlive = (pid: number) => {
+			try {
+				process.kill(pid, 0);
+				return true;
+			} catch {
+				return false;
+			}
+		};
+		expect(isAlive(child.pid)).toBe(true);
+		expect(isAlive(grandchild)).toBe(true);
+		const result = await defaultKillProcessTree(child.pid);
+		expect(result.ok).toBe(true);
+		await child.exited;
+		for (let i = 0; i < 20 && isAlive(grandchild); i++) await Bun.sleep(50);
+		expect(isAlive(child.pid)).toBe(false);
+		expect(isAlive(grandchild)).toBe(false);
+		expect((await defaultKillProcessTree(1)).ok).toBe(false);
+	} finally {
+		for (const pid of [grandchild, child.pid]) {
+			if (pid > 1) {
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// already gone
+				}
+			}
+		}
+	}
+});
+
+test("A process started after an old rollout does not claim it by cwd", async () => {
+	const codexDir = tmp("codex-home-");
+	rollout(
+		codexDir,
+		SID_A,
+		[meta(SID_A, WORK, minutesAgo(600)), userMsg("old finished")],
+		minutesAgo(500),
+		"2026/12/15",
+	);
+	const fresh = {
+		...codexProc(5),
+		startedAtMs: minutesAgo(1).getTime(),
+	};
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [fresh],
+	});
+	expect((await provider.listSessions(NOW)).sessions).toEqual([]);
+	expect((await provider.stopSession?.(`codex-cli:${SID_A}`))?.ok).toBe(false);
+
+	const owner = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{ ...codexProc(5), startedAtMs: minutesAgo(501).getTime() },
+		],
+	});
+	expect((await owner.listSessions(NOW)).sessions).toHaveLength(1);
+
+	const byId = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{
+				...codexProc(5, "/x", `resume ${SID_A}`),
+				startedAtMs: minutesAgo(1).getTime(),
+			},
+		],
+	});
+	expect((await byId.listSessions(NOW)).sessions).toHaveLength(1);
+});
+
+test("Utility codex subcommands are not sessions and elapsed time parses", () => {
+	for (const cmd of [
+		"codex login",
+		"codex mcp-server",
+		"/usr/bin/codex app-server",
+		"codex --version",
+		"node /x/@openai/codex/bin/codex.js login",
+	]) {
+		expect(isUtilityCodexCommand(cmd)).toBe(true);
+	}
+	for (const cmd of [
+		"codex",
+		"codex exec fix it",
+		"codex resume abc",
+		"codex -m o3 hello",
+	]) {
+		expect(isUtilityCodexCommand(cmd)).toBe(false);
+	}
+	expect(parseElapsed("00:05")).toBe(5);
+	expect(parseElapsed("01:02:03")).toBe(3723);
+	expect(parseElapsed("2-01:00:00")).toBe(2 * 86400 + 3600);
+	expect(parseElapsed("junk")).toBeUndefined();
+});
+
+test("Unchanged rollouts are not re-read and appended bytes are parsed incrementally", async () => {
+	const codexDir = tmp("codex-home-");
+	const path = rollout(
+		codexDir,
+		SID_A,
+		[
+			meta(SID_A, WORK, minutesAgo(30)),
+			userMsg("first task"),
+			tokens(1000, 800, 200, 0),
+		],
+		minutesAgo(1),
+	);
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [codexProc(1)],
+	});
+	const first = (await provider.listSessions(NOW)).sessions[0];
+	expect(first?.task).toBe("first task");
+
+	// Same size and mtime with different bytes: a cache hit must not re-read.
+	const original = readFileSync(path, "utf8");
+	writeFileSync(path, original.replace("first task", "FIRST TASK"));
+	utimesSync(path, minutesAgo(1), minutesAgo(1));
+	expect(statSync(path).size).toBe(Buffer.byteLength(original));
+	const cached = (await provider.listSessions(NOW)).sessions[0];
+	expect(cached?.task).toBe("first task");
+
+	// Appending (including a split final line) only adds the new events.
+	const appended = `${tokens(300, 250, 50, 0)}\n${line("event_msg", { type: "task_complete" })}`;
+	writeFileSync(
+		path,
+		original.replace("first task", "first task") + appended.slice(0, 40),
+	);
+	utimesSync(path, minutesAgo(1), minutesAgo(1));
+	const partial = (await provider.listSessions(NOW)).sessions[0];
+	expect(partial?.tokens).toMatchObject({ totalTokens: 1000 });
+
+	writeFileSync(path, `${original}${appended}\n`);
+	utimesSync(path, minutesAgo(1), minutesAgo(1));
+	const grown = (await provider.listSessions(NOW)).sessions[0];
+	expect(grown?.task).toBe("first task");
+	expect(grown?.tokens).toMatchObject({ available: true, totalTokens: 1300 });
+	expect(grown?.currentActivity.toLowerCase()).toContain("complete");
+});
+
+test("Rollout heads are cached by path, mtime and size", async () => {
+	const codexDir = tmp("codex-home-");
+	const path = rollout(
+		codexDir,
+		SID_A,
+		[meta(SID_A, "/work/app", minutesAgo(5)), userMsg("t")],
+		minutesAgo(1),
+	);
+	const provider = createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [codexProc(1, "/work/app")],
+	});
+	expect((await provider.listSessions(NOW)).sessions).toHaveLength(1);
+	writeFileSync(
+		path,
+		readFileSync(path, "utf8").replace("/work/app", "/work/xyz"),
+	);
+	utimesSync(path, minutesAgo(1), minutesAgo(1));
+	expect((await provider.listSessions(NOW)).sessions).toHaveLength(1);
+	utimesSync(path, minutesAgo(0.5), minutesAgo(0.5));
+	expect((await provider.listSessions(NOW)).sessions).toEqual([]);
 });
