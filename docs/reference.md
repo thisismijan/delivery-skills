@@ -314,6 +314,21 @@ within the requested tier without moving candidates across tiers or promoting
 `DELIVERY_HOST`, or `runtime-manifest.json`'s `adapter`),
 `.delivery/routing/model-inventory.<host>.json` is preferred and falls back to
 un-scoped `.delivery/routing/model-inventory.json` when absent.
+A host that advertises exactly one model (one distinct id) is handled
+without extra setup. When that model is a live frontier model it resolves both
+`frontier` and `standard`, and `/delivery doctor` reports model tier coverage as
+ready with a `single-model inventory: <id> covers frontier and standard` note.
+When it is a standard model (a catalogue entry or a family pattern match) or a
+fast catalogue model, `frontier` (and `standard` for a fast model) fails closed.
+The error and the doctor check name the model and its tier, state that the
+frontier safety floor is never lowered, and tell the operator to advertise a
+frontier model on the host and record it in the host model inventory, instead
+of suggesting `map` or `DELIVERY_FRONTIER_MODEL`.
+Explicit overrides stay an operator-owned choice: when an override covers the
+frontier tier on a single standard or fast model, the doctor keeps its earlier
+generic text and adds no single-model note. Multi-model inventories and
+failures for single ids the catalogue cannot classify keep their existing
+messages.
 `/code-review-max` asks for the first live, advertised standard model from a
 different family than the usual one. When there is one, exactly one lens runs on
 it instead of the usual model, so the lens count and cost stay the same. When
