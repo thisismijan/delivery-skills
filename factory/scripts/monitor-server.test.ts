@@ -227,6 +227,7 @@ test("the default delivery provider serves workers from the state root", async (
 		"delivery",
 		"cursor-cloud",
 		"claude-code",
+		"codex-cli",
 	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",

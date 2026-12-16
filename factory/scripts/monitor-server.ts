@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createClaudeCodeProvider } from "./claude-code-provider";
+import { createCodexCliProvider } from "./codex-cli-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
@@ -124,6 +125,12 @@ export function startMonitorServer(options: {
 		}),
 		createCursorCloudProvider(),
 		createClaudeCodeProvider({
+			repoRoot: options.repoRoot,
+			...(options.stateRoot === undefined
+				? {}
+				: { stateRoot: options.stateRoot }),
+		}),
+		createCodexCliProvider({
 			repoRoot: options.repoRoot,
 			...(options.stateRoot === undefined
 				? {}
