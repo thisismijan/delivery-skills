@@ -209,13 +209,24 @@ test("the default delivery provider serves workers from the state root", async (
 			],
 		}),
 	);
-	const handle = startMonitorServer({ repoRoot, port: 0, now: () => NOW });
-	handles.push(handle);
-	const snapshot = MonitorSnapshot.parse(
-		await (await fetch(`${handle.url}/api/sessions?runId=run1`)).json(),
-	);
+	const savedKey = process.env.CURSOR_API_KEY;
+	// biome-ignore lint/performance/noDelete: unset env var must be truly absent
+	delete process.env.CURSOR_API_KEY;
+	let snapshot: MonitorSnapshot;
+	try {
+		const handle = startMonitorServer({ repoRoot, port: 0, now: () => NOW });
+		handles.push(handle);
+		snapshot = MonitorSnapshot.parse(
+			await (await fetch(`${handle.url}/api/sessions?runId=run1`)).json(),
+		);
+	} finally {
+		if (savedKey !== undefined) process.env.CURSOR_API_KEY = savedKey;
+	}
 	expect(snapshot.sessions.map((s) => s.id)).toEqual(["delivery:run1:WORK-1"]);
-	expect(snapshot.providers.map((p) => p.provider)).toEqual(["delivery"]);
+	expect(snapshot.providers.map((p) => p.provider)).toEqual([
+		"delivery",
+		"cursor-cloud",
+	]);
 	expect(createDeliveryWorkerProvider({ repoRoot, env: {} }).id).toBe(
 		"delivery",
 	);

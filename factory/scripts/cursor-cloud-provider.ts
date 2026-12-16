@@ -1,0 +1,372 @@
+import {
+	type AgentSession,
+	type SessionProvider,
+	type SessionStatus,
+	type SessionTokenUsage,
+	sanitizeMessage,
+} from "./monitor-types";
+
+export interface CursorCloudProviderOptions {
+	env?: Record<string, string | undefined>;
+	apiBaseUrl?: string;
+	fetchFn?: typeof fetch;
+	timeoutMs?: number;
+	usageTimeoutMs?: number;
+}
+
+const PROVIDER_ID = "cursor-cloud";
+const ID_PREFIX = `${PROVIDER_ID}:`;
+const DEFAULT_API_BASE_URL = "https://api.cursor.com";
+const DEFAULT_TIMEOUT_MS = 10_000;
+const MAX_USAGE_LOOKUPS = 25;
+const MAX_PAGES = 5;
+const DEFAULT_USAGE_TIMEOUT_MS = 1500;
+const NO_KEY_MESSAGE = "CURSOR_API_KEY is not set";
+const FEATURE_UNAVAILABLE_REASON =
+	"Token usage unavailable for this plan (feature_unavailable)";
+const NOT_REPORTED_REASON = "Token usage not reported for this agent";
+
+const ACTIVE_STATUSES = new Set(["running", "creating", "pending", "queued"]);
+const IDLE_STATUSES = new Set(["idle", "waiting"]);
+const FINISHED_STATUSES = new Set([
+	"finished",
+	"stopped",
+	"failed",
+	"expired",
+	"error",
+	"cancelled",
+	"canceled",
+]);
+
+type Json = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is Json =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+const str = (value: unknown): string | undefined =>
+	typeof value === "string" && value.trim() !== "" ? value.trim() : undefined;
+
+const num = (value: unknown): number | undefined =>
+	typeof value === "number" && Number.isFinite(value) && value >= 0
+		? value
+		: undefined;
+
+function makeScrubber(key: string) {
+	const secrets = [
+		`Basic ${Buffer.from(`${key}:`).toString("base64")}`,
+		Buffer.from(`${key}:`).toString("base64"),
+		Buffer.from(key).toString("base64"),
+		encodeURIComponent(key),
+		key,
+	].filter((secret, i, all) => secret !== "" && all.indexOf(secret) === i);
+	return (raw: string): string => {
+		let text = raw;
+		for (const secret of secrets) text = text.split(secret).join("[redacted]");
+		text = text.replace(/Basic\s+[A-Za-z0-9+/=_-]{8,}/gi, "Basic [redacted]");
+		return sanitizeMessage(text);
+	};
+}
+
+function tokensFrom(source: unknown): SessionTokenUsage | undefined {
+	if (!isRecord(source)) return undefined;
+	const nested = [source.usage, source.tokenUsage, source.tokens].find(
+		isRecord,
+	);
+	const usage = nested ?? source;
+	const input = num(usage.inputTokens);
+	const output = num(usage.outputTokens);
+	const cacheRead = num(usage.cacheReadTokens);
+	const cacheWrite = num(usage.cacheWriteTokens);
+	const total =
+		num(usage.totalTokens) ??
+		(input === undefined && output === undefined
+			? undefined
+			: (input ?? 0) + (output ?? 0));
+	if (total === undefined) return undefined;
+	return {
+		available: true,
+		totalTokens: total,
+		...(input === undefined ? {} : { inputTokens: input }),
+		...(output === undefined ? {} : { outputTokens: output }),
+		...(cacheRead === undefined ? {} : { cacheReadTokens: cacheRead }),
+		...(cacheWrite === undefined ? {} : { cacheWriteTokens: cacheWrite }),
+	};
+}
+
+function mapStatus(raw: string | undefined): SessionStatus {
+	const status = raw?.toLowerCase() ?? "";
+	if (FINISHED_STATUSES.has(status)) return "finished";
+	if (IDLE_STATUSES.has(status)) return "idle";
+	if (ACTIVE_STATUSES.has(status)) return "active";
+	return "active";
+}
+
+function taskOf(agent: Json, id: string): string {
+	const prompt = agent.prompt;
+	return (
+		str(agent.name) ??
+		str(agent.summary) ??
+		str(prompt) ??
+		(isRecord(prompt) ? str(prompt.text) : undefined) ??
+		id
+	);
+}
+
+function activityOf(agent: Json, rawStatus: string | undefined): string {
+	const target = isRecord(agent.target) ? agent.target : {};
+	const branch = str(target.branchName);
+	const pr = str(target.prUrl);
+	const summary = str(agent.summary);
+	const where = [
+		branch === undefined ? undefined : `branch ${branch}`,
+		pr === undefined ? undefined : `PR ${pr}`,
+	].filter((part) => part !== undefined);
+	return [
+		rawStatus ?? "unknown",
+		summary === undefined ? undefined : `- ${summary}`,
+		where.length === 0 ? undefined : `(${where.join(", ")})`,
+	]
+		.filter((part) => part !== undefined)
+		.join(" ");
+}
+
+export function createCursorCloudProvider(
+	options: CursorCloudProviderOptions = {},
+): SessionProvider {
+	const baseUrl = (options.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(
+		/\/+$/,
+		"",
+	);
+	const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const usageTimeoutMs =
+		options.usageTimeoutMs ?? Math.min(timeoutMs, DEFAULT_USAGE_TIMEOUT_MS);
+	const readKey = () =>
+		(options.env ?? process.env).CURSOR_API_KEY?.trim() ?? "";
+
+	const request = (
+		key: string,
+		path: string,
+		method: "GET" | "POST",
+		signal: AbortSignal = AbortSignal.timeout(timeoutMs),
+	): Promise<Response> =>
+		(options.fetchFn ?? fetch)(`${baseUrl}${path}`, {
+			method,
+			headers: {
+				Authorization: `Basic ${Buffer.from(`${key}:`).toString("base64")}`,
+				Accept: "application/json",
+			},
+			signal,
+		});
+
+	async function lookupUsage(
+		key: string,
+		id: string,
+		signal: AbortSignal,
+	): Promise<{ tokens: SessionTokenUsage; featureUnavailable: boolean }> {
+		const unavailable = (reason: string, featureUnavailable = false) => ({
+			tokens: { available: false as const, reason },
+			featureUnavailable,
+		});
+		try {
+			const res = await request(
+				key,
+				`/v0/agents/${encodeURIComponent(id)}/usage`,
+				"GET",
+				signal,
+			);
+			const text = await res.text();
+			if (res.status === 403 && text.includes("feature_unavailable")) {
+				return unavailable(FEATURE_UNAVAILABLE_REASON, true);
+			}
+			if (!res.ok) return unavailable(NOT_REPORTED_REASON);
+			return {
+				tokens: tokensFrom(JSON.parse(text)) ?? {
+					available: false,
+					reason: NOT_REPORTED_REASON,
+				},
+				featureUnavailable: false,
+			};
+		} catch {
+			return unavailable(NOT_REPORTED_REASON);
+		}
+	}
+
+	return {
+		id: PROVIDER_ID,
+		async listSessions(now) {
+			const key = readKey();
+			if (key === "") {
+				return { mode: "absent", message: NO_KEY_MESSAGE, sessions: [] };
+			}
+			const scrub = makeScrubber(key);
+			try {
+				const agents: unknown[] = [];
+				const seen = new Set<string>();
+				let cursor: string | undefined;
+				let warning: string | undefined;
+				for (let page = 0; page < MAX_PAGES; page++) {
+					const path =
+						cursor === undefined
+							? "/v0/agents"
+							: `/v0/agents?cursor=${encodeURIComponent(cursor)}`;
+					const res = await request(key, path, "GET");
+					if (!res.ok) {
+						if (page > 0) {
+							warning = scrub(
+								`Cursor API page ${page + 1} failed (HTTP ${res.status}); showing partial results`,
+							);
+							break;
+						}
+						return {
+							mode: "failed",
+							message: scrub(
+								res.status === 401 || res.status === 403
+									? `Cursor API rejected the credentials (HTTP ${res.status})`
+									: `Cursor API request failed (HTTP ${res.status})`,
+							),
+							sessions: [],
+						};
+					}
+					const body: unknown = await res.json();
+					const pageAgents = isRecord(body) ? body.agents : undefined;
+					if (!Array.isArray(pageAgents)) {
+						if (page > 0) break;
+						return {
+							mode: "failed",
+							message: "Cursor API returned an unexpected agents payload",
+							sessions: [],
+						};
+					}
+					agents.push(...pageAgents);
+					const next = isRecord(body) ? str(body.nextCursor) : undefined;
+					if (next === undefined || seen.has(next)) break;
+					seen.add(next);
+					cursor = next;
+				}
+
+				const rows: {
+					entry: Json;
+					id: string;
+					rawStatus: string | undefined;
+					status: SessionStatus;
+					tokens: SessionTokenUsage | undefined;
+				}[] = [];
+				for (const entry of agents) {
+					if (!isRecord(entry)) continue;
+					const id = str(entry.id);
+					if (id === undefined) continue;
+					const rawStatus = str(entry.status);
+					rows.push({
+						entry,
+						id,
+						rawStatus,
+						status: mapStatus(rawStatus),
+						tokens: tokensFrom(entry),
+					});
+				}
+
+				const lookups = rows
+					.filter(
+						(row) => row.tokens === undefined && row.status !== "finished",
+					)
+					.slice(0, MAX_USAGE_LOOKUPS);
+				if (lookups.length > 0) {
+					const controller = new AbortController();
+					const timer = setTimeout(() => controller.abort(), usageTimeoutMs);
+					try {
+						const results = await Promise.all(
+							lookups.map((row) => lookupUsage(key, row.id, controller.signal)),
+						);
+						lookups.forEach((row, i) => {
+							row.tokens = results[i]?.tokens;
+						});
+					} finally {
+						clearTimeout(timer);
+					}
+				}
+
+				const sessions: AgentSession[] = rows.map((row) => {
+					const { entry, id, rawStatus, status } = row;
+					const tokens: SessionTokenUsage = row.tokens ?? {
+						available: false,
+						reason: NOT_REPORTED_REASON,
+					};
+					const startedMs = Date.parse(str(entry.createdAt) ?? "");
+					const start = Number.isNaN(startedMs) ? now.getTime() : startedMs;
+					const endMs = Date.parse(
+						str(entry.finishedAt) ?? str(entry.updatedAt) ?? "",
+					);
+					const end =
+						status === "finished" && !Number.isNaN(endMs)
+							? endMs
+							: now.getTime();
+					return {
+						id: `${ID_PREFIX}${id}`,
+						provider: PROVIDER_ID,
+						runtime: "cloud",
+						status,
+						startedAt: new Date(start).toISOString(),
+						durationSeconds: Math.max(0, Math.floor((end - start) / 1000)),
+						task: scrub(taskOf(entry, id)),
+						currentActivity: scrub(activityOf(entry, rawStatus)),
+						tokens,
+						capabilities: {
+							canKill: status !== "finished",
+							...(status === "finished"
+								? { killReason: "Agent has already finished" }
+								: {}),
+							hasTokens: tokens.available,
+							hasLiveActivity: true,
+						},
+					};
+				});
+				if (warning !== undefined) {
+					return { mode: "available", message: warning, sessions };
+				}
+				return { mode: "available", sessions };
+			} catch (error) {
+				return {
+					mode: "failed",
+					message: scrub(
+						error instanceof Error ? error.message : String(error),
+					),
+					sessions: [],
+				};
+			}
+		},
+		async stopSession(sessionId) {
+			const key = readKey();
+			if (key === "") return { ok: false, message: NO_KEY_MESSAGE };
+			const agentId = sessionId.startsWith(ID_PREFIX)
+				? sessionId.slice(ID_PREFIX.length)
+				: "";
+			if (agentId === "") {
+				return {
+					ok: false,
+					message: "Not a Cursor Cloud Agent session id",
+				};
+			}
+			const scrub = makeScrubber(key);
+			try {
+				const res = await request(
+					key,
+					`/v0/agents/${encodeURIComponent(agentId)}/stop`,
+					"POST",
+				);
+				return res.ok
+					? { ok: true, message: `Stop requested for ${scrub(agentId)}` }
+					: {
+							ok: false,
+							message: scrub(`Cursor API stop failed (HTTP ${res.status})`),
+						};
+			} catch (error) {
+				return {
+					ok: false,
+					message: scrub(
+						error instanceof Error ? error.message : String(error),
+					),
+				};
+			}
+		},
+	};
+}

@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { z } from "zod";
+import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
 	type AgentSession,
@@ -120,6 +121,7 @@ export function startMonitorServer(options: {
 				? {}
 				: { stateRoot: options.stateRoot }),
 		}),
+		createCursorCloudProvider(),
 	];
 	const now = options.now ?? (() => new Date());
 
