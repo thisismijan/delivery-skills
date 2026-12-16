@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { z } from "zod";
+import { createClaudeCodeProvider } from "./claude-code-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
@@ -122,6 +123,12 @@ export function startMonitorServer(options: {
 				: { stateRoot: options.stateRoot }),
 		}),
 		createCursorCloudProvider(),
+		createClaudeCodeProvider({
+			repoRoot: options.repoRoot,
+			...(options.stateRoot === undefined
+				? {}
+				: { stateRoot: options.stateRoot }),
+		}),
 	];
 	const now = options.now ?? (() => new Date());
 
