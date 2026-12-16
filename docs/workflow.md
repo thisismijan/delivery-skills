@@ -346,6 +346,20 @@ Say "just tell me" or "stop" at any point. It records how each question went
 under `.review/`, and release readiness shows that for the same head. It is
 never a gate: it changes no verdict, ticket, or ledger entry.
 
+## Visual views of a run
+
+When your host can show a visual artifact, ask for run status, a code review,
+or a release readiness brief as a view instead of a long message. The view is
+built from `scripts/view-export.ts`, a read-only command that prints a
+schema-checked snapshot from `.delivery/` and `.review/` and writes nothing.
+The files stay the source of truth: a view never records an approval, never
+changes a ticket, and is rebuilt from the command after anything changes.
+
+Evidence that is missing, stale (for an older head), or malformed is shown that
+way, and its verdict stays empty. The view never fills a verdict from memory,
+and the command exits 3 so a script cannot read an incomplete snapshot as a
+pass. The command and its exit codes are in [reference.md](reference.md#structured-view-exports).
+
 ## Host difference
 
 - **Claude Code:** mutating stages run after the adapter verifies its
