@@ -1,0 +1,10 @@
+{
+  "workItemKey": "DSK-5",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "adapters/sync-hosts.sh",
+    "factory/scripts/sync-hosts.test.ts",
+    "adapters/README.md",
+    "docs/reference.md"
+  ]
+}

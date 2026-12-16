@@ -45,20 +45,36 @@ bash adapters/sync-hosts.sh --target cursor:/path/to/cursor/skills --target clau
 bash adapters/sync-hosts.sh --dry-run
 ```
 
-Without `--target`, `sync-hosts.sh` discovers hosts from `CURSOR_SKILLS_DIR` /
-`CLAUDE_SKILLS_DIR` / `CODEX_SKILLS_DIR` or existing delivery installs with
-`~/.cursor/skills/_factory/runtime-manifest.json`,
-`~/.claude/skills/_factory/runtime-manifest.json`, and
-`~/.agents/skills/_factory/runtime-manifest.json` (when `adapter` is `codex`,
-falling back to `${CODEX_HOME:-~/.codex}/skills`). It will not silently install
-into a bare `~/.cursor`, `~/.claude`, `~/.agents`, or `~/.codex` directory
-without a prior install. When
-`--provider` is omitted, each existing target preserves the providers recorded
-in its current `runtime-manifest.json`. After running `install.sh` for each
-target, `sync-hosts.sh` verifies each target's `adapter` entry in
+Without `--target`, `sync-hosts.sh` discovers these targets. It syncs a
+directory only when it already holds an installed
+`_factory/runtime-manifest.json`, so it never installs into an unused path:
+
+| Kind | Directory | Notes |
+|------|-----------|-------|
+| `store` | `${CURSOR_AGENT_STORE:-/cursor/stores/user/skills}` | Only when writable. Installed through a temporary folder and copied in place, as `adapters/cursor/install-store.sh` does. |
+| `plugin` | `${CURSOR_PLUGIN_DIR:-~/.cursor/plugins/local/delivery}/skills` | The agents and plugin manifest are rebuilt, as `adapters/cursor/install-plugin.sh` does. |
+| `desktop` | `DELIVERY_DESKTOP_SKILLS_DIR` | The adapter is the one its runtime manifest records. |
+| `skills` | `CURSOR_SKILLS_DIR` / `CLAUDE_SKILLS_DIR` / `CODEX_SKILLS_DIR`, or `~/.cursor/skills`, `~/.claude/skills`, and `~/.agents/skills` (when `adapter` is `codex`, falling back to `${CODEX_HOME:-~/.codex}/skills`) | |
+
+A store and a plugin must not record an adapter other than `cursor`. A `desktop`
+directory must record an adapter that this pack knows. A directory that lacks a
+manifest, a store that is not writable, a store or plugin that records another
+adapter, a desktop directory that records no adapter or an unknown one, and a
+duplicate of another discovered directory are skipped with one
+`skipped <kind> <dir>: <reason>` line on stderr. A default path that does not
+exist, and a default codex directory whose manifest does not record `codex`, are
+ignored without a note.
+A directory found by more than one rule is synced once, as the first kind in the
+table that accepts it. A `desktop` directory with no usable adapter does not
+claim the path, so a `skills` rule that names the same path can still sync it. An environment variable no longer bootstraps a fresh install: pass
+`--target <adapter>:<dir>` to install into a new directory. `--dry-run` lists
+every discovered target (with its kind, except `skills` targets) and the
+commands it would run, and changes nothing. When `--provider` is omitted, each existing target preserves the
+providers recorded in its current `runtime-manifest.json`. After the install,
+`sync-hosts.sh` verifies each target's `adapter` entry in
 `runtime-manifest.json`, its constitution hash and `SDLC-CONSTITUTION.md`
-digest against the checkout, and its mutation-guard hooks, exiting non-zero if
-any install or hook verification fails.
+digest against the checkout, and its mutation-guard hooks, continuing past a
+failed target and exiting non-zero if any install or verification fails.
 
 `doctor.ts` also checks active `.delivery/runs/*.run-contract.json` files
 (respecting `DELIVERY_STATE_ROOT`) against the installed constitution hash. If

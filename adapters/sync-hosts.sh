@@ -8,6 +8,7 @@ providers_root="${DELIVERY_PROVIDERS_DIR:-$root/providers}"
 
 dry_run=0
 raw_targets=()
+raw_kinds=()
 providers=()
 
 list_dirs() {
@@ -40,11 +41,20 @@ Installs this checkout into every configured host target so all hosts share the
 same _factory runtime, commit, and SDLC constitution hash, then verifies each
 target's adapter manifest, constitution hash, and mutation-guard hooks.
 
-When no --target is given, configured hosts are discovered from
-CURSOR_SKILLS_DIR / CLAUDE_SKILLS_DIR / CODEX_SKILLS_DIR or existing installs with
-\$HOME/.cursor/skills/_factory/runtime-manifest.json,
-\$HOME/.claude/skills/_factory/runtime-manifest.json, and
-\$HOME/.agents/skills/_factory/runtime-manifest.json (when adapter is codex).
+When no --target is given, targets are discovered, and only a directory that
+already holds an installed _factory/runtime-manifest.json is synced. Anything
+else is skipped with a note on stderr, so sync never installs into an unused
+path. A default path that does not exist, and a default codex directory whose
+manifest does not record codex, are ignored without a note. Discovered targets, most specific kind first:
+  store    \${CURSOR_AGENT_STORE:-/cursor/stores/user/skills}, when writable
+  plugin   \${CURSOR_PLUGIN_DIR:-\$HOME/.cursor/plugins/local/delivery}/skills
+  desktop  \$DELIVERY_DESKTOP_SKILLS_DIR, with the adapter its manifest records
+  skills   CURSOR_SKILLS_DIR / CLAUDE_SKILLS_DIR / CODEX_SKILLS_DIR, or
+           \$HOME/.cursor/skills, \$HOME/.claude/skills, and
+           \$HOME/.agents/skills (when adapter is codex)
+A directory found by more than one rule is synced once, as the first kind above
+that accepts it. A desktop directory with no usable adapter does not claim the
+path, so a skills rule that names the same path can still sync it.
 
 When no --provider is given, each existing target preserves the providers
 recorded in its current runtime-manifest.json.
@@ -66,6 +76,7 @@ while [[ $# -gt 0 ]]; do
     --target)
       [[ $# -ge 2 ]] || usage
       raw_targets+=("$2")
+      raw_kinds+=(skills)
       shift 2
       ;;
     --provider)
@@ -92,24 +103,124 @@ manifest_has_adapter() {
   [[ -f "$manifest" ]] && grep -Eq "\"adapter\"[[:space:]]*:[[:space:]]*\"${expected}\"" "$manifest"
 }
 
+manifest_adapter() {
+  local manifest="$1"
+  [[ -f "$manifest" ]] || return 0
+  { grep -Eo '"adapter"[[:space:]]*:[[:space:]]*"[a-z0-9][a-z0-9-]*"' "$manifest" || true; } |
+    head -n 1 |
+    sed 's/.*"\([^"]*\)"$/\1/'
+}
+
+normalize_dir() {
+  local dir="$1"
+  if [[ "$dir" != /* ]]; then
+    while [[ "$dir" == ./* ]]; do
+      dir="${dir#./}"
+    done
+    dir="$(pwd)/$dir"
+  fi
+  while [[ "$dir" == *"//"* ]]; do
+    dir="${dir//\/\//\/}"
+  done
+  while [[ "$dir" == */ && "$dir" != "/" ]]; do
+    dir="${dir%/}"
+  done
+  printf '%s' "$dir"
+}
+
+claimed_dirs=()
+claimed_kinds=()
+
+skip_note() {
+  echo "skipped $1 $2: $3" >&2
+}
+
+# discover_target <kind> <adapter> <dir> <announce>
+# Adds the directory only when it already holds a runtime manifest. An empty
+# adapter means the manifest names it (desktop). announce=1 reports a skipped
+# directory even when it does not exist, for paths an operator configured.
+discover_target() {
+  local kind="$1" adapter="$2" dir manifest found i
+  dir="$(normalize_dir "$3")"
+  local announce="$4"
+  manifest="$dir/_factory/runtime-manifest.json"
+  if [[ ! -f "$manifest" ]]; then
+    if [[ "$announce" -eq 1 || -d "$dir" ]]; then
+      skip_note "$kind" "$dir" "no installed runtime manifest"
+    fi
+    return 0
+  fi
+  for ((i = 0; i < ${#claimed_dirs[@]}; i++)); do
+    if [[ "${claimed_dirs[$i]}" == "$dir" ]]; then
+      skip_note "$kind" "$dir" "already claimed by ${claimed_kinds[$i]}"
+      return 0
+    fi
+  done
+  found="$(manifest_adapter "$manifest")"
+  if [[ "$kind" == "desktop" ]]; then
+    # A desktop rejection does not claim the directory, so a CLI rule that
+    # names the same directory can still sync it with the adapter its place implies.
+    if [[ -z "$found" ]]; then
+      skip_note "$kind" "$dir" "no adapter recorded"
+      return 0
+    fi
+    if [[ ! -f "$adapters_root/$found/adapter.json" ]]; then
+      skip_note "$kind" "$dir" "unknown adapter $found"
+      return 0
+    fi
+    adapter="$found"
+  fi
+  # A store or plugin rule claims a directory before it judges it, so a
+  # directory it rejects is never picked up again by a less specific rule.
+  claimed_dirs+=("$dir")
+  claimed_kinds+=("$kind")
+  if [[ "$kind" == "plugin" || "$kind" == "store" ]]; then
+    # Installs made before manifests recorded an adapter have none. Their
+    # location says they are cursor installs, and the reinstall records it.
+    if [[ -n "$found" && "$found" != "cursor" ]]; then
+      skip_note "$kind" "$dir" "manifest adapter is $found, expected cursor"
+      return 0
+    fi
+  fi
+  if [[ "$kind" == "store" && ! -w "$dir" ]]; then
+    skip_note "$kind" "$dir" "not writable"
+    return 0
+  fi
+  raw_targets+=("$adapter:$dir")
+  raw_kinds+=("$kind")
+}
+
 if [[ ${#raw_targets[@]} -eq 0 ]]; then
+  if [[ -n "${CURSOR_AGENT_STORE:-}" ]]; then
+    discover_target store cursor "$CURSOR_AGENT_STORE" 1
+  else
+    discover_target store cursor "/cursor/stores/user/skills" 0
+  fi
+  if [[ -n "${CURSOR_PLUGIN_DIR:-}" ]]; then
+    discover_target plugin cursor "$CURSOR_PLUGIN_DIR/skills" 1
+  else
+    discover_target plugin cursor "${HOME:-}/.cursor/plugins/local/delivery/skills" 0
+  fi
+  if [[ -n "${DELIVERY_DESKTOP_SKILLS_DIR:-}" ]]; then
+    discover_target desktop "" "$DELIVERY_DESKTOP_SKILLS_DIR" 1
+  fi
   if [[ -n "${CURSOR_SKILLS_DIR:-}" ]]; then
-    raw_targets+=("cursor:${CURSOR_SKILLS_DIR}")
-  elif [[ -f "${HOME:-}/.cursor/skills/_factory/runtime-manifest.json" ]]; then
-    raw_targets+=("cursor:${HOME}/.cursor/skills")
+    discover_target skills cursor "$CURSOR_SKILLS_DIR" 1
+  else
+    discover_target skills cursor "${HOME:-}/.cursor/skills" 0
   fi
   if [[ -n "${CLAUDE_SKILLS_DIR:-}" ]]; then
-    raw_targets+=("claude-code:${CLAUDE_SKILLS_DIR}")
-  elif [[ -f "${HOME:-}/.claude/skills/_factory/runtime-manifest.json" ]]; then
-    raw_targets+=("claude-code:${HOME}/.claude/skills")
+    discover_target skills claude-code "$CLAUDE_SKILLS_DIR" 1
+  else
+    discover_target skills claude-code "${HOME:-}/.claude/skills" 0
   fi
   codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
   if [[ -n "${CODEX_SKILLS_DIR:-}" ]]; then
-    raw_targets+=("codex:${CODEX_SKILLS_DIR}")
+    discover_target skills codex "$CODEX_SKILLS_DIR" 1
   elif manifest_has_adapter "${HOME:-}/.agents/skills/_factory/runtime-manifest.json" "codex"; then
-    raw_targets+=("codex:${HOME}/.agents/skills")
+    discover_target skills codex "${HOME:-}/.agents/skills" 0
   elif manifest_has_adapter "${codex_home}/skills/_factory/runtime-manifest.json" "codex"; then
-    raw_targets+=("codex:${codex_home}/skills")
+    discover_target skills codex "${codex_home}/skills" 0
   fi
 fi
 
@@ -131,8 +242,10 @@ done
 
 target_adapters=()
 target_dirs=()
+target_kinds=()
 
-for spec in "${raw_targets[@]}"; do
+for spec_index in "${!raw_targets[@]}"; do
+  spec="${raw_targets[$spec_index]}"
   if [[ "$spec" != *:* ]]; then
     echo "invalid target spec: $spec (expected <adapter>:<skills-dir>)" >&2
     exit 2
@@ -151,18 +264,7 @@ for spec in "${raw_targets[@]}"; do
     echo "unknown adapter: $adapter" >&2
     exit 2
   fi
-  if [[ "$dir" != /* ]]; then
-    while [[ "$dir" == ./* ]]; do
-      dir="${dir#./}"
-    done
-    dir="$(pwd)/$dir"
-  fi
-  while [[ "$dir" == *"//"* ]]; do
-    dir="${dir//\/\//\/}"
-  done
-  while [[ "$dir" == */ && "$dir" != "/" ]]; do
-    dir="${dir%/}"
-  done
+  dir="$(normalize_dir "$dir")"
   if [[ -z "$dir" || "$dir" == "/" ]]; then
     echo "invalid target directory in spec: $spec" >&2
     exit 2
@@ -175,6 +277,7 @@ for spec in "${raw_targets[@]}"; do
   done
   target_adapters+=("$adapter")
   target_dirs+=("$dir")
+  target_kinds+=("${raw_kinds[$spec_index]}")
 done
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -235,19 +338,100 @@ echo "Commit: $commit"
 echo "Constitution: $constitution_hash"
 echo "Targets: $total"
 
+collect_provider_args() {
+  provider_args=()
+  local provider
+  while IFS= read -r provider; do
+    [[ -n "$provider" ]] || continue
+    provider_args+=(--provider "$provider")
+  done < <(target_providers_for "$1")
+}
+
+print_command() {
+  printf '  '
+  printf '%q ' "$@" | sed -e 's/ $//' -e 's/TEMPORARY_FOLDER/<temporary-folder>/g'
+  printf '\n'
+}
+
+# A store may refuse folder renames and symbolic links, so install into a
+# temporary folder, copy the result in place, then set the hook up against the
+# store copy. The steps match adapters/cursor/install-store.sh, minus its
+# default provider, so each store keeps the providers it already records.
+store_scratch=""
+cleanup_store_scratch() {
+  if [[ -n "$store_scratch" ]]; then
+    rm -rf -- "$store_scratch"
+    store_scratch=""
+  fi
+}
+trap cleanup_store_scratch EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+install_store_target() {
+  local adapter="$1" dir="$2" code=0 scratch
+  shift 2
+  scratch="$(mktemp -d)" || return 1
+  store_scratch="$scratch"
+  CURSOR_HOOKS_FILE="$scratch/hooks.json" \
+    bash "$root/install.sh" --skills-dir "$scratch/skills" --adapter "$adapter" "$@" || code=$?
+  if [[ "$code" -eq 0 ]]; then
+    bun "$root/factory/scripts/store-sync.ts" "$scratch/skills" "$dir" || code=$?
+  fi
+  if [[ "$code" -eq 0 && -f "$adapters_root/$adapter/setup.sh" ]]; then
+    DELIVERY_FACTORY_ROOT="$dir/_factory" bash "$adapters_root/$adapter/setup.sh" || code=$?
+  fi
+  cleanup_store_scratch
+  return "$code"
+}
+
+# The steps match adapters/cursor/install-plugin.sh, minus its default provider.
+install_plugin_target() {
+  local adapter="$1" dir="$2"
+  shift 2
+  bash "$root/install.sh" --skills-dir "$dir" --adapter "$adapter" "$@" || return $?
+  bun "$root/factory/scripts/cursor-plugin.ts" build "$(dirname "$dir")" "$dir/_factory" || return $?
+}
+
+install_target() {
+  local adapter="$1" dir="$2" kind="$3"
+  collect_provider_args "$dir"
+  case "$kind" in
+    store) install_store_target "$adapter" "$dir" "${provider_args[@]+"${provider_args[@]}"}" ;;
+    plugin) install_plugin_target "$adapter" "$dir" "${provider_args[@]+"${provider_args[@]}"}" ;;
+    *) bash "$root/install.sh" --skills-dir "$dir" --adapter "$adapter" "${provider_args[@]+"${provider_args[@]}"}" ;;
+  esac
+}
+
+target_label() {
+  if [[ "$3" == "skills" ]]; then
+    printf '%s -> %s' "$1" "$2"
+  else
+    printf '%s (%s) -> %s' "$1" "$3" "$2"
+  fi
+}
+
 if [[ "$dry_run" -eq 1 ]]; then
   for ((i = 0; i < total; i++)); do
     adapter="${target_adapters[$i]}"
     dir="${target_dirs[$i]}"
-    cmd_parts=(bash "$root/install.sh" --skills-dir "$dir" --adapter "$adapter")
-    while IFS= read -r provider; do
-      [[ -n "$provider" ]] || continue
-      cmd_parts+=(--provider "$provider")
-    done < <(target_providers_for "$dir")
-    echo "[dry-run] $adapter -> $dir"
-    printf '  '
-    printf '%q ' "${cmd_parts[@]}" | sed 's/ $//'
-    printf '\n'
+    kind="${target_kinds[$i]}"
+    collect_provider_args "$dir"
+    echo "[dry-run] $(target_label "$adapter" "$dir" "$kind")"
+    case "$kind" in
+      store)
+        print_command env CURSOR_HOOKS_FILE=TEMPORARY_FOLDER/hooks.json bash "$root/install.sh" --skills-dir TEMPORARY_FOLDER/skills --adapter "$adapter" "${provider_args[@]+"${provider_args[@]}"}"
+        print_command bun "$root/factory/scripts/store-sync.ts" TEMPORARY_FOLDER/skills "$dir"
+        print_command env "DELIVERY_FACTORY_ROOT=$dir/_factory" bash "$adapters_root/$adapter/setup.sh"
+        ;;
+      plugin)
+        print_command bash "$root/install.sh" --skills-dir "$dir" --adapter "$adapter" "${provider_args[@]+"${provider_args[@]}"}"
+        print_command bun "$root/factory/scripts/cursor-plugin.ts" build "$(dirname "$dir")" "$dir/_factory"
+        ;;
+      *)
+        print_command bash "$root/install.sh" --skills-dir "$dir" --adapter "$adapter" "${provider_args[@]+"${provider_args[@]}"}"
+        ;;
+    esac
   done
   echo "Dry run complete. No files were modified."
   exit 0
@@ -257,13 +441,9 @@ install_codes=()
 for ((i = 0; i < total; i++)); do
   adapter="${target_adapters[$i]}"
   dir="${target_dirs[$i]}"
-  echo "==> Syncing $adapter -> $dir"
-  install_args=(--skills-dir "$dir" --adapter "$adapter")
-  while IFS= read -r provider; do
-    [[ -n "$provider" ]] || continue
-    install_args+=(--provider "$provider")
-  done < <(target_providers_for "$dir")
-  if bash "$root/install.sh" "${install_args[@]}"; then
+  kind="${target_kinds[$i]}"
+  echo "==> Syncing $(target_label "$adapter" "$dir" "$kind")"
+  if install_target "$adapter" "$dir" "$kind"; then
     install_codes+=(0)
   else
     install_codes+=($?)
