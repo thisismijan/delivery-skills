@@ -7,10 +7,11 @@ List the substantiated options with `work-item-config.ts options`. Always
 include `local-files`; include a remote provider only when the runtime
 advertises that exact provider. Present the alternatives with the **Human
 decision brief**, including local durability/portability versus remote
-collaboration and integration trade-offs, recommend based on the repository's
-needs, and ask the operator to confirm one.
+collaboration and integration trade-offs, with no recommendation, and ask the
+operator to choose one. After they choose, reveal the recommendation based on
+the repository's needs and offer keep or switch.
 Never infer from remotes, credentials, host, environment, or reference shape.
-After explicit confirmation, configure the exact id. Replacing an existing
+After the operator's explicit choice stands, configure the exact id. Replacing an existing
 choice additionally requires `--replace`:
 
 ```

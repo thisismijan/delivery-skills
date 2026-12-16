@@ -360,8 +360,8 @@ evaluation is not a viable install option.
 
 Ask exactly:
 
-> Install `<candidate>` on baseline `<hash>`? Recommended: yes only if the
-> evidence, patch, and changed behaviour above are correct.
+> Choose for `<candidate>` on baseline `<hash>`: apply, reject, or leave
+> pending?
 
 Offer: apply, reject, or leave pending. End the turn. Silence, “looks good”, and
 approval of another candidate do not count.
