@@ -1,0 +1,10 @@
+{
+  "workItemKey": "LOCAL-1",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/monitor-types.ts",
+    "factory/scripts/delivery-worker-provider.ts",
+    "factory/scripts/monitor-ui.ts",
+    "factory/scripts/monitor-server.ts"
+  ]
+}
