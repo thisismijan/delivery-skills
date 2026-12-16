@@ -32,6 +32,77 @@ does not map still need the CLI adapter.
 Provider binaries land in `${DELIVERY_BIN_DIR:-$HOME/.local/bin}`. Add that
 directory to `PATH` in the same shell the host uses for subprocesses.
 
+## Desktop app cannot find Bun, provider tools, or OpenSpec
+
+Desktop hosts launched from an application launcher often inherit a minimal
+`PATH` that omits user directories. When Bun, a provider tool, or OpenSpec is
+missing from `PATH`, `doctor.ts` checks common user binary locations
+(`DELIVERY_BIN_DIR`, the Bun install directory, `~/.local/bin`, `~/bin`,
+`/opt/homebrew/bin`, and `/usr/local/bin`), reports the exact binary path it
+found, and prints the directory to add to the desktop session environment.
+Quit and reopen the desktop application after updating its environment;
+restarting a terminal tab does not reload the app's environment. If `bun`
+itself is not on `PATH`, run doctor with the absolute path, such as
+`"$HOME/.bun/bin/bun" "$FACTORY_ROOT/scripts/doctor.ts"`.
+
+## Fresh Cursor Cloud Agent VM says Mutation guard needs setup
+
+When skills are installed into a shared Cursor Cloud Agent store
+(`/cursor/stores/user/skills`), a fresh VM mounts those skills without a
+VM-local `~/.cursor/hooks.json`. Doctor detects the mounted store install and
+reports Mutation guard as needing setup. Bootstrap and verify the VM-local
+hook once per fresh VM:
+
+```bash
+bun "$FACTORY_ROOT/scripts/cursor-store-hook.ts" bootstrap "$FACTORY_ROOT"
+bun "$FACTORY_ROOT/scripts/doctor.ts"
+```
+
+Read-only stages still run before bootstrap; mutating stages remain blocked
+until `hooks.json` is verified.
+
+## Mutating stage refused on a read-only host profile
+
+A runtime installed with the `read-only` profile (such as generic install or
+Claude Desktop without a local Code hook file) can run discovery, triage,
+grooming, status, doctor, and read-only review briefings, but refuses mutating
+stages (`draft`, `execute`, `address-comments`, `auto` mutations, `archive`)
+and prints a structured handoff brief. Continue the mutating stage in a
+`full-lifecycle` host whose denial hook is verified, or install a
+full-lifecycle adapter and verify its hook with doctor.
+
+## Claude Desktop install refuses silent downgrade
+
+When a previously verified `full-lifecycle` Claude Desktop install is rerun
+after its local Code hook file was moved or removed, the installer stops
+rather than silently downgrading the runtime to `read-only`. Restore the local
+Code hook file (`CLAUDE_DESKTOP_HOOKS_FILE` or `~/.claude/settings.json`) and
+rerun to stay on `full-lifecycle`. To switch back to `read-only` on purpose,
+remove the installed `_factory` directory first and rerun the adapter.
+
+## Doctor reports single-model host inventory
+
+When a host advertises only one model identifier, `model-catalogue.ts` resolves
+both `standard` and `frontier` capabilities safely to that single advertised
+model so delivery does not fail or invent fake model aliases. Doctor notes
+single-model inventory so you know tier separation is not active on that host.
+
+## Parallel worker dispatch stops with remote-worker fail-closed
+
+When `worker.dispatch` is configured in `remote-worker` mode without a
+verified remote reconciliation adapter, `worker-dispatch.ts` refuses dispatch
+rather than dropping journal reconciliation or mutating the shared workspace
+unsafely. Use `local-worktree` mode on a host that supports same-VM worktrees,
+or run single-ticket work until a verified remote reconciliation adapter is
+available.
+
+## Starting delivery outside a git repository or in a multi-repo workspace
+
+If you invoke `/delivery` from a parent folder that holds multiple git
+repositories, `workspace-repos.ts` discovers the candidate repositories and
+asks you to choose one before reading or writing `.delivery/` state. If no git
+repository is found, enter the target repository (or pass its path) and rerun.
+
 ## Cursor mutating stages blocked
 
 Reload Cursor after install so `~/.cursor/hooks.json` loads. Doctor should

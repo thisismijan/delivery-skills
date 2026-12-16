@@ -14,21 +14,34 @@ approval) create or link work items and attach audit notes. It must never:
 - accept release risk except as an explicit operator decision for one head
 
 Claude Code enforces those denials with a PreToolUse hook after adapter
-setup. Cursor enforces them with `hooks.json` (`beforeShellExecution`,
+setup. Claude Desktop defaults to the `read-only` profile (refusing mutating
+stages with a handoff brief) when no local Code hook file exists, and enforces
+those denials through the verified local Code `PreToolUse` hook when one is
+present. Cursor enforces them with `hooks.json` (`beforeShellExecution`,
 `beforeMCPExecution`, and `preToolUse`, all `failClosed`) after adapter
-setup. Codex enforces them with `hooks.json` (`PreToolUse` on `Bash` and
-`mcp__.*`) after adapter setup and operator hook trust in `/hooks`. Reload the
-host so the hook is loaded. Until doctor shows Mutation
-guard as ready, treat the agent shell as unconstrained and do not ask it to
-merge, close tickets, or move tickets outside `board-status.ts sync`.
+setup; on fresh Cursor Cloud Agent VMs using a mounted user store, run
+`cursor-store-hook.ts bootstrap "$FACTORY_ROOT"` to install and verify the
+VM-local `hooks.json` before mutating stages. Codex enforces them with `hooks.json`
+(`PreToolUse` on `Bash` and `mcp__.*`) after adapter setup and operator hook
+trust in `/hooks`. `commit-guard.ts` also blocks human-owned close and
+malformed status requests on host-native PR tools (such as
+`ManagePullRequest`), and `change-publication.ts` reconciles existing branch
+changes so duplicate draft MRs or PRs are not created. Reload the host so the
+hook is loaded. Until doctor shows Mutation guard as ready, treat the agent
+shell as unconstrained and do not ask it to merge, close tickets, or move
+tickets outside `board-status.ts sync`.
 
 ## Worker isolation
 
-Without a sandbox, parallel workers run in separate git worktrees on the host.
-With a confirmed `.delivery/sandbox.json`, each worker runs in a container that
-mounts only its worktree, its git data, and the run's journal folder. The
-coordinator runs git on a worker's worktree only with filesystem monitors and
-hooks disabled, so a worker cannot plant a program for the host to run.
+Parallel worker dispatch is governed by the host's `worker.dispatch`
+capability. In `local-worktree` mode, parallel workers run in separate git
+worktrees on the host (managed by the host's worker mechanism when declared).
+`remote-worker` mode fails closed unless a verified remote reconciliation
+adapter is registered. With a confirmed `.delivery/sandbox.json`, each local
+worker runs in a container that mounts only its worktree, its git data, and the
+run's journal folder. The coordinator runs git on a worker's worktree only with
+filesystem monitors and hooks disabled, so a worker cannot plant a program for
+the host to run.
 
 The sandbox plan refuses to start a worker when:
 
@@ -67,8 +80,10 @@ Known limits of sharing the git directory with the main checkout:
 - The main checkout's in-progress state stays writable. This includes `MERGE_HEAD`, `rebase-merge/`, and `sequencer/`.
 - A worker can create a default branch that does not exist yet.
 
-Judging agents declare read-only tools. The Claude Code adapter installs the
-agents as native subagents whose tool lists the host enforces. The Cursor
+Judging agents declare read-only tools. The Claude Code adapter (and the
+Claude Desktop adapter when upgrading to full lifecycle with a linked local
+Code agents folder) installs the agents as native subagents whose tool lists
+the host enforces. The Cursor
 plugin install declares them `readonly: true`; Cursor documents that setting
 for subagents but not yet for plugin agents, and not for MCP tools, so treat it
 as declared until a live session confirms it. The Codex adapter installs them as
@@ -101,7 +116,9 @@ Doctor reports only whether a credential is present.
 
 Review publication posts only files under the target `.review/` directory,
 refuses symlink escapes, and refuses secret-like filenames. The core checks
-the body before any adapter runs.
+the body before any adapter runs. Read-only structured view exports
+(`scripts/view-export.ts`) never write repository state, fail closed on stale
+or malformed evidence, and withhold credential values.
 
 ## Untrusted text
 

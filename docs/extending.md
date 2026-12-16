@@ -14,12 +14,23 @@ Add `adapters/<name>/` with:
   its saved copies and prints their folder.
 
 The installer exports `DELIVERY_PRIOR_RUNTIME_MANIFEST` to `setup.sh` when it
-replaced an install that had a runtime manifest. It exports
-`DELIVERY_INSTALL_SCRATCH`, an empty folder for saved copies, to `setup.sh` and
-`rollback.sh` only when the adapter ships `rollback.sh`.
+replaced an install that had a runtime manifest. When the adapter ships
+`rollback.sh`, the installer also exports `DELIVERY_INSTALL_SCRATCH` (an empty
+folder for saved copies) to the installer process, so adapter `setup.sh`,
+`rollback.sh`, and any provider `setup.sh` scripts can read it.
 
-Mutation may be marked `enforced` only after setup verifies a real denial
-hook. Static adapter JSON is not enough.
+Host adapters declare their runtime profile (`read-only` or `full-lifecycle`)
+and capabilities in `adapter.json` (and overlay them during `setup.sh` when
+runtime probes apply):
+
+- Mutation may be marked `enforced` (and profile `full-lifecycle`) only after
+  setup verifies a real denial hook. Static adapter JSON is not enough. A host
+  without a verified denial hook stays on the `read-only` profile and emits a
+  handoff brief when a mutating stage is requested.
+- Parallel worker dispatch uses the `worker.dispatch` capability (`mode`:
+  `local-worktree` for host-managed same-VM git worktrees, or `remote-worker`
+  which fails closed unless a verified remote reconciliation adapter is
+  registered).
 
 Generic skills and `factory/RUNTIME.md` must not name the host. See
 [`CONTRIBUTING.md`](../CONTRIBUTING.md).

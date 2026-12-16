@@ -19,7 +19,7 @@ Doctor should show read-only lifecycle ready. Forge and remote work items remain
 **Needs setup**; that is expected. The generic install is a read-only bootstrap:
 it can groom and create local keys such as `LOCAL-1`, but draft, execute, and
 auto stay blocked until a host adapter verifies its denial hook. Reinstall with
-`--adapter cursor`, `--adapter claude-code`, or `--adapter codex`, then rerun doctor. Execute also
+`--adapter cursor`, `--adapter claude-code`, `--adapter claude-desktop`, or `--adapter codex`, then rerun doctor. Execute also
 cannot open a pull request until you add a forge provider.
 
 `.delivery/work-items.json` looks like:
@@ -163,3 +163,53 @@ Then `/delivery auto max ...` runs three workers at once with every other
 `max` setting. `DELIVERY_LEVEL=max bun "$FACTORY_ROOT/scripts/config.ts"`
 shows the effective values and lists `MAX_PARALLEL_WORKTREES` under
 `overrides`.
+
+## Claude Desktop (read-only Chat/Cowork or full-lifecycle local Code)
+
+Install into your Claude Desktop skills folder (no Claude CLI, daemon restart,
+or preload needed):
+
+```bash
+bash adapters/claude-desktop/install.sh --provider github
+export FACTORY_ROOT="${DELIVERY_DESKTOP_SKILLS_DIR:-$HOME/.claude/skills}/_factory"
+bun "$FACTORY_ROOT/scripts/doctor.ts"
+```
+
+Without a local Code hook file, doctor shows the `read-only` profile ready for
+discovery, grooming, status, and review briefings, and mutating stages print a
+handoff brief. When a local Code hook file exists, the installer verifies its
+denial hook and enables `full-lifecycle`. See
+[`adapters/claude-desktop/README.md`](../adapters/claude-desktop/README.md).
+
+## Cursor Cloud Agent VM (mounted user store)
+
+Install once into the persistent user store:
+
+```bash
+bash adapters/cursor/install-store.sh --provider gitlab
+```
+
+On each fresh Cloud Agent VM that mounts `/cursor/stores/user/skills` without a
+VM-local `~/.cursor/hooks.json`, bootstrap the local mutation guard before
+running mutating stages:
+
+```bash
+export FACTORY_ROOT="${CURSOR_AGENT_STORE:-/cursor/stores/user/skills}/_factory"
+bun "$FACTORY_ROOT/scripts/cursor-store-hook.ts" bootstrap "$FACTORY_ROOT"
+bun "$FACTORY_ROOT/scripts/doctor.ts"
+```
+
+## Export a read-only structured view
+
+Generate a schema-checked JSON snapshot for run status, a code review, or
+release readiness without mutating repository state:
+
+```bash
+bun "$FACTORY_ROOT/scripts/view-export.ts" status <repo-root> --run <run-id>
+bun "$FACTORY_ROOT/scripts/view-export.ts" review <repo-root> --mr <iid> --head <head-sha>
+bun "$FACTORY_ROOT/scripts/view-export.ts" readiness <repo-root> --mr <iid> --head <head-sha>
+```
+
+The command exits 0 when the evidence is complete and exits 3 (leaving the
+verdict empty) when evidence is missing, stale, or malformed. See
+[Reference](reference.md#structured-view-exports).

@@ -35,7 +35,9 @@ bun "$FACTORY_ROOT/scripts/delivery-init.ts" --work-items gitlab
 ```
 
 Do not also install another copy of these stage skills as a plugin in the same
-session.
+session. If you are installing for the Claude Desktop app rather than Claude
+Code CLI, use [`adapters/claude-desktop/`](../claude-desktop/README.md) instead
+and do not mix both adapters in the same skills folder.
 
 Claude-only behaviour:
 
