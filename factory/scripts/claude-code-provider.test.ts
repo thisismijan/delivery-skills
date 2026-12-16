@@ -11,7 +11,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createClaudeCodeProvider } from "./claude-code-provider";
+import {
+	createClaudeCodeProvider,
+	defaultKillProcessTree,
+} from "./claude-code-provider";
 
 const dirs: string[] = [];
 
@@ -536,4 +539,78 @@ test("default process tree killer stops the parent and its grandchild", async ()
 			}
 		}
 	}
+});
+
+test("stopSession picks the live record when a stale file shares the session id", async () => {
+	const { claudeDir } = fixture();
+	writeSession(claudeDir, "100", {
+		pid: 100,
+		sessionId: "sess-resumed",
+		cwd: "/w",
+		startedAt: STARTED.getTime(),
+	});
+	writeSession(claudeDir, "200", {
+		pid: 200,
+		sessionId: "sess-resumed",
+		cwd: "/w",
+		startedAt: STARTED.getTime(),
+	});
+	const kills: number[] = [];
+	const provider = createClaudeCodeProvider({
+		claudeDir,
+		isPidAlive: alive([200]),
+		killProcessTree: async (pid) => {
+			kills.push(pid);
+			return { ok: true, message: "stopped" };
+		},
+	});
+	expect((await provider.stopSession?.("claude-code:sess-resumed"))?.ok).toBe(
+		true,
+	);
+	expect(kills).toEqual([200]);
+});
+
+test("PID 1 and the monitor's own pid are not killable and stop is refused", async () => {
+	const { claudeDir } = fixture();
+	writeSession(claudeDir, "init", {
+		pid: 1,
+		sessionId: "sess-init",
+		cwd: "/w",
+		startedAt: STARTED.getTime(),
+	});
+	writeSession(claudeDir, "self", {
+		pid: process.pid,
+		sessionId: "sess-self",
+		cwd: "/w",
+		startedAt: STARTED.getTime(),
+	});
+	const kills: number[] = [];
+	const provider = createClaudeCodeProvider({
+		claudeDir,
+		isPidAlive: () => true,
+		killProcessTree: async (pid) => {
+			kills.push(pid);
+			return { ok: true, message: "stopped" };
+		},
+	});
+	const result = await provider.listSessions(NOW);
+	expect(result.sessions).toHaveLength(2);
+	for (const session of result.sessions) {
+		expect(session.capabilities.canKill).toBe(false);
+		expect(session.capabilities.killReason).toBeDefined();
+	}
+	for (const id of ["claude-code:sess-init", "claude-code:sess-self"]) {
+		expect((await provider.stopSession?.(id))?.ok).toBe(false);
+	}
+	expect(kills).toEqual([]);
+});
+
+test("default killer refuses pid 1, the monitor, and the monitor's ancestor", async () => {
+	expect((await defaultKillProcessTree(1)).ok).toBe(false);
+	const self = await defaultKillProcessTree(process.pid);
+	expect(self.ok).toBe(false);
+	expect(self.message).toContain("monitor");
+	const ancestor = await defaultKillProcessTree(process.ppid);
+	expect(ancestor.ok).toBe(false);
+	if (process.ppid > 1) expect(ancestor.message).toContain("monitor");
 });

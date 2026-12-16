@@ -55,6 +55,9 @@ interface TranscriptSummary {
 	found: boolean;
 }
 
+const isStoppablePid = (pid: number): boolean =>
+	Number.isInteger(pid) && pid > 1 && pid !== process.pid;
+
 const reasonOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
@@ -93,7 +96,7 @@ function signal(pid: number, sig: NodeJS.Signals): void {
 export async function defaultKillProcessTree(
 	pid: number,
 ): Promise<{ ok: boolean; message: string }> {
-	if (!Number.isInteger(pid) || pid <= 0) {
+	if (!Number.isInteger(pid) || pid <= 1) {
 		return { ok: false, message: "Refusing to stop an invalid process id" };
 	}
 	const table = listProcesses();
@@ -108,6 +111,15 @@ export async function defaultKillProcessTree(
 		}
 	}
 	const leadsGroup = table.some((row) => row.pid === pid && row.pgid === pid);
+	const monitorInGroup = table.some(
+		(row) => row.pid === process.pid && row.pgid === pid,
+	);
+	if (tree.has(process.pid) || (leadsGroup && monitorInGroup)) {
+		return {
+			ok: false,
+			message: "Refusing to stop the monitor process or its ancestor",
+		};
+	}
 	const send = (sig: NodeJS.Signals) => {
 		if (leadsGroup) signal(-pid, sig);
 		for (const member of tree) signal(member, sig);
@@ -513,7 +525,10 @@ export function createClaudeCodeProvider(
 								: "Waiting for transcript",
 						tokens,
 						capabilities: {
-							canKill: true,
+							canKill: isStoppablePid(file.pid),
+							...(isStoppablePid(file.pid)
+								? {}
+								: { killReason: "Protected process cannot be stopped" }),
 							hasTokens: tokens.available,
 							hasLiveActivity: summary.activity !== undefined,
 						},
@@ -551,15 +566,25 @@ export function createClaudeCodeProvider(
 			} catch (error) {
 				return { ok: false, message: sanitizeMessage(reasonOf(error)) };
 			}
-			const target = files.find((file) => file.sessionId === id);
-			if (!target) return { ok: false, message: "Session not found" };
-			if (!Number.isInteger(target.pid) || target.pid <= 0) {
-				return { ok: false, message: "Session has an invalid process id" };
+			const matches = files.filter((file) => file.sessionId === id);
+			if (matches.length === 0) {
+				return { ok: false, message: "Session not found" };
 			}
-			if (target.pid === process.pid) {
-				return { ok: false, message: "Refusing to stop the monitor itself" };
-			}
-			if (!isPidAlive(target.pid)) {
+			const target = matches.find(
+				(file) => isStoppablePid(file.pid) && isPidAlive(file.pid),
+			);
+			if (!target) {
+				if (
+					matches.some((file) => !Number.isInteger(file.pid) || file.pid <= 0)
+				) {
+					return { ok: false, message: "Session has an invalid process id" };
+				}
+				if (matches.some((file) => !isStoppablePid(file.pid))) {
+					return {
+						ok: false,
+						message: "Refusing to stop PID 1 or the monitor itself",
+					};
+				}
 				return { ok: false, message: "Session process is no longer running" };
 			}
 			try {
