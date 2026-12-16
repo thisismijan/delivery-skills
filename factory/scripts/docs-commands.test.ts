@@ -15,6 +15,7 @@ import {
 	SESSIONS_START_INVOCATION,
 } from "./sessions";
 import { SKILL_SIZE_RAISE_INVOCATION } from "./skill-size";
+import { VIEW_EXPORT_INVOCATION } from "./view-export";
 
 const root = join(import.meta.dir, "..", "..");
 const read = (path: string) =>
@@ -35,6 +36,7 @@ test("the reference shows the real command for each Phase 3 script", () => {
 		SESSIONS_START_INVOCATION,
 		SESSIONS_FINISH_INVOCATION,
 		SESSIONS_RECORD_INVOCATION,
+		VIEW_EXPORT_INVOCATION,
 	]) {
 		expect(reference).toContain(invocation);
 	}

@@ -1,0 +1,16 @@
+{
+  "workItemKey": "DSK-11",
+  "complexitySignal": "low",
+  "affectedAreas": [
+    "factory/scripts/view-export.ts",
+    "factory/scripts/view-export.test.ts",
+    "factory/scripts/stage3-readiness.ts",
+    "factory/scripts/ledger-store.ts",
+    "factory/scripts/docs-commands.test.ts",
+    "skills/delivery/reference/artifact-views.md",
+    "skills/delivery/reference/help.md",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "docs/reference.md",
+    "docs/workflow.md"
+  ]
+}

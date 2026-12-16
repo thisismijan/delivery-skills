@@ -24,7 +24,7 @@ export interface Stage3ReadinessResult {
 
 export const MAX_MARKER =
 	/^<!-- code-review-max:mr=(\d+) head=([0-9a-f]{40}) -->$/i;
-const APPROACH_MARKER = /^<!-- mr-review:([0-9a-f]{40}) -->$/i;
+export const APPROACH_MARKER = /^<!-- mr-review:([0-9a-f]{40}) -->$/i;
 const MAX_BLOCKING_SEVERITY = /\[(Critical|High|Medium)\]/i;
 const NON_BLOCKING =
 	/would not block|not blocking|does not block|non-blocking/i;

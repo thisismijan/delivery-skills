@@ -199,7 +199,7 @@ function escapeTableCell(value: string): string {
 	return collapseInline(value).replace(/(?<!\\)\|/g, "\\|");
 }
 
-function splitTableCells(line: string): string[] {
+export function splitTableCells(line: string): string[] {
 	const trimmed = line.trim();
 	const parts = trimmed
 		.split(/(?<!\\)\|/)

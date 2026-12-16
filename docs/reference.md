@@ -1038,6 +1038,43 @@ and any internal error exits 1. It never routes
 plain language to a stage that changes work, merge, land, or close. Ambiguous
 or incomplete input is a `clarify`.
 
+## Structured view exports
+
+```text
+bun "$FACTORY_ROOT/scripts/view-export.ts" <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>]
+```
+
+`view-export.ts` prints one JSON snapshot for a visual artifact surface. It
+reads the run ledger under `.delivery/runs/` and the pinned artifacts under
+`.review/mr-<iid>/<full-head-sha>/`, validates the snapshot against its schema,
+and writes no file. Equal files give byte-identical output. Disk files stay the
+source of truth; the snapshot is a derived copy.
+
+| View | Reads | Needs |
+|------|-------|-------|
+| `status` | The run ledger: title, generation, Keys table, verdict rows, stops | `--run <id>` when more than one ledger exists |
+| `review` | `max.md` and `summary.md` for the head, decided by `stage3-readiness.ts` | `--mr <iid>` |
+| `readiness` | `readiness.md` for the head: the GO or NO-GO line and its sections. The operator or host saves the brief there, because no workflow writes it. | `--mr <iid>` |
+
+Without `--head`, the expected head is `git rev-parse HEAD` in `<repo-root>`.
+The `path` of each evidence item is its default location under the repository root, even when `DELIVERY_STATE_ROOT` moves the state root.
+Each evidence item is `current`, `missing`, `stale` (pinned for another head or
+stamped with another commit), or `malformed` (no valid marker or verdict line,
+a symbolic link, or a file over 1 MiB). A verdict or decision is filled only
+from current evidence and is `null` otherwise; the export never reads a
+conductor-written ledger row as review evidence. Free text that looks like it
+carries a secret is replaced by `[withheld: may carry a secret]`.
+
+| Exit | Meaning |
+|------|---------|
+| 0 | A snapshot was printed and every evidence item is current |
+| 3 | A snapshot was printed and at least one item is missing, stale, or malformed |
+| 1 | Unusable input (no ledger, several ledgers, a bad head or merge request number): nothing on standard output, the reason on standard error |
+
+How a surface should present the snapshot is in
+`skills/delivery/reference/artifact-views.md`. The localhost session monitor is
+a separate tool and is not changed by it.
+
 ## Session tools
 
 `/delivery doctor` writes `.delivery/runtime/mcp-inventory.<host>.json` (or

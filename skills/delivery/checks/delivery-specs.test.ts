@@ -3268,3 +3268,95 @@ describe("conditional on-demand references for auto, ledger, and conductor", () 
 		expect(ceilings["skills/delivery/SKILL.md"]).toBeLessThan(21969);
 	});
 });
+
+describe("structured view exports and artifact presentation", () => {
+	const guidancePath = join(ROOT, "reference", "artifact-views.md");
+	const guidance = () => {
+		expect(existsSync(guidancePath)).toBe(true);
+		return readFileSync(guidancePath, "utf8");
+	};
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+	const exporter = readExportedString(
+		"view-export.ts",
+		"VIEW_EXPORT_INVOCATION",
+	);
+
+	test("the guidance names the exporter command and each view", () => {
+		const text = guidance();
+		expect(text).toContain("scripts/view-export.ts");
+		for (const view of ["status", "review", "readiness"]) {
+			expect(text).toContain(`view-export.ts" ${view}`);
+		}
+		expect(exporter).toContain("<status|review|readiness>");
+	});
+
+	test("the guidance keeps disk files authoritative and the view derived", () => {
+		const text = flat(guidance());
+		expect(text).toMatch(
+			/disk files (stay|remain) the (only|sole) source of truth/i,
+		);
+		expect(text).toMatch(/derived copy/i);
+		expect(text).toMatch(/never store (run )?state in the (view|artifact)/i);
+		expect(text).toMatch(/rebuild the view from the command/i);
+	});
+
+	test("the guidance shows evidence that is not current as it is and never invents a verdict", () => {
+		const text = flat(guidance());
+		for (const state of ["missing", "stale", "malformed"]) {
+			expect(text).toContain(state);
+		}
+		expect(text).toMatch(
+			/show (evidence that is not current|it) as (it is|such)/i,
+		);
+		expect(text).toMatch(/never (invent|infer|upgrade)[^.]*verdict/i);
+		expect(text).toMatch(/null verdict/i);
+		expect(text).toMatch(/exit(s)? (code )?3/i);
+	});
+
+	test("the guidance says the operator saves the readiness brief and a missing brief is reported", () => {
+		const text = flat(guidance());
+		expect(text).toMatch(/no workflow saves the brief to disk/i);
+		expect(text).toContain("readiness.md");
+		expect(text).toMatch(/reports the brief as missing/i);
+	});
+
+	test("the guidance leaves the localhost monitor and host templates out", () => {
+		const text = flat(guidance());
+		expect(text).toMatch(/does not replace the session monitor/i);
+		expect(text).toMatch(/no host-specific (framework|template)/i);
+	});
+
+	test("the guidance names no host, vendor, forge, or tracker and no em or en dash", () => {
+		const text = guidance();
+		expect(text).not.toMatch(
+			/\b(claude|cursor|codex|anthropic|openai|gitlab|github|glab|jira|atlassian|grok)\b/i,
+		);
+		expect(text).not.toMatch(/[\u2013\u2014]/);
+	});
+
+	test("the help reference points at the guidance without growing a ceilinged file", () => {
+		const help = readFileSync(join(ROOT, "reference", "help.md"), "utf8");
+		expect(help).toContain("reference/artifact-views.md");
+		const ceilings = skillSize.readCeilings(
+			join(FACTORY_DIR, "skill-size-ceilings.json"),
+		);
+		expect(
+			Object.keys(ceilings).some((key) => key.includes("artifact-views")),
+		).toBe(false);
+	});
+
+	checkoutOnly("operator docs", () => {
+		test("the reference documents the exporter and its exit codes", () => {
+			const reference = readFileSync(
+				join(PACK_ROOT, "docs", "reference.md"),
+				"utf8",
+			)
+				.replaceAll('"$FACTORY_ROOT/scripts/', "scripts/")
+				.replaceAll('.ts"', ".ts");
+			expect(reference).toContain(exporter);
+			const flatRef = flat(reference);
+			expect(flatRef).toMatch(/exits? 3/);
+			expect(flatRef).toMatch(/writes no file/i);
+		});
+	});
+});
