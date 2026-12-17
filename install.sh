@@ -224,7 +224,12 @@ copy_factory() {
     cp -R "$item" "$dest/$name"
   done
   rm -rf -- "$dest/scripts/fixtures"
-  find "$dest/scripts" -type f -name '*.test.ts' -delete
+  local sub
+  for sub in scripts bin lib; do
+    if [[ -d "$dest/$sub" ]]; then
+      find "$dest/$sub" -type f -name '*.test.ts' -delete
+    fi
+  done
   if [[ -z "${DELIVERY_INSTALL_SKIP_BUN:-}" ]]; then
     copy_runtime_modules "$root/factory" "$dest"
   fi
@@ -272,6 +277,10 @@ adapter_runtime=""
 provider_runtime=""
 composed_runtime=""
 install_scratch=""
+shim_backup=""
+shim_installed=0
+bin_dir="${DELIVERY_BIN_DIR:-$HOME/.local/bin}"
+shim_path="$bin_dir/delivery"
 cleanup() {
   if declare -F release_bun_install_lock >/dev/null 2>&1; then
     release_bun_install_lock
@@ -280,6 +289,15 @@ cleanup() {
     rm -rf -- "$staging"
   fi
   rm -f -- "$adapter_runtime" "$provider_runtime" "$composed_runtime"
+  if [[ "$shim_installed" -eq 1 ]]; then
+    if [[ -n "$shim_backup" && -e "$shim_backup" ]]; then
+      mv "$shim_backup" "$shim_path" 2>/dev/null || true
+    else
+      rm -f -- "$shim_path" 2>/dev/null || true
+    fi
+  elif [[ -n "$shim_backup" && -e "$shim_backup" ]]; then
+    rm -f -- "$shim_backup" 2>/dev/null || true
+  fi
   if [[ "$activated" -eq 1 && -n "$install_scratch" ]]; then
     if ! bash "$adapters_root/$adapter/rollback.sh"; then
       echo "warning: the $adapter rollback did not finish; its saved copies are kept at: $install_scratch" >&2
@@ -420,11 +438,50 @@ for provider in "${providers[@]+"${providers[@]}"}"; do
   composed_runtime=""
   bun "$root/factory/scripts/provider-contract.ts" status \
     "$providers_root/$provider/provider.json" \
-    "${DELIVERY_BIN_DIR:-$HOME/.local/bin}"
+    "$bin_dir"
 done
 
+install_delivery_shim() {
+  local target_dir="$1"
+  local target_path="$target_dir/delivery"
+  local factory_path="$skills_dir/_factory"
+  local escaped_factory tmp_shim
+  mkdir -p "$target_dir"
+  if [[ -e "$target_path" || -L "$target_path" ]]; then
+    shim_backup="$(mktemp "$target_dir/.delivery-shim-backup.XXXXXX")"
+    cp -P "$target_path" "$shim_backup"
+  fi
+  escaped_factory="$(printf '%s' "$factory_path" | sed "s/'/'\\\\''/g")"
+  tmp_shim="$(mktemp "$target_dir/.delivery-shim.XXXXXX")"
+  cat >"$tmp_shim" <<EOF
+#!/usr/bin/env sh
+set -eu
+default_factory='${escaped_factory}'
+factory_root="\${DELIVERY_FACTORY_ROOT:-\$default_factory}"
+export DELIVERY_FACTORY_ROOT="\$factory_root"
+if command -v bun >/dev/null 2>&1; then
+  exec bun "\$factory_root/bin/delivery.ts" "\$@"
+elif [ -x "\${HOME:-}/.bun/bin/bun" ]; then
+  exec "\${HOME}/.bun/bin/bun" "\$factory_root/bin/delivery.ts" "\$@"
+else
+  echo "bun is required on PATH to run delivery" >&2
+  exit 1
+fi
+EOF
+  chmod 755 "$tmp_shim"
+  mv "$tmp_shim" "$target_path"
+  shim_installed=1
+}
+
+install_delivery_shim "$bin_dir"
+
 activated=0
+shim_installed=0
 trap - EXIT
+if [[ -n "$shim_backup" && -e "$shim_backup" ]]; then
+  rm -f -- "$shim_backup" 2>/dev/null || true
+  shim_backup=""
+fi
 if [[ -n "$install_scratch" ]]; then
   rm -rf -- "$install_scratch"
   install_scratch=""
@@ -438,6 +495,8 @@ fi
 
 echo "Skills -> $skills_dir"
 echo "Runtime -> $skills_dir/_factory"
+echo "CLI -> $shim_path"
 echo "Reload the host session so the installed skills are picked up."
 echo "Factory root: $skills_dir/_factory"
+echo "From the target git repository, run: delivery doctor"
 echo "From the target git repository, run: bun \"$skills_dir/_factory/scripts/doctor.ts\""
