@@ -11,6 +11,12 @@ import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import { buildImprovementDigest } from "./improvement-digest";
 import { resolveStateRoot } from "./improvement-state";
 import { ConcurrencyConflict } from "./ledger-store";
+import {
+	type CollisionGitRunner,
+	type CollisionReport,
+	type SessionWorktreeHint,
+	detectFileCollisions,
+} from "./monitor-collisions";
 import { createCostTracker } from "./monitor-cost";
 import {
 	type EmergencyStopExecutor,
@@ -53,6 +59,11 @@ import {
 	applyInboxApproval,
 } from "./monitor-runs";
 import {
+	type TimelineRecorder,
+	TimelineWindow,
+	createTimelineRecorder,
+} from "./monitor-timeline";
+import {
 	type AgentSession,
 	type SessionFilter,
 	type SessionProvider,
@@ -80,6 +91,7 @@ export interface MonitorServerHandle {
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 4319;
+const DEFAULT_COLLISIONS_CACHE_TTL_MS = 2_000;
 const DEFAULT_GUARDRAIL_SWEEP_MS = 15_000;
 const LOOPBACK_HOST = /^127\.0\.0\.1(:\d+)?$/;
 
@@ -254,6 +266,11 @@ export function startMonitorServer(options: {
 	host?: string;
 	port?: number;
 	now?: () => Date;
+	gitRunner?: CollisionGitRunner;
+	sessionHints?: Readonly<Record<string, SessionWorktreeHint>>;
+	collisionsCacheTtlMs?: number;
+	timelineRecorder?: TimelineRecorder;
+	timelineHistoryPath?: string | null;
 	guardrailsPath?: string;
 	guardrailSweepIntervalMs?: number;
 	guardrailCooldownMs?: number;
@@ -289,6 +306,63 @@ export function startMonitorServer(options: {
 	const emergencyStop: EmergencyStopExecutor =
 		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
+	const collisionsCacheTtlMs = Math.max(
+		0,
+		options.collisionsCacheTtlMs ?? DEFAULT_COLLISIONS_CACHE_TTL_MS,
+	);
+	let cachedCollisions: { atMs: number; report: CollisionReport } | null = null;
+	let inFlightCollisions: Promise<CollisionReport> | null = null;
+
+	const getCollisionsReport = async (): Promise<CollisionReport> => {
+		const currentNow = now();
+		const nowMs = currentNow.getTime();
+		if (
+			cachedCollisions !== null &&
+			collisionsCacheTtlMs > 0 &&
+			nowMs - cachedCollisions.atMs >= 0 &&
+			nowMs - cachedCollisions.atMs < collisionsCacheTtlMs
+		) {
+			return cachedCollisions.report;
+		}
+		if (inFlightCollisions !== null) {
+			return inFlightCollisions;
+		}
+		const pending = (async () => {
+			const snapshot = await aggregateSessions(providers, currentNow);
+			const report = await detectFileCollisions({
+				repoRoot: options.repoRoot,
+				sessions: snapshot.sessions,
+				...(options.gitRunner === undefined
+					? {}
+					: { gitRunner: options.gitRunner }),
+				...(options.sessionHints === undefined
+					? {}
+					: { sessionHints: options.sessionHints }),
+				now: currentNow,
+			});
+			cachedCollisions = { atMs: nowMs, report };
+			return report;
+		})();
+		inFlightCollisions = pending;
+		try {
+			return await pending;
+		} finally {
+			if (inFlightCollisions === pending) {
+				inFlightCollisions = null;
+			}
+		}
+	};
+
+	const timeline =
+		options.timelineRecorder ??
+		createTimelineRecorder({
+			...(options.timelineHistoryPath !== undefined
+				? { historyPath: options.timelineHistoryPath }
+				: options.stateRoot !== undefined
+					? { stateRoot: options.stateRoot }
+					: { repoRoot: options.repoRoot }),
+			now,
+		});
 	const costTracker = createCostTracker();
 	const monitorSessionIds = resolveMonitorSelfIds(options.monitorSessionIds);
 	const guardrailEnforcer = createGuardrailEnforcer({
@@ -790,6 +864,7 @@ export function startMonitorServer(options: {
 				}
 				const currentNow = now();
 				const snapshot = await aggregateSessions(providers, currentNow);
+				timeline.recordSnapshot(snapshot, currentNow);
 				const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
 				const { costSummary, sessionCosts } = costTracker.evaluate(
 					snapshot.sessions,
@@ -844,6 +919,31 @@ export function startMonitorServer(options: {
 					{
 						"Cache-Control": "no-store",
 						"X-Delivery-CSRF": csrfToken,
+					},
+				);
+			}
+			if (request.method === "GET" && url.pathname === "/api/collisions") {
+				const report = await getCollisionsReport();
+				return json(report, 200, { "Cache-Control": "no-store" });
+			}
+			if (request.method === "GET" && url.pathname === "/api/timeline") {
+				const rawWindow = url.searchParams.get("window") ?? "24h";
+				const parsedWindow = TimelineWindow.safeParse(rawWindow);
+				if (!parsedWindow.success) {
+					return json({ error: "Window must be 24h or 7d" }, 400, {
+						"Cache-Control": "no-store",
+					});
+				}
+				const currentNow = now();
+				if (timeline.getSamples().length === 0) {
+					const snapshot = await aggregateSessions(providers, currentNow);
+					timeline.recordSnapshot(snapshot, currentNow);
+				}
+				return json(
+					timeline.buildTimeline(parsedWindow.data, currentNow),
+					200,
+					{
+						"Cache-Control": "no-store",
 					},
 				);
 			}

@@ -15,6 +15,7 @@ import {
 	createCursorIdeProvider,
 } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
+import { CollisionReport } from "./monitor-collisions";
 import { CostSummary, SessionCostTelemetry } from "./monitor-cost";
 import {
 	DEFAULT_GUARDRAILS_CONFIG,
@@ -30,6 +31,7 @@ import {
 	defaultProviders,
 	startMonitorServer,
 } from "./monitor-server";
+import { TimelineReport } from "./monitor-timeline";
 import {
 	type AgentSession,
 	MonitorSnapshot,
@@ -767,6 +769,108 @@ test("Cursor IDE sessions filter by runtime=ide and are skipped by both per-agen
 	expect(killAllBody.skipped).toBe(1);
 	expect(killAllBody.failed).toBe(0);
 	expect(stops).toEqual(["fake:1"]);
+});
+
+test("GET /api/collisions returns a no-store CollisionReport and enforces the loopback Host guard", async () => {
+	const repoRoot = tempRepo();
+	const handle = startMonitorServer({
+		repoRoot,
+		providers: [
+			fakeProvider("delivery", [
+				session("delivery:r1:MON-4A", {
+					provider: "delivery",
+					task: "Collision radar",
+					delivery: { runId: "r1", key: "MON-4A", sandboxed: false },
+				}),
+				session("delivery:r1:MON-4B", {
+					provider: "delivery",
+					task: "Timeline recorder",
+					delivery: { runId: "r1", key: "MON-4B", sandboxed: false },
+				}),
+			]),
+		],
+		gitRunner: async (_cwd, args) => {
+			if (args[0] === "worktree") {
+				return {
+					code: 0,
+					stdout: [
+						"worktree /wt/MON-4A",
+						"HEAD 111",
+						"branch refs/heads/feat/MON-4A",
+						"",
+						"worktree /wt/MON-4B",
+						"HEAD 222",
+						"branch refs/heads/feat/MON-4B",
+						"",
+					].join("\n"),
+					stderr: "",
+				};
+			}
+			if (args[0] === "status") {
+				return { code: 0, stdout: " M scripts/monitor-ui.ts\n", stderr: "" };
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		},
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const res = await fetch(`${handle.url}/api/collisions`);
+	expect(res.status).toBe(200);
+	expect(res.headers.get("cache-control")).toBe("no-store");
+	const report = CollisionReport.parse(await res.json());
+	expect(report.generatedAt).toBe(NOW.toISOString());
+	expect(report.collisions).toHaveLength(1);
+	expect(report.collisions[0]?.path).toBe("scripts/monitor-ui.ts");
+	expect(report.collisions[0]?.severity).toBe("high");
+	expect(report.collisions[0]?.sessions.map((s) => s.id)).toEqual([
+		"delivery:r1:MON-4A",
+		"delivery:r1:MON-4B",
+	]);
+
+	const hostile = await rawGet(handle.port, "/api/collisions", "evil.example");
+	expect(hostile.status).toBe(403);
+});
+
+test("GET /api/timeline supports 24h and 7d windows, validates window param, and enforces loopback Host guard", async () => {
+	const handle = start([
+		fakeProvider("fake", [
+			session("fake:wait", {
+				status: "idle",
+				startedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
+				currentActivity: "Idle for 30m",
+			}),
+		]),
+	]);
+
+	const res24 = await fetch(`${handle.url}/api/timeline?window=24h`);
+	expect(res24.status).toBe(200);
+	expect(res24.headers.get("cache-control")).toBe("no-store");
+	const report24 = TimelineReport.parse(await res24.json());
+	expect(report24.window).toBe("24h");
+	expect(report24.windowHours).toBe(24);
+	expect(report24.totalHumanWaitMs).toBe(2 * 3_600_000);
+	expect(report24.longestWaitSession?.id).toBe("fake:wait");
+
+	const res7d = await fetch(`${handle.url}/api/timeline?window=7d`);
+	expect(res7d.status).toBe(200);
+	expect(res7d.headers.get("cache-control")).toBe("no-store");
+	const report7d = TimelineReport.parse(await res7d.json());
+	expect(report7d.window).toBe("7d");
+	expect(report7d.windowHours).toBe(168);
+
+	const bad = await fetch(`${handle.url}/api/timeline?window=30d`);
+	expect(bad.status).toBe(400);
+	expect(bad.headers.get("cache-control")).toBe("no-store");
+	expect(await bad.json()).toEqual({ error: "Window must be 24h or 7d" });
+
+	const hostile = await rawGet(
+		handle.port,
+		"/api/timeline?window=24h",
+		"localhost",
+	);
+	expect(hostile.status).toBe(403);
 });
 
 test("POST /api/emergency-stop stops killable sessions and selected system targets, rejecting empty target sets", async () => {
@@ -1593,6 +1697,89 @@ test("GET /api/digest ranks recurring papercut clusters across runs read-only", 
 	expect(
 		digest.seedCommands.some((c) => c.startsWith("/delivery improve")),
 	).toBe(true);
+});
+
+test("GET /api/timeline does not double-record when buffer already has samples from GET /api/sessions", async () => {
+	let listCalls = 0;
+	let currentNow = new Date(NOW.getTime());
+	const countingProvider: SessionProvider = {
+		id: "fake",
+		async listSessions() {
+			listCalls += 1;
+			return {
+				mode: "available",
+				sessions: [session("fake:1", { status: "active" })],
+			};
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [countingProvider],
+		port: 0,
+		now: () => currentNow,
+	});
+	handles.push(handle);
+
+	await fetch(`${handle.url}/api/sessions`);
+	expect(listCalls).toBe(1);
+
+	currentNow = new Date(NOW.getTime() + 120_000);
+	const tlRes = await fetch(`${handle.url}/api/timeline?window=24h`);
+	expect(tlRes.status).toBe(200);
+	expect(listCalls).toBe(1);
+});
+
+test("GET /api/collisions deduplicates concurrent in-flight scans and serves cached results within TTL", async () => {
+	let gitCalls = 0;
+	let currentNow = new Date(NOW.getTime());
+	let releaseWorktree: (() => void) | undefined;
+	const worktreeGate = new Promise<void>((resolve) => {
+		releaseWorktree = resolve;
+	});
+
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [fakeProvider("delivery", [session("delivery:r1:A")])],
+		collisionsCacheTtlMs: 2_000,
+		gitRunner: async (_cwd, args) => {
+			gitCalls += 1;
+			if (args[0] === "worktree") {
+				await worktreeGate;
+				return {
+					code: 0,
+					stdout: "worktree /wt/a\nHEAD 111\nbranch refs/heads/a\n\n",
+					stderr: "",
+				};
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		},
+		port: 0,
+		now: () => currentNow,
+	});
+	handles.push(handle);
+
+	// Fire two concurrent requests -> should share one in-flight scan
+	const p1 = fetch(`${handle.url}/api/collisions`);
+	const p2 = fetch(`${handle.url}/api/collisions`);
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	releaseWorktree?.();
+	const [r1, r2] = await Promise.all([p1, p2]);
+	expect(r1.status).toBe(200);
+	expect(r2.status).toBe(200);
+	const callsAfterFirst = gitCalls;
+	expect(callsAfterFirst).toBe(3); // 1 worktree + 1 status + 1 diff
+
+	// Within TTL (1s later) -> served from cache, no new git calls
+	currentNow = new Date(NOW.getTime() + 1_000);
+	const r3 = await fetch(`${handle.url}/api/collisions`);
+	expect(r3.status).toBe(200);
+	expect(gitCalls).toBe(callsAfterFirst);
+
+	// After TTL (2.5s later) -> triggers fresh scan
+	currentNow = new Date(NOW.getTime() + 2_500);
+	const r4 = await fetch(`${handle.url}/api/collisions`);
+	expect(r4.status).toBe(200);
+	expect(gitCalls).toBe(callsAfterFirst * 2);
 });
 
 test("POST /api/sessions/:id/followup forwards valid cloud follow-ups, refuses unsupported providers, and 404s unknown ids", async () => {
