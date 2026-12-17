@@ -393,7 +393,7 @@ describe("continuous delivery authorization", () => {
 			fanOut,
 			deliveryEntries,
 			epicToBacklog,
-			rootReadme,
+			referenceDocs,
 		]) {
 			expect(plain(document)).toMatch(/maxParallelWorktrees/i);
 		}
@@ -995,7 +995,7 @@ describe("bounded recovery and replay safety", () => {
 		expect(plain(addressCommentsFlow)).toMatch(
 			/rust, php, and swift format-only.*bin\/rustfmt.*bin\/php-format.*bin\/swift-format/i,
 		);
-		expect(plain(rootReadme)).toMatch(
+		expect(plain(workflowDocs)).toMatch(
 			/python function, class,\s*parameter, or local/i,
 		);
 		const controller = read("agents/task-profile-controller.md");
@@ -1173,25 +1173,19 @@ describe("bounded recovery and replay safety", () => {
 	});
 
 	test("operator docs describe risk-based review spend", () => {
-		for (const document of [
-			rootReadme,
-			workflowDocs,
-			referenceDocs,
-			runtimeFlow,
-		]) {
+		for (const document of [workflowDocs, referenceDocs, runtimeFlow]) {
 			expect(document).toContain("review-fanout.ts");
 			expect(plain(document)).toMatch(/small reversible change/i);
 		}
-		expect(plain(rootReadme)).toMatch(/reply-only round/i);
 		expect(plain(workflowDocs)).toMatch(/reply-only round/i);
 		expect(plain(referenceDocs)).toMatch(/lenses array is authoritative/i);
 		expect(plain(runtimeReviewFanout)).toMatch(
 			/lenses array is authoritative/i,
 		);
-		expect(plain(rootReadme)).toMatch(
+		expect(plain(workflowDocs)).toMatch(
 			/typescript, javascript, python, java, go, c#, or kotlin/i,
 		);
-		expect(plain(rootReadme)).toMatch(
+		expect(plain(workflowDocs)).toMatch(
 			/acknowledgement-only, mention-only, url-only, and emoji-only/i,
 		);
 		expect(plain(referenceDocs)).toMatch(
@@ -1201,11 +1195,11 @@ describe("bounded recovery and replay safety", () => {
 		expect(plain(workflowDocs)).toMatch(
 			/whole-body suggestion fence is applied without the implementer/i,
 		);
-		expect(plain(rootReadme)).toMatch(
+		expect(plain(workflowDocs)).toMatch(
 			/\/execute skips the test-writer, red gate, and implementer/i,
 		);
 		expect(plain(workflowDocs)).toMatch(/unique python parameter or local/i);
-		expect(plain(rootReadme)).toMatch(
+		expect(plain(workflowDocs)).toMatch(
 			/unique typescript, python, java, go, c#, or kotlin missing import/i,
 		);
 		expect(plain(referenceDocs)).toMatch(/node_modules\/\.bin\/prettier/i);
@@ -1287,7 +1281,7 @@ describe("bounded recovery and replay safety", () => {
 		expect(plain(runtimeModelEvaluation)).toMatch(
 			/never estimates tokens saved/i,
 		);
-		expect(plain(rootReadme)).toMatch(/never estimates tokens saved/i);
+		expect(plain(workflowDocs)).toMatch(/never estimates tokens saved/i);
 		expect(plain(referenceDocs)).toMatch(/never estimates tokens saved/i);
 	});
 
@@ -1745,7 +1739,6 @@ describe("release-readiness lens tier", () => {
 			runtimeReviewFanout,
 			workflowDocs,
 			referenceDocs,
-			rootReadme,
 		]) {
 			expect(plain(document)).toMatch(
 				/release-readiness lens subagents.*standard/i,
@@ -1855,7 +1848,7 @@ describe("auto lands approved, green changes through the land gate", () => {
 	});
 
 	test("operation lists in the docs name every normalized forge operation", () => {
-		for (const doc of [runtime, rootReadme, referenceDocs]) {
+		for (const doc of [runtime, referenceDocs]) {
 			for (const operation of FORGE_OPERATIONS) {
 				expect(doc).toContain(`\`${operation}\``);
 			}
@@ -2045,7 +2038,7 @@ test("every operator page that tabulates levels copies the level table exactly",
 	const examples = read("../docs/examples.md");
 	const gettingStarted = read("../docs/getting-started.md");
 	for (const [doc, heading] of [
-		[rootReadme, "## Levels"],
+		[rootReadme, "### Levels"],
 		[workflowDocs, "## Levels"],
 	] as const) {
 		const copied = rows(levelSection(doc, heading));
@@ -2059,14 +2052,15 @@ test("every operator page that tabulates levels copies the level table exactly",
 			]);
 		}
 	}
-	const readmeLevels = plain(levelSection(rootReadme, "## Levels"));
+	const readmeLevels = plain(levelSection(rootReadme, "### Levels"));
+	const workflowLevels = plain(levelSection(workflowDocs, "## Levels"));
 	for (const floor of [
 		/Holdout review, the \/code-review-max and \/mr-review chain, and the frontier model for review/,
 		/changes a dependency, is one-way, or was not fully classified/,
 		/Release-readiness lenses, the readiness GO and its rollback plan, and the land gate/,
 		/Fast models stay evaluation-only/,
 	]) {
-		expect(readmeLevels).toMatch(floor);
+		expect(workflowLevels).toMatch(floor);
 	}
 	for (const name of [
 		"MAX_PARALLEL_WORKTREES",
@@ -2083,9 +2077,9 @@ test("every operator page that tabulates levels copies the level table exactly",
 		"/delivery auto min ABC-1234",
 		"/delivery min ABC-5678",
 	]) {
-		expect(rootReadme).toContain(command);
 		expect(workflowDocs).toContain(command);
 	}
+	expect(rootReadme).toContain("/delivery auto max <idea, PRD path, or key>");
 	expect(gettingStarted).toContain(
 		"/delivery auto max <idea, PRD path, or key>",
 	);
@@ -2118,7 +2112,7 @@ test("every operator page that tabulates levels copies the level table exactly",
 	);
 	const quoted = changed.reason?.split(";")[0] ?? "";
 	expect(quoted).toBe("this run was approved at the min level");
-	for (const doc of [rootReadme, troubleshooting]) {
+	for (const doc of [workflowDocs, troubleshooting]) {
 		expect(plain(doc)).toContain(quoted);
 	}
 	expect(() => splitLevel("max min ABC-1", new Set())).toThrow(
@@ -2332,12 +2326,12 @@ test("the operator docs walk through the current review loop with the real scrip
 	}
 	expect(examples).toContain("review-scope.ts");
 	expect(existsSync(join(ROOT, "agents", "approach-challenger.md"))).toBe(true);
-	expect(rootReadme).toContain("### How one ticket moves");
-	expect(rootReadme).toContain('challenge["Challenge the approach"]');
-	expect(rootReadme).toContain(
+	expect(workflowDocs).toContain("### How one ticket moves");
+	expect(workflowDocs).toContain('challenge["Challenge the approach"]');
+	expect(workflowDocs).toContain(
 		'address -->|"cumulative gates, no review"| review',
 	);
-	expect(plain(rootReadme)).toMatch(
+	expect(plain(workflowDocs)).toMatch(
 		/runs tests, lint, and typecheck across the whole branch, and no review of its own/,
 	);
 	expect(workflowDocs).toContain("## Review loop");

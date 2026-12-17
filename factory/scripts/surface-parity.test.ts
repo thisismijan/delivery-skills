@@ -140,7 +140,6 @@ describe("cross-file surface and keyword parity", () => {
 		const proseFiles = [
 			"skills/draft/reference/scripted-verdicts.md",
 			"factory/agents/feasibility-analyst.md",
-			"README.md",
 			"docs/workflow.md",
 			"docs/reference.md",
 		];
@@ -153,9 +152,9 @@ describe("cross-file surface and keyword parity", () => {
 		}
 	});
 
-	test("every FAST_SAFETY_FLOORS entry is listed in README safety-floor guarantees", () => {
-		const readme = flat(readRepoFile("README.md"));
-		const floorSentence = readme.match(/Safety floors keep[^.]*\./)?.[0];
+	test("every FAST_SAFETY_FLOORS entry is listed in operator safety-floor guarantees", () => {
+		const workflow = flat(readRepoFile("docs/workflow.md"));
+		const floorSentence = workflow.match(/Safety floors keep[^.]*\./)?.[0];
 		expect(floorSentence).toBeDefined();
 		for (const floor of FAST_SAFETY_FLOORS) {
 			expect(floorSentence).toContain(floor);

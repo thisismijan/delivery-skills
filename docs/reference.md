@@ -1253,9 +1253,63 @@ that needs a model or forge API needs `open`.
 
 | Provider | Credentials | Identity overrides |
 |----------|-------------|--------------------|
-| GitHub | `GITHUB_TOKEN`, `GH_TOKEN`, `GH_TOKEN_FILE`, `~/token` | `GH_HOST` / `GITHUB_HOST`, `GH_REPO` / `GITHUB_REPOSITORY` |
-| GitLab | `GITLAB_TOKEN`, `GL_TOKEN_FILE`, `~/token` | `GL_HOST`, `GL_PROJECT` |
+| GitHub | `GITHUB_TOKEN`, `GH_TOKEN`, `GH_TOKEN_FILE`, `~/github-token`, or authenticated `gh auth status` | `GH_HOST` / `GITHUB_HOST`, `GH_REPO` / `GITHUB_REPOSITORY` |
+| GitLab | `GITLAB_TOKEN`, `GL_TOKEN_FILE`, `~/gitlab-token`, or authenticated `glab auth status` | `GL_HOST`, `GL_PROJECT` |
 | Jira | `JIRA_SITE`, email+token or token file | Project key per repository: `delivery-init.ts --work-items jira --setting project=<KEY>`; MCP transport also records `--setting site=<url>` for `cloudId`. Board moves need `--setting board=<board-id>`. Placement: `--setting assignee=<me, none, or account id>` and `--setting sprint=<active, next, none, or sprint id>` (see `providers/jira/README.md`) |
+
+Legacy `~/token` is no longer shared by GitHub and GitLab. If `~/token` exists,
+`doctor.ts` emits a non-secret migration notice pointing to `~/github-token` or
+`~/gitlab-token`.
+
+## Constitution and run contracts
+
+[`skills/delivery/SDLC-CONSTITUTION.md`](../skills/delivery/SDLC-CONSTITUTION.md)
+is the short policy kernel for the whole lifecycle. Its machine-readable
+companion,
+[`sdlc-constitution.json`](../skills/delivery/sdlc-constitution.json), maps
+each commandment to a schema, gate, state-machine transition, contract test, or
+explicit judgement boundary. Every stage loads the same version.
+
+The constitution has highest precedence. The remaining order is the delivery
+conductor, auto workflow, ledger contract, current stage spec, and stage skill.
+Historical workflow notes are non-actionable.
+
+Humans own approving each change and every merge outside the land gate in
+`/delivery auto`, tracker close (closing, reopening, deleting, or moving a
+ticket backwards), release-risk acceptance, failed-gate override, and every
+live-skill install or rollback.
+
+When the final groomed plan is approved, delivery writes
+`.delivery/runs/<id>.run-contract.json`. To change scope, create a new plan
+version that names the previous contract hash, explains the reason and affected
+invariant, and records a new explicit approval. For the constitution-only
+runtime and CI check, run:
+
+```bash
+bun "$FACTORY_ROOT/scripts/sdlc-constitution.ts" preflight
+```
+
+## Capability prerequisites
+
+A host can run this pack when it can load skills from the installed directory,
+read and write `.delivery/` and `.review/` in the target repository, run
+subprocesses for deterministic gates, enforce a mutation boundary (`read-only`
+or `full-lifecycle` profile), dispatch isolated mutating workers
+(`worker.dispatch`), confirm a repository work-item provider, and call forge
+operations through `scripts/forge-provider.ts` (or recorded session tools).
+
+## Layout
+
+```text
+docs/                      # operator guides (start at docs/README.md)
+skills/                    # generic skills any capable host can load
+skills/<name>/reference/   # detail a skill reads only when its pointer's case applies
+skills/delivery/SDLC-CONSTITUTION.md  # policy kernel loaded by every stage
+factory/                   # gate scripts and subagent prompts
+factory/model-catalogue.json  # capability tiers to exact advertised models
+adapters/                  # optional runtime integrations and compatibility
+providers/                 # optional forge, work-item, review, and spec tools
+```
 
 ## Artifacts (gitignored in the target repo)
 
@@ -1275,12 +1329,15 @@ that needs a model or forge API needs `open`.
 ## Doctor
 
 `bun "$FACTORY_ROOT/scripts/doctor.ts"` exits 0 when **read-only lifecycle**
-checks pass. An unpinned Bun version, an unverified mutation hook, and active
-run-contract constitution skew do not fail that exit. Full lifecycle is a
-separate verdict: pinned Bun, a verified denial hook, and no constitution skew
-against active `.delivery/runs/*.run-contract.json` files. Optional provider
-and OpenSpec gaps do not fail read-only readiness. Init reprints only
-unresolved checks after it writes configuration.
+checks pass. An incompatible Bun version (`<1.4.2` or `>=2.0.0`), an unverified
+mutation hook, and active run-contract constitution skew do not fail that exit.
+Full lifecycle is a separate verdict: compatible Bun (`>=1.4.2 <2.0.0` on
+operator machines; CI remains pinned to `1.4.2`), a verified denial hook, and
+no constitution skew against active `.delivery/runs/*.run-contract.json` files.
+Optional provider and OpenSpec gaps do not fail read-only readiness. Init
+reprints only unresolved checks after it writes configuration; pass `--quick`
+to `delivery-init.ts` for single-confirmation initialization that skips
+optional placement, board-map, worktree-file, and sandbox prompts.
 
 Doctor names one **host profile**. A host is `full-lifecycle` when its mutation
 guard check passes and its manifest does not declare `read-only`. Every other

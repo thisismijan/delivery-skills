@@ -14,8 +14,8 @@ Add that bin directory to `PATH`. Mix with Jira:
 ./install.sh --skills-dir <path> --provider gitlab --provider jira
 ```
 
-Cursor and Claude wrappers already pass `--provider gitlab`. Extra
-`--provider` flags still overlay.
+Host wrappers install the generic pack by default; pass `--provider gitlab`
+after the wrapper to enable GitLab. Extra `--provider` flags still overlay.
 
 ## Protocol
 
@@ -66,7 +66,9 @@ username as `assignee` and its milestone title as `sprint`.
 
 Host and project come from origin. Override with `GL_HOST` and `GL_PROJECT`
 for self-hosted GitLab when origin is not enough. Credentials:
-`GITLAB_TOKEN`, `GL_TOKEN_FILE`, or `~/token` (never argv). Publishing notes
+`GITLAB_TOKEN`, `GL_TOKEN_FILE`, `~/gitlab-token`, or an authenticated
+`glab auth status` session (never argv). Legacy `~/token` is not used so GitHub
+and GitLab credentials never collide. Publishing notes
 needs an `api` token, not `read_api`.
 
 `providers/gitlab/cloud-setup.sh` is an extra Cloud helper that also requires

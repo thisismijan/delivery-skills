@@ -1,8 +1,9 @@
 # Getting started
 
-Pinned runtime: Bun `1.4.2` (`factory/package.json` `packageManager`). The
-installer checks that version before copying files and prints the exact
-install command when Bun is missing or unmatched. Put
+Runtime: Bun `>=1.4.2 <2.0.0` on operator machines (CI stays pinned to `1.4.2`
+from `factory/package.json` `packageManager`). The installer accepts any
+same-major compatible Bun version and fails closed with the exact install
+command when Bun is missing, older than `1.4.2`, or `>=2.0.0`. Put
 `${DELIVERY_BIN_DIR:-$HOME/.local/bin}` on `PATH` so installed provider tools
 are visible to doctor.
 
@@ -28,8 +29,8 @@ Generic install (no host overlay, no remote provider):
 ./install.sh --skills-dir .agents/skills
 ```
 
-Typical GitHub personal-skills install on Cursor, replacing the wrapper's
-default GitLab provider:
+Typical GitHub personal-skills install on Cursor (host wrappers install the
+generic `local-files` pack by default and forward `--provider` flags):
 
 ```bash
 bash adapters/cursor/install.sh --provider github
@@ -100,6 +101,19 @@ the absolute path, for example `"$HOME/.bun/bin/bun" "$FACTORY_ROOT/scripts/doct
 Doctor never installs a binary or edits a shell profile.
 
 ## 3. Confirm work items
+
+For one-step initialization (writes `.gitignore` and `.delivery/work-items.json`
+and skips optional board-map, worktree-file, and sandbox prompts):
+
+```bash
+bun "$FACTORY_ROOT/scripts/delivery-init.ts" --quick --work-items local-files
+```
+
+Running `delivery-init.ts --quick` without `--work-items` lists available
+options (with a non-authoritative remote hint if `origin` points to GitHub or
+GitLab) and exits non-zero until you confirm one explicitly.
+
+For full interactive setup:
 
 ```bash
 bun "$FACTORY_ROOT/scripts/work-item-config.ts" options \
