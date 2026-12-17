@@ -1,0 +1,12 @@
+{
+  "workItemKey": "ROAD-8",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/spec-archive.ts",
+    "factory/scripts/toolchain-profile.ts",
+    "factory/scripts/delivery-init.ts",
+    "skills/openspec-archive/SKILL.md",
+    "skills/execute/SKILL.md",
+    "skills/delivery/workflows/setup.md"
+  ]
+}

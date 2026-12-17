@@ -1,0 +1,18 @@
+{
+  "workItemKey": "ROAD-5",
+  "complexitySignal": "high",
+  "frontierJustification": "Cross-cutting CLI architecture and atomic stage-entry state-machine consolidation touching conductor bootstrap, preflight, spend checks, model resolution, skill cold-start budgets, and install packaging.",
+  "affectedAreas": [
+    "factory/bin/delivery.ts",
+    "factory/scripts/step-gate.ts",
+    "factory/scripts/conductor-bootstrap.ts",
+    "factory/scripts/stage-preflight.ts",
+    "factory/skill-size-ceilings.json",
+    "install.sh",
+    "factory/RUNTIME.md",
+    "skills/delivery/SKILL.md",
+    "skills/delivery/workflows/auto.md",
+    "skills/draft/SKILL.md",
+    "skills/execute/SKILL.md"
+  ]
+}

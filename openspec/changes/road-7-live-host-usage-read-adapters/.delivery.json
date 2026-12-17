@@ -1,0 +1,13 @@
+{
+  "workItemKey": "ROAD-7",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/host-usage-reader.ts",
+    "factory/scripts/capture-usage.ts",
+    "factory/scripts/run-spend.ts",
+    "factory/scripts/sessions.ts",
+    "adapters/cursor/adapter.json",
+    "adapters/claude-code/adapter.json",
+    "adapters/codex/adapter.json"
+  ]
+}
