@@ -583,9 +583,48 @@ label.toggle input{
   min-width:58px;
   text-align:right;
 }
-.kill-btn{
+.kill-btn,.peek-btn,.open-btn{
   padding:4px 10px;
   font-size:12px;
+}
+.peek-drawer{
+  grid-column:2 / -1;
+  border-top:1px solid var(--line);
+  margin-top:8px;
+  padding-top:8px;
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  font-size:12px;
+}
+.peek-question{
+  border:1px solid #F59E0B;
+  border-left:3px solid #D97706;
+  background:#FEF3C7;
+  border-radius:6px;
+  padding:5px 8px;
+  color:#B45309;
+  overflow-wrap:anywhere;
+}
+.peek-meta{
+  display:flex;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.peek-events{
+  margin:0;
+  padding-left:16px;
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  font:12px var(--mono);
+}
+.peek-event{
+  overflow-wrap:anywhere;
+}
+.peek-status{
+  color:var(--muted);
+  font-style:italic;
 }
 
 /* Runs & Inbox + Digest views */
@@ -892,7 +931,12 @@ var state = {
     }
   })(),
   groupBy: "session",
-  collapsed: {}
+  collapsed: {},
+  peekId: null,
+  peekData: null,
+  peekError: null,
+  peekLoading: false,
+  peekReqId: 0
 };
 var $ = function (id) { return document.getElementById(id); };
 
@@ -1102,6 +1146,96 @@ function visibleSessions() {
   });
 }
 
+function renderPeekDrawer(s) {
+  var drawer = el("div", "peek-drawer");
+  if (state.peekLoading) {
+    drawer.appendChild(el("div", "peek-status", "Loading peek..."));
+    return drawer;
+  }
+  if (state.peekError) {
+    drawer.appendChild(el("div", "peek-status", "Peek failed: " + state.peekError));
+    return drawer;
+  }
+  var data = state.peekData;
+  if (!data || data.sessionId !== s.id) {
+    drawer.appendChild(el("div", "peek-status", "No peek data."));
+    return drawer;
+  }
+  if (data.pendingQuestion) {
+    drawer.appendChild(el("div", "peek-question", "Needs input: " + data.pendingQuestion));
+  }
+  var meta = el("div", "peek-meta");
+  if (data.branch) meta.appendChild(tag("branch: " + data.branch, "mono"));
+  if (data.diffStat && data.diffStat.summary) meta.appendChild(tag("diff: " + data.diffStat.summary, "mono"));
+  if (data.mrUrl) meta.appendChild(tag("MR/PR: " + data.mrUrl, "mono"));
+  if (meta.children.length > 0) drawer.appendChild(meta);
+
+  if (data.events && data.events.length > 0) {
+    var list = el("ul", "peek-events");
+    data.events.forEach(function (ev) {
+      var item = el("li", "peek-event");
+      item.appendChild(tag(ev.kind, "mono"));
+      item.appendChild(el("span", "", " " + ev.text));
+      list.appendChild(item);
+    });
+    drawer.appendChild(list);
+  } else {
+    drawer.appendChild(el("div", "peek-status", "No recent events."));
+  }
+  return drawer;
+}
+
+function togglePeek(s) {
+  if (state.peekId === s.id) {
+    state.peekId = null;
+    state.peekData = null;
+    state.peekError = null;
+    state.peekLoading = false;
+    state.peekReqId += 1;
+    renderView();
+    return;
+  }
+  var reqId = ++state.peekReqId;
+  state.peekId = s.id;
+  state.peekData = null;
+  state.peekError = null;
+  state.peekLoading = true;
+  renderView();
+  fetch("/api/sessions/" + encodeURIComponent(s.id) + "/peek", { cache: "no-store" })
+    .then(function (res) {
+      return res.json().then(function (data) {
+        if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
+        return data;
+      });
+    })
+    .then(function (data) {
+      if (reqId !== state.peekReqId || state.peekId !== s.id) return;
+      state.peekData = data;
+      state.peekLoading = false;
+      renderView();
+    })
+    .catch(function (err) {
+      if (reqId !== state.peekReqId || state.peekId !== s.id) return;
+      state.peekError = err && err.message ? err.message : "unknown error";
+      state.peekLoading = false;
+      renderView();
+    });
+}
+
+function openSession(s) {
+  var banner = $("result-banner");
+  postJson("/api/sessions/" + encodeURIComponent(s.id) + "/open", {})
+    .then(function (data) {
+      var prefix = data && data.ok ? "Opened " : "Open failed for ";
+      banner.textContent = prefix + s.id + ": " + (data && data.message ? data.message : "done");
+      banner.hidden = false;
+    })
+    .catch(function (err) {
+      banner.textContent = "Open failed for " + s.id + ": " + (err && err.message ? err.message : "unknown error");
+      banner.hidden = false;
+    });
+}
+
 function serverFilterParts() {
   var parts = [];
   var provider = $("filter-provider").value;
@@ -1232,6 +1366,16 @@ function renderCard(s) {
     right.appendChild(viewedBtn);
   }
 
+  var peek = el("button", "peek-btn", state.peekId === s.id ? "Hide Peek" : "Peek");
+  peek.type = "button";
+  peek.addEventListener("click", function () { togglePeek(s); });
+  right.appendChild(peek);
+
+  var openBtn = el("button", "open-btn", "Open");
+  openBtn.type = "button";
+  openBtn.addEventListener("click", function () { openSession(s); });
+  right.appendChild(openBtn);
+
   var kill = el("button", "kill-btn danger", "Kill");
   kill.type = "button";
   if (!s.capabilities.canKill) {
@@ -1242,6 +1386,9 @@ function renderCard(s) {
   right.appendChild(kill);
 
   card.appendChild(right);
+  if (state.peekId === s.id) {
+    card.appendChild(renderPeekDrawer(s));
+  }
   return card;
 }
 
