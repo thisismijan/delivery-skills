@@ -199,6 +199,15 @@ describe("delivery CLI (1.1 installed shim without FACTORY_ROOT)", () => {
 			expect(monitorHelp.exitCode, monitorHelp.stderr.toString()).toBe(0);
 			expect(monitorHelp.stdout.toString()).toContain("--port");
 
+			const mcpHelp = Bun.spawnSync(["delivery", "mcp", "--help"], {
+				cwd: repo,
+				env: zeroFactoryEnv({ PATH: cliPath }),
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			expect(mcpHelp.exitCode, mcpHelp.stderr.toString()).toBe(0);
+			expect(mcpHelp.stdout.toString()).toContain("delivery mcp");
+
 			// Mutating step on unenforced generic install fails closed with exit 1
 			const stepProc = Bun.spawnSync(
 				["delivery", "step", "execute", "--repo", repo, "--ticket", "ABC-1"],

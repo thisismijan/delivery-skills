@@ -137,7 +137,7 @@ async function writeLocalWorkItemConfig(repoRoot: string): Promise<void> {
 		JSON.stringify(
 			{
 				version: 1,
-				confirmedAt: "2026-12-17T00:00:00Z",
+				confirmed: true,
 				provider: { kind: "local-files", id: "local-files" },
 			},
 			null,
