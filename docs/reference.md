@@ -1214,6 +1214,8 @@ bun "$FACTORY_ROOT/scripts/worktree-files.ts" confirm <repoRoot> <worktree-files
 bun "$FACTORY_ROOT/scripts/worktree-files.ts" copy <repoRoot> <worktree-path>
 bun "$FACTORY_ROOT/scripts/worktree-close.ts" <worktree-path> [--dry-run]
 bun "$FACTORY_ROOT/scripts/worker-watch.ts" <workers-dir> <dispatch.json>
+bun "$FACTORY_ROOT/scripts/idle-recovery.ts" check <repoRoot> <runId> <KEY> <find-result.json> [--worktree <path>] [--dispatch <dispatch.json>]
+bun "$FACTORY_ROOT/scripts/idle-recovery.ts" apply <repoRoot> <runId> <expected-generation> <KEY> <find-result.json> --who <who> --words <words> [--worktree <path>] [--dispatch <dispatch.json>]
 ```
 
 `/delivery init` proposes the local files git ignores (for example `.env`)
@@ -1232,7 +1234,18 @@ key and its head appears in the journal or under a passing green gate, and 3
 otherwise. A worker is
 finished when its journal row ends in a terminal status (`[go !N]`,
 `[stopped: <reason>]`, or a later one) whatever its idle time; it exits 4
-when none is idle but one is finished.
+when none is idle but one is finished. When an idle worker stopped as
+`[stopped: worker idle]` with no open change and preserved worktree or spec
+artifacts, `idle-recovery.ts check` (also available as `delivery recover-idle check`)
+verifies fail-closed that no worker is active, no open change exists, the kept
+worktree belongs to the repository, and any saved red-gate test hashes still
+match the worktree, then reports `resumeFrom` (`implement`, `red-gate`, or
+`execute-fresh`). After explicit non-canned operator confirmation,
+`idle-recovery.ts apply` (or `delivery recover-idle apply`) records the
+Approvals line and atomically transitions `[stopped: worker idle]` to
+`[executing]` via compare-and-swap (exit 4 on stale generation, exit 3 on
+failed precondition or non-idle stop). Failed-stage `[stopped: <reason>]` keys
+never unlock through this command.
 
 ## Worker sandbox
 

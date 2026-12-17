@@ -3,6 +3,7 @@ import { basename, join, resolve } from "node:path";
 import { runDeliveryInitCli } from "../scripts/delivery-init";
 import { runDeliveryMcpCli } from "../scripts/delivery-mcp";
 import { formatDoctorReport, runDoctor } from "../scripts/doctor";
+import { runIdleRecoveryCli } from "../scripts/idle-recovery";
 import { resolveStateRoot } from "../scripts/improvement-state";
 import { runMonitorCli } from "../scripts/monitor-server";
 import { resolveGitRepositoryRoot } from "../scripts/safe-git";
@@ -34,6 +35,7 @@ const USAGE = [
 	"  monitor [flags]         Start the loopback session monitor server",
 	"  mcp [flags]             Start the local stdio JSON-RPC MCP server",
 	"  step <stage> [flags]    Run atomic fail-closed stage-entry gate",
+	"  recover-idle <cmd>      Verify or apply operator-approved recovery for [stopped: worker idle]",
 	"  upgrade [flags]         Show or run the pack upgrade command",
 	"  version, --version      Print pack version, constitution hash, and factory root",
 ].join("\n");
@@ -439,6 +441,10 @@ export async function runDeliveryCli(
 
 	if (command === "step") {
 		return runStepGateCli(rest, { factoryRoot, cwd, env });
+	}
+
+	if (command === "recover-idle") {
+		return runIdleRecoveryCli(rest);
 	}
 
 	if (command === "upgrade") {

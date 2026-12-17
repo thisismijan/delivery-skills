@@ -1,9 +1,9 @@
 {
-	"cold-start:auto": 48443,
+	"cold-start:auto": 48596,
 	"cold-start:draft": 29932,
 	"cold-start:execute": 30164,
 	"cold-start:review": 49031,
-	"cold-start:single-step": 37165,
+	"cold-start:single-step": 37318,
 	"factory/agents/approach-challenger.md": 3458,
 	"factory/agents/comment-assessor.md": 4929,
 	"factory/agents/conflict-resolver.md": 2384,

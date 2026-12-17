@@ -10,7 +10,7 @@ The journal records stage status, MR iid, full commit SHAs, gate artifacts, stop
 
 A worker writes its journal at every step boundary and around any long command, so each write is a heartbeat. When `worker-watch.ts` reports a worker idle, the coordinator records `worker <KEY> idle for <N> minutes; stopped` in Decisions and applies nothing that worker writes afterwards. When `idle-reconcile.ts` proves the key's open change is the worker's own, the key goes to `[executing]` with that change instead, and the next run reviews it. A worker whose journal row ends in a terminal status is finished, not idle, even when its process has not exited: the coordinator reconciles it and then ends it.
 
-When the coordinator closes a worker's worktree with `worktree-close.ts` and it is kept, the coordinator appends `kept worktree <path> for <KEY>: <reasons>` to Decisions. `/delivery status` lists every kept worktree that still exists, so nothing uncommitted or unpushed is forgotten.
+When the coordinator closes a worker's worktree with `worktree-close.ts` and it is kept, the coordinator appends `kept worktree <path> for <KEY>: <reasons>` to Decisions. `/delivery status` lists every kept worktree that still exists, so nothing uncommitted or unpushed is forgotten. To resume a key stopped as `[stopped: <reason>]` with reason `worker idle` from a preserved worktree or approved spec after verifying no active worker and no open change, run `scripts/idle-recovery.ts check` and, after explicit operator confirmation, `scripts/idle-recovery.ts apply` to record the Approvals line and transition the key to `[executing]` atomically via compare-and-swap.
 
 ## Rare approval templates
 

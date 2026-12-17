@@ -28,3 +28,5 @@ Read this when you need the next step for a ledger status, such as the `Next:` l
 | `[stopped: <reason>]` | Nothing. Never retry | Nothing; show the next command from Stops |
 | `[waiting: <what>]` | Check whether it has arrived, then carry on or keep waiting | Nothing new |
 | `[paused: budget]` | Wait for a budget Approval that raises the ceiling or confirms continuation, apply it with `scripts/run-spend.ts raise-ceiling` or `confirm`, then resume from the ledger; never treat as a terminal stop | Whether to raise the limit, continue (soft or unmeasured only), or stop |
+
+Idle-worker `[stopped: <reason>]` (reason `worker idle`) only: operator-approved recovery via `scripts/idle-recovery.ts` (`reference/auto-fan-out.md`).

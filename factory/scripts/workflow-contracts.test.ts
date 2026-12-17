@@ -3830,3 +3830,20 @@ describe("ROAD-6 fast-track quick and debug workflow contracts", () => {
 		expect(constitutionJson.stages.debug?.writes).toEqual([]);
 	});
 });
+
+test("operator-approved idle-worker recovery contract stays wired across auto, execute, and docs", () => {
+	const fanOut = autoFanOut();
+	const table = read("../skills/delivery/reference/next-step-table.md");
+	const executeEdge = read(
+		"../skills/execute/reference/execution-edge-cases.md",
+	);
+	expect(fanOut).toContain('scripts/idle-recovery.ts" check');
+	expect(fanOut).toContain('scripts/idle-recovery.ts" apply');
+	expect(table).toContain("scripts/idle-recovery.ts");
+	expect(table).toContain("reference/auto-fan-out.md");
+	expect(executeEdge).toContain("Resuming an idle-stopped worktree");
+	expect(executeEdge).toContain('resumeFrom: "implement"');
+	expect(executeEdge).toContain('resumeFrom: "red-gate"');
+	expect(referenceDocs).toContain('scripts/idle-recovery.ts" check');
+	expect(referenceDocs).toContain('scripts/idle-recovery.ts" apply');
+});
