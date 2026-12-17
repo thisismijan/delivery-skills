@@ -7,8 +7,8 @@ import {
 } from "./review-fanout";
 import { type Zone, loadZones, zonesRoot } from "./zone-map";
 
-// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
-export const QUICK_GATE_INVOCATION = "scripts/quick-gate.ts check <repoRoot> <base-sha> <head-sha>";
+export const QUICK_GATE_INVOCATION =
+	"scripts/quick-gate.ts check <repoRoot> <base-sha> <head-sha>";
 
 export const QUICK_GATE_ESCALATE_EXIT_CODE = 3;
 
