@@ -1,0 +1,11 @@
+{
+	"data": {
+		"commentCreate": {
+			"success": true,
+			"comment": {
+				"id": "comment-uuid-3",
+				"body": "delivery-audit-id: execute:approved\n\nHoldout passed."
+			}
+		}
+	}
+}

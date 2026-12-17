@@ -209,6 +209,20 @@ test("normalizes work-item mutation receipts without inventing item content", ()
 			}),
 		),
 	).toMatchObject({ operation: "note", ref: "DEL-9", noteId: "10200" });
+	expect(
+		WorkItemReceipt.parse(
+			mapMcpWorkItemResult({
+				provider: "linear",
+				operation: "create",
+				raw: { id: "uuid-1", identifier: "ENG-42" },
+			}),
+		),
+	).toEqual({
+		version: 1,
+		provider: "linear",
+		operation: "create",
+		ref: "ENG-42",
+	});
 });
 
 test("keeps numeric discussion ids and nested GitLab anchors", () => {

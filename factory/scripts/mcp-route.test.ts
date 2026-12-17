@@ -254,3 +254,53 @@ test("tracker links plan one scalar blocker per call", () => {
 		}),
 	).toThrow(/one work-item link call per blocker/);
 });
+
+test("Linear session tools cover tracker operations and forbid destructive or close tools", () => {
+	const route = routeMcpInventory({
+		version: 1,
+		recordedAt,
+		tools: [
+			{ server: "Linear", name: "list_issues", status: "ready" },
+			{ server: "Linear", name: "get_issue", status: "ready" },
+			{ server: "Linear", name: "create_issue", status: "ready" },
+			{ server: "Linear", name: "create_issue_relation", status: "ready" },
+			{ server: "Linear", name: "create_comment", status: "ready" },
+			{ server: "Linear", name: "delete_issue", status: "ready" },
+			{ server: "Linear", name: "archive_issue", status: "ready" },
+			{ server: "Linear", name: "close_issue", status: "ready" },
+			{ server: "Linear", name: "cancel_issue", status: "ready" },
+			{ server: "Linear", name: "update_issue", status: "ready" },
+		],
+	});
+	expect(trackerProvidersFromMcp(route)).toEqual(["linear"]);
+	const read = planMcpOperation({
+		route,
+		kind: "tracker",
+		operation: "read",
+		provider: "linear",
+		input: { ref: "ENG-123", settings: { team: "ENG" } },
+	});
+	expect(read?.tool.name).toBe("get_issue");
+	expect(read?.arguments).toMatchObject({ id: "ENG-123" });
+	const create = planMcpOperation({
+		route,
+		kind: "tracker",
+		operation: "create",
+		provider: "linear",
+		input: {
+			title: "Add Linear support",
+			body: "Details",
+			settings: { team: "ENG" },
+		},
+	});
+	expect(create?.tool.name).toBe("create_issue");
+	expect(create?.arguments).toMatchObject({
+		team: "ENG",
+		title: "Add Linear support",
+		description: "Details",
+	});
+	const family = route.families.find((entry) => entry.provider === "linear");
+	expect(JSON.stringify(family?.operations)).not.toMatch(
+		/delete_issue|archive_issue|close_issue|cancel_issue|update_issue/,
+	);
+});

@@ -3,7 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
-import { REQUIRED_REPOSITORY_SETTINGS } from "./provider-contract";
+import {
+	type ProviderLookupOptions,
+	requiredRepositorySettings,
+} from "./provider-contract";
 import { type RuntimeManifest, loadRuntimeManifest } from "./runtime-manifest";
 import { safeGitArgv } from "./safe-git";
 
@@ -160,6 +163,7 @@ export function parseSettingArguments(
 export async function workItemSelectionStatus(
 	repositoryRoot: string,
 	runtime: RuntimeManifest,
+	lookup?: ProviderLookupOptions,
 ): Promise<WorkItemSelectionStatus> {
 	const selection = await readWorkItemSelection(repositoryRoot);
 	if (!selection) {
@@ -187,12 +191,10 @@ export async function workItemSelectionStatus(
 		};
 	}
 	const recorded = selection.provider.settings ?? {};
-	const required = [
-		...(REQUIRED_REPOSITORY_SETTINGS[selection.provider.id] ?? []),
-		...(selection.provider.id === "jira" && mcpProviders.includes("jira")
-			? ["site"]
-			: []),
-	];
+	const required = requiredRepositorySettings(selection.provider.id, {
+		...lookup,
+		viaMcp: mcpProviders.includes(selection.provider.id),
+	});
 	const missing = required.filter((key) => !recorded[key]);
 	if (missing.length > 0) {
 		return {
@@ -337,6 +339,7 @@ if (import.meta.main) {
 			const status = await workItemSelectionStatus(
 				first,
 				await loadRuntimeManifest(second),
+				{ factoryRoot: dirname(second) },
 			);
 			if (status.state !== "ready") {
 				console.error(status.remedy);

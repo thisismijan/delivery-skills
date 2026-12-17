@@ -57,7 +57,12 @@ import {
 	resolveAvailableModel,
 	singleAdvertisedModel,
 } from "./model-catalogue";
-import { credentialState, toolsForProvider } from "./provider-contract";
+import {
+	type ProviderLookupOptions,
+	credentialState,
+	providerDisplayName,
+	toolsForProvider,
+} from "./provider-contract";
 import {
 	type CapabilityId,
 	type HostProfile,
@@ -212,11 +217,8 @@ function limitation(name: string, detail: string): DoctorCheck {
 	};
 }
 
-function providerLabel(name: string): string {
-	if (name === "github") return "GitHub";
-	if (name === "gitlab") return "GitLab";
-	if (name === "jira") return "Jira";
-	return name;
+function providerLabel(name: string, lookup?: ProviderLookupOptions): string {
+	return providerDisplayName(name, lookup);
 }
 
 export function sessionToolDoctorChecks(route: McpRouteResult): DoctorCheck[] {
@@ -278,6 +280,7 @@ export function remoteProviderDoctorChecks(
 	route: McpRouteResult = { families: [] },
 	probe?: BinaryProbe,
 	bunDir?: string,
+	lookup?: ProviderLookupOptions,
 ): DoctorCheck[] {
 	if (!runtime) return [];
 	const grouped = new Map<
@@ -324,7 +327,7 @@ export function remoteProviderDoctorChecks(
 		}
 	} else {
 		for (const [name, capabilities] of grouped) {
-			for (const tool of toolsForProvider(name, capabilities)) {
+			for (const tool of toolsForProvider(name, capabilities, lookup)) {
 				const path = which(tool);
 				if (path) {
 					checks.push(ready(tool, path));
@@ -340,16 +343,11 @@ export function remoteProviderDoctorChecks(
 			const mcpReady = route.families.some(
 				(family) => family.provider === name && family.authenticated,
 			);
+			const label = `${providerLabel(name, lookup)} credential`;
 			if (mcpReady) {
-				checks.push(
-					ready(
-						`${providerLabel(name)} credential`,
-						"session tools are authenticated",
-					),
-				);
+				checks.push(ready(label, "session tools are authenticated"));
 			} else {
-				const credentials = credentialState(name, env, { which });
-				const label = `${providerLabel(name)} credential`;
+				const credentials = credentialState(name, env, { which, ...lookup });
 				checks.push(
 					credentials.ready
 						? ready(label, "present")
@@ -951,7 +949,9 @@ export async function runDoctor(options: {
 	}
 	if (runtime && inGit) {
 		try {
-			const selection = await workItemSelectionStatus(options.cwd, runtime);
+			const selection = await workItemSelectionStatus(options.cwd, runtime, {
+				factoryRoot: options.factoryRoot,
+			});
 			checks.push(workItemDoctorCheck(selection));
 		} catch (error) {
 			checks.push(
@@ -1051,6 +1051,7 @@ export async function runDoctor(options: {
 			route,
 			probe,
 			runningOnPath ? undefined : dirname(runningBunPath),
+			{ factoryRoot: options.factoryRoot },
 		),
 	);
 	const legacyToken = legacyTokenMigrationDoctorCheck(home);

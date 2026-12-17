@@ -1,7 +1,22 @@
 {
 	"name": "github",
-	"version": 1,
+	"displayName": "GitHub",
+	"version": 2,
 	"kind": "forge",
 	"capabilities": ["forge.change", "review.publish", "tracker.item"],
-	"tools": ["github-forge", "github-tracker"]
+	"executables": {
+		"forge.change": "github-forge",
+		"review.publish": "github-forge",
+		"tracker.item": "github-tracker"
+	},
+	"tools": ["github-forge", "github-tracker"],
+	"credentials": {
+		"anyOf": [
+			{ "env": ["GITHUB_TOKEN"] },
+			{ "env": ["GH_TOKEN"] },
+			{ "fileEnv": "GH_TOKEN_FILE" },
+			{ "homeFile": "github-token" },
+			{ "cliAuth": "gh" }
+		]
+	}
 }

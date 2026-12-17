@@ -1,7 +1,21 @@
 {
 	"name": "gitlab",
-	"version": 1,
+	"displayName": "GitLab",
+	"version": 2,
 	"kind": "forge",
+	"capabilities": ["forge.change", "review.publish", "tracker.item"],
+	"executables": {
+		"forge.change": "gitlab-forge",
+		"review.publish": "gitlab-forge",
+		"tracker.item": "gitlab-work-item"
+	},
 	"tools": ["gitlab-forge", "gitlab-work-item"],
-	"capabilities": ["forge.change", "review.publish", "tracker.item"]
+	"credentials": {
+		"anyOf": [
+			{ "env": ["GITLAB_TOKEN"] },
+			{ "fileEnv": "GL_TOKEN_FILE" },
+			{ "homeFile": "gitlab-token" },
+			{ "cliAuth": "glab" }
+		]
+	}
 }

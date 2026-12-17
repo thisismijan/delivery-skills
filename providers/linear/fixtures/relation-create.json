@@ -1,0 +1,11 @@
+{
+	"data": {
+		"issueRelationCreate": {
+			"success": true,
+			"issueRelation": {
+				"id": "rel-uuid-2",
+				"type": "blocks"
+			}
+		}
+	}
+}

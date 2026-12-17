@@ -17,12 +17,13 @@ test("keeps one actionable provider error line", () => {
 
 test("redacts credentials before presenting provider errors", () => {
 	const error = safeProviderError(
-		"token=glpat-secret https://user:password@example.test/project",
+		"token=glpat-secret https://user:password@example.test/project lin_api_linearsecret123",
 	);
 	expect(error).toContain("[credential redacted]");
 	expect(error).toContain("https://[redacted]@example.test/project");
 	expect(error).not.toContain("glpat-secret");
 	expect(error).not.toContain("password");
+	expect(error).not.toContain("lin_api_linearsecret123");
 });
 
 test("omits empty provider stderr", () => {

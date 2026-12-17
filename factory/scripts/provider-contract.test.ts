@@ -483,3 +483,289 @@ test("authenticated gh and glab CLI sessions satisfy credential detection withou
 		await rm(root, { recursive: true, force: true });
 	}
 });
+
+test("arbitrary third-party v2 provider passes install overlay, doctor, and work-item-config with zero core edits", async () => {
+	const root = await mkdtemp(join(tmpdir(), "provider-contract-v2-acme-"));
+	try {
+		const providersDir = join(root, "providers");
+		const acmeDir = join(providersDir, "acme");
+		const skillsDir = join(root, "skills");
+		const binDir = join(root, "bin");
+		const repoDir = join(root, "repo");
+		await mkdir(acmeDir, { recursive: true });
+		await mkdir(binDir, { recursive: true });
+		await mkdir(repoDir, { recursive: true });
+
+		const acmeManifest = {
+			name: "acme",
+			displayName: "Acme",
+			version: 2,
+			kind: "tracker",
+			capabilities: ["tracker.item"],
+			executables: { "tracker.item": "acme-tracker" },
+			credentials: {
+				anyOf: [{ env: ["ACME_TOKEN"] }],
+			},
+			requiredSettings: ["workspace"],
+			optionalSettings: ["board"],
+			mcpAliases: {
+				servers: ["acme"],
+				forbidden: ["delete_item"],
+				operations: {
+					read: { tools: ["get_item"], arguments: { id: "{{ref}}" } },
+				},
+			},
+		};
+		await writeFile(
+			join(acmeDir, "provider.json"),
+			`${JSON.stringify(acmeManifest, null, 2)}\n`,
+		);
+		await writeFile(
+			join(acmeDir, "setup.sh"),
+			`#!/usr/bin/env bash
+set -euo pipefail
+bin_dir="\${DELIVERY_BIN_DIR:-$HOME/.local/bin}"
+mkdir -p "$bin_dir"
+printf '#!/usr/bin/env bun\\nconsole.log("{}")\\n' > "$bin_dir/acme-tracker"
+chmod 0755 "$bin_dir/acme-tracker"
+`,
+		);
+		await chmod(join(acmeDir, "setup.sh"), 0o755);
+
+		const secret = "acme_secret_token_never_print";
+		const installer = join(import.meta.dir, "..", "..", "install.sh");
+		const proc = Bun.spawn(
+			["bash", installer, "--skills-dir", skillsDir, "--provider", "acme"],
+			{
+				cwd: join(import.meta.dir, "..", ".."),
+				env: {
+					...process.env,
+					DELIVERY_INSTALL_SKIP_BUN: "1",
+					DELIVERY_PROVIDERS_DIR: providersDir,
+					DELIVERY_BIN_DIR: binDir,
+					ACME_TOKEN: secret,
+					PATH: `${binDir}:${process.env.PATH ?? ""}`,
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, code] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(code, stderr).toBe(0);
+		expect(stdout).toContain("Provider acme: ready");
+		expect(`${stdout}\n${stderr}`).not.toContain(secret);
+
+		// Persisted sanitized provider manifest inside installed _factory/providers/acme.json
+		const persistedPath = join(skillsDir, "_factory", "providers", "acme.json");
+		expect(await Bun.file(persistedPath).exists()).toBe(true);
+
+		const runtime = JSON.parse(
+			await Bun.file(
+				join(skillsDir, "_factory", "runtime-manifest.json"),
+			).text(),
+		) as {
+			capabilities: Record<
+				string,
+				{
+					available: boolean;
+					mode?: string;
+					invocation?: string;
+					provider?: string;
+				}
+			>;
+		};
+		expect(runtime.capabilities["tracker.item"]).toEqual({
+			available: true,
+			mode: "adapter",
+			invocation: `exec:${join(binDir, "acme-tracker")}`,
+			provider: "acme",
+		});
+
+		// Doctor probes the installed third-party provider dynamically
+		const { remoteProviderDoctorChecks } = await import("./doctor");
+		const { parseRuntimeManifest } = await import("./runtime-manifest");
+		const parsedRuntime = parseRuntimeManifest(runtime);
+		const readyChecks = remoteProviderDoctorChecks(
+			parsedRuntime,
+			{ ACME_TOKEN: secret },
+			(name) => (name === "acme-tracker" ? join(binDir, name) : null),
+			{ families: [] },
+			undefined,
+			undefined,
+			{ factoryRoot: join(skillsDir, "_factory") },
+		);
+		expect(readyChecks).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ name: "acme-tracker", ok: true }),
+				expect.objectContaining({ name: "Acme credential", ok: true }),
+			]),
+		);
+		expect(JSON.stringify(readyChecks)).not.toContain(secret);
+
+		const missingChecks = remoteProviderDoctorChecks(
+			parsedRuntime,
+			{},
+			(name) => (name === "acme-tracker" ? join(binDir, name) : null),
+			{ families: [] },
+			undefined,
+			undefined,
+			{ factoryRoot: join(skillsDir, "_factory") },
+		);
+		expect(missingChecks).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({
+					name: "Acme credential",
+					ok: false,
+					detail: expect.stringContaining("ACME_TOKEN"),
+				}),
+			]),
+		);
+
+		// work-item-config enforces requiredSettings: ["workspace"] from installed manifest
+		const { configureWorkItemProvider, workItemSelectionStatus } = await import(
+			"./work-item-config"
+		);
+		await configureWorkItemProvider({
+			repositoryRoot: repoDir,
+			providerId: "acme",
+			runtime: parsedRuntime,
+		});
+		const missingSetting = await workItemSelectionStatus(
+			repoDir,
+			parsedRuntime,
+			{
+				factoryRoot: join(skillsDir, "_factory"),
+			},
+		);
+		expect(missingSetting.state).toBe("unavailable");
+		expect(missingSetting.remedy).toContain("--setting workspace=<value>");
+
+		await configureWorkItemProvider({
+			repositoryRoot: repoDir,
+			providerId: "acme",
+			runtime: parsedRuntime,
+			settings: { workspace: "core" },
+		});
+		const readySetting = await workItemSelectionStatus(repoDir, parsedRuntime, {
+			factoryRoot: join(skillsDir, "_factory"),
+		});
+		expect(readySetting.state).toBe("ready");
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("malformed v2 provider manifest fails closed with non-zero exit and writes no overlay", async () => {
+	const root = await mkdtemp(join(tmpdir(), "provider-contract-v2-bad-"));
+	try {
+		const binDir = join(root, "bin");
+		await mkdir(binDir, { recursive: true });
+		const contractScript = join(import.meta.dir, "provider-contract.ts");
+
+		const badCases = [
+			{
+				dir: "badcap",
+				manifest: {
+					name: "badcap",
+					version: 2,
+					kind: "tracker",
+					capabilities: ["tracker.item", "evil.capability"],
+					executables: { "tracker.item": "badcap-tracker" },
+				},
+			},
+			{
+				dir: "traversal",
+				manifest: {
+					name: "traversal",
+					version: 2,
+					kind: "tracker",
+					capabilities: ["tracker.item"],
+					executables: { "tracker.item": "../evil" },
+				},
+			},
+			{
+				dir: "abspath",
+				manifest: {
+					name: "abspath",
+					version: 2,
+					kind: "tracker",
+					capabilities: ["tracker.item"],
+					executables: { "tracker.item": "/usr/bin/evil" },
+				},
+			},
+		];
+
+		for (const bad of badCases) {
+			const providersDir = join(root, `providers-${bad.dir}`);
+			const providerDir = join(providersDir, bad.dir);
+			await mkdir(providerDir, { recursive: true });
+			const manifestPath = join(providerDir, "provider.json");
+			await writeFile(
+				manifestPath,
+				`${JSON.stringify(bad.manifest, null, 2)}\n`,
+			);
+
+			// Direct CLI invocation exits non-zero and writes no JSON overlay to stdout
+			const cli = Bun.spawn(
+				["bun", contractScript, "runtime", manifestPath, binDir],
+				{ stdout: "pipe", stderr: "pipe" },
+			);
+			const [cliOut, cliErr, cliCode] = await Promise.all([
+				new Response(cli.stdout).text(),
+				new Response(cli.stderr).text(),
+				cli.exited,
+			]);
+			expect(cliCode, bad.dir).not.toBe(0);
+			expect(cliOut.trim(), bad.dir).toBe("");
+			expect(cliErr.trim().length, bad.dir).toBeGreaterThan(0);
+
+			// install.sh exits non-zero and leaves no partial overlay in runtime-manifest.json
+			const skillsDir = join(root, `skills-${bad.dir}`);
+			const installer = join(import.meta.dir, "..", "..", "install.sh");
+			const inst = Bun.spawn(
+				["bash", installer, "--skills-dir", skillsDir, "--provider", bad.dir],
+				{
+					cwd: join(import.meta.dir, "..", ".."),
+					env: {
+						...process.env,
+						DELIVERY_INSTALL_SKIP_BUN: "1",
+						DELIVERY_PROVIDERS_DIR: providersDir,
+						DELIVERY_BIN_DIR: binDir,
+					},
+					stdout: "pipe",
+					stderr: "pipe",
+				},
+			);
+			const instCode = await inst.exited;
+			expect(instCode, bad.dir).not.toBe(0);
+			expect(
+				await Bun.file(
+					join(skillsDir, "_factory", "runtime-manifest.json"),
+				).exists(),
+				bad.dir,
+			).toBe(false);
+		}
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("built-in github, gitlab, jira, and linear manifests are valid v2 manifests", async () => {
+	const providersRoot = join(import.meta.dir, "..", "..", "providers");
+	for (const name of ["github", "gitlab", "jira", "linear"]) {
+		const raw = (await Bun.file(
+			join(providersRoot, name, "provider.json"),
+		).json()) as {
+			version: number;
+			name: string;
+			executables?: Record<string, string>;
+		};
+		expect(raw.name).toBe(name);
+		expect(raw.version).toBe(2);
+		expect(raw.executables).toBeDefined();
+	}
+});

@@ -1,6 +1,31 @@
 {
 	"name": "jira",
-	"version": 1,
+	"displayName": "Jira",
+	"version": 2,
 	"kind": "tracker",
-	"tools": ["jira-tracker"]
+	"capabilities": ["tracker.item"],
+	"executables": {
+		"tracker.item": "jira-tracker"
+	},
+	"tools": ["jira-tracker"],
+	"credentials": {
+		"allOf": [
+			{
+				"anyOf": [{ "env": ["JIRA_SITE"] }],
+				"remedy": "set JIRA_SITE to your Jira Cloud site URL"
+			},
+			{
+				"anyOf": [
+					{ "env": ["JIRA_EMAIL", "JIRA_API_TOKEN"] },
+					{ "env": ["JIRA_EMAIL", "JIRA_TOKEN"] },
+					{ "fileEnv": "JIRA_TOKEN_FILE" },
+					{ "homeFile": "jira-token" }
+				],
+				"remedy": "set JIRA_EMAIL and JIRA_API_TOKEN, or JIRA_TOKEN_FILE, or ~/jira-token for Jira access"
+			}
+		]
+	},
+	"requiredSettings": ["project"],
+	"mcpRequiredSettings": ["site"],
+	"optionalSettings": ["site", "board", "sprint", "assignee"]
 }

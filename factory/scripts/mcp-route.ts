@@ -74,7 +74,7 @@ export function toolKeys(name: string): string[] {
 	const base = exactToolKey(name);
 	const stripped = base
 		.replace(/^(mcp)+/, "")
-		.replace(/^(gitlab|github|jira|atlassian)+/g, "");
+		.replace(/^(gitlab|github|jira|atlassian|linear)+/g, "");
 	return [...new Set([base, stripped].filter(Boolean))];
 }
 

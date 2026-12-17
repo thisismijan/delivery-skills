@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { resolveStateRoot } from "./improvement-state";
 import { type RuntimeManifest, loadRuntimeManifest } from "./runtime-manifest";
 import {
@@ -217,7 +217,9 @@ async function checkWorkItemConfig(
 		);
 	}
 	try {
-		const status = await workItemSelectionStatus(options.repoRoot, runtime);
+		const status = await workItemSelectionStatus(options.repoRoot, runtime, {
+			factoryRoot: dirname(options.manifestPath),
+		});
 		if (status.state === "ready" && status.selection) {
 			return outcome(
 				"workItemConfig",

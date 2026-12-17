@@ -7,7 +7,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { mappedColumns, readBoardMap } from "./board-map";
 import { helpText, isHelpRequest } from "./cli-help";
@@ -121,6 +121,7 @@ export const LinkWorkItemInput = z
 
 export const NoteWorkItemInput = z
 	.object({
+		approved: z.literal(true).optional(),
 		ref: Reference,
 		auditId: AuditId,
 		body: z.string().trim().min(1),
@@ -543,6 +544,7 @@ export async function planWorkItemOperation(options: {
 	repositoryRoot: string;
 	runtime: RuntimeManifest;
 	input?: OperationInput;
+	factoryRoot?: string;
 }): Promise<
 	| {
 			transport: "mcp";
@@ -561,6 +563,7 @@ export async function planWorkItemOperation(options: {
 	const status = await workItemSelectionStatus(
 		options.repositoryRoot,
 		options.runtime,
+		options.factoryRoot ? { factoryRoot: options.factoryRoot } : undefined,
 	);
 	if (status.state !== "ready" || !status.selection) {
 		throw new Error(status.remedy ?? "work-item provider is not ready");
@@ -650,11 +653,13 @@ export async function runWorkItemOperation(options: {
 	repositoryRoot: string;
 	runtime: RuntimeManifest;
 	input?: OperationInput;
+	factoryRoot?: string;
 }): Promise<WorkItem | WorkItem[] | WorkItemBoard> {
 	const input = operationSchema(options.operation).parse(options.input ?? {});
 	const status = await workItemSelectionStatus(
 		options.repositoryRoot,
 		options.runtime,
+		options.factoryRoot ? { factoryRoot: options.factoryRoot } : undefined,
 	);
 	if (status.state !== "ready" || !status.selection) {
 		throw new Error(status.remedy ?? "work-item provider is not ready");
@@ -931,6 +936,7 @@ if (import.meta.main) {
 				operation: command.operation,
 				repositoryRoot,
 				runtime: await loadRuntimeManifest(manifestPath),
+				factoryRoot: dirname(manifestPath),
 				input: command.inputPath
 					? await Bun.file(command.inputPath).json()
 					: {},
@@ -954,6 +960,7 @@ if (import.meta.main) {
 				operation: command.operation,
 				repositoryRoot,
 				runtime: await loadRuntimeManifest(manifestPath),
+				factoryRoot: dirname(manifestPath),
 				input: command.inputPath
 					? await Bun.file(command.inputPath).json()
 					: {},
