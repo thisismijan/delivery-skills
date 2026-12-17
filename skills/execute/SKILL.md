@@ -84,7 +84,7 @@ Add no scope the frozen plan does not name.
    to `<reviewDir>/skips.md` (or `none`). The holdout reviewer gets only the
    skip artifact, never the worker's reasoning or handoff.
 
-5. **Red gate (enforced).** Write `<reviewDir>/red-command.json` (an argv array, never a shell string; the repo cwd; every expected new test path; a timeout), run it, and persist its JSON under an append-only name containing the test commit:
+5. **Red gate (enforced).** When `.delivery/toolchain.json` has `detected: true`, build `<reviewDir>/red-command.json` via `bun "${FACTORY_ROOT}/scripts/toolchain-profile.ts" gate-command .delivery/toolchain.json red --paths <paths...> --out "<reviewDir>/red-command.json"`; else author it explicitly (argv array, never a shell string; cwd; every expected test path; timeout). Run and persist under an append-only name containing the test commit:
    ```
    bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/red-command.json" red --out "<reviewDir>/red-gate-<test-commit>.json"
    ```
@@ -128,8 +128,8 @@ Add no scope the frozen plan does not name.
    `biome check --write`), so formatting is never
    a commit of its own. When lint fails only on formatting, format, amend that
    unpushed source commit, and re-run the gates. A fix that changes behaviour
-   the spec describes updates `<changeDir>` in the same commit. Write
-   `<reviewDir>/green-command.json` (argv, cwd, all expected test paths). Run
+   the spec describes updates `<changeDir>` in the same commit. Build
+   `<reviewDir>/green-command.json` via `toolchain-profile.ts gate-command` (`green --paths <paths...>`) when `.delivery/toolchain.json` exists (else author argv, cwd, expected test paths), using its `lintArgv`/`typecheckArgv` when present. Run
    the full green gate, lint, and typecheck **in parallel**, persist each
    result under an append-only name containing the source commit, and wait for
    all three:

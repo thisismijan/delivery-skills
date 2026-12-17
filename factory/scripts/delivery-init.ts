@@ -7,6 +7,11 @@ import { loadRuntimeManifest } from "./runtime-manifest";
 import type { RuntimeManifest } from "./runtime-manifest";
 import { safeGitArgv } from "./safe-git";
 import {
+	type ToolchainProfile,
+	detectToolchain,
+	writeToolchainProfile,
+} from "./toolchain-profile";
+import {
 	type ProviderSettings,
 	type WorkItemSelectionStatus,
 	configureWorkItemProvider,
@@ -59,6 +64,9 @@ export async function initializeTargetRepository(
 		replace?: boolean;
 		settings?: ProviderSettings;
 	},
+	options?: {
+		persistToolchain?: boolean;
+	},
 ): Promise<string> {
 	const root = await repositoryRoot(cwd);
 	const ignorePath = join(root, ".gitignore");
@@ -85,6 +93,12 @@ export async function initializeTargetRepository(
 			replace: workItems.replace,
 			settings: workItems.settings,
 		});
+	}
+	if (options?.persistToolchain) {
+		const profile = await detectToolchain(root);
+		if (profile.detected) {
+			await writeToolchainProfile(root, profile);
+		}
 	}
 	return root;
 }
@@ -152,6 +166,7 @@ export function formatInitHandoff(options: {
 	mcpProviders?: readonly string[];
 	quick?: boolean;
 	remoteHint?: OriginRemoteHint | null;
+	toolchain?: { profile: ToolchainProfile; persisted: boolean };
 }): string {
 	const unresolved = formatDoctorReport(options.doctor, {
 		onlyUnresolved: true,
@@ -164,6 +179,11 @@ export function formatInitHandoff(options: {
 		options.quick && options.selection.state === "ready"
 			? `Target repository initialized (quick): ${options.root}`
 			: `Target repository initialized: ${options.root}`;
+	const toolchainLine = options.toolchain?.profile.detected
+		? options.toolchain.persisted
+			? `Toolchain profile: .delivery/toolchain.json (${options.toolchain.profile.ecosystems.join(", ")})`
+			: `Detected toolchain (not yet saved): ${options.toolchain.profile.ecosystems.join(", ")}`
+		: undefined;
 	return [
 		unresolved,
 		"",
@@ -171,6 +191,7 @@ export function formatInitHandoff(options: {
 		options.selection.state === "ready" && options.selection.selection
 			? `Work-item provider: ${describeSelection(options.selection.selection)}`
 			: "Work-item provider confirmation required:",
+		...(toolchainLine ? [toolchainLine] : []),
 		...(options.selection.state === "ready"
 			? options.quick
 				? [
@@ -205,6 +226,7 @@ if (import.meta.main) {
 	try {
 		const args = process.argv.slice(2);
 		const quick = args.includes("--quick");
+		const detectToolchainFlag = args.includes("--detect-toolchain");
 		const providerIndex = args.indexOf("--work-items");
 		const providerId = providerIndex >= 0 ? args[providerIndex + 1] : undefined;
 		if (providerIndex >= 0 && !providerId) {
@@ -218,20 +240,28 @@ if (import.meta.main) {
 		const repoRoot = await repositoryRoot(process.cwd());
 		const currentSelection = await workItemSelectionStatus(repoRoot, runtime);
 		const remoteHint = quick ? await detectOriginRemoteHint(repoRoot) : null;
-		const root =
-			quick && !providerId && currentSelection.state !== "ready"
-				? repoRoot
-				: await initializeTargetRepository(
-						process.cwd(),
-						providerId
-							? {
-									providerId,
-									runtime,
-									replace: args.includes("--replace"),
-									settings: parseSettingArguments(args),
-								}
-							: undefined,
-					);
+		const previewOnly =
+			quick && !providerId && currentSelection.state !== "ready";
+		const shouldPersistToolchain =
+			!previewOnly && (quick || detectToolchainFlag);
+		const root = previewOnly
+			? repoRoot
+			: await initializeTargetRepository(
+					process.cwd(),
+					providerId
+						? {
+								providerId,
+								runtime,
+								replace: args.includes("--replace"),
+								settings: parseSettingArguments(args),
+							}
+						: undefined,
+					{ persistToolchain: shouldPersistToolchain },
+				);
+		const toolchainProfile =
+			previewOnly || shouldPersistToolchain
+				? await detectToolchain(root)
+				: undefined;
 		const selection = await workItemSelectionStatus(root, runtime);
 		const doctor = await runDoctor({
 			factoryRoot,
@@ -250,6 +280,14 @@ if (import.meta.main) {
 				),
 				quick,
 				remoteHint,
+				...(toolchainProfile
+					? {
+							toolchain: {
+								profile: toolchainProfile,
+								persisted: shouldPersistToolchain && toolchainProfile.detected,
+							},
+						}
+					: {}),
 			}),
 		);
 		process.exit(doctor.readOnlyReady && selection.state === "ready" ? 0 : 1);

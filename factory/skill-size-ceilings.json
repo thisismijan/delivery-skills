@@ -1,7 +1,7 @@
 {
 	"cold-start:auto": 69381,
 	"cold-start:draft": 34524,
-	"cold-start:execute": 34382,
+	"cold-start:execute": 34754,
 	"cold-start:review": 53602,
 	"cold-start:single-step": 52252,
 	"factory/agents/approach-challenger.md": 3458,
@@ -33,12 +33,12 @@
 	"skills/delivery/workflows/post-merge-verify.md": 7504,
 	"skills/delivery/workflows/release-readiness.md": 21684,
 	"skills/delivery/workflows/retro.md": 21437,
-	"skills/delivery/workflows/setup.md": 5191,
+	"skills/delivery/workflows/setup.md": 5432,
 	"skills/delivery/workflows/ticket-to-mr.md": 6151,
 	"skills/delivery/workflows/walkthrough.md": 4450,
 	"skills/draft/SKILL.md": 18766,
-	"skills/execute/SKILL.md": 18624,
+	"skills/execute/SKILL.md": 18996,
 	"skills/groom/SKILL.md": 19435,
 	"skills/mr-review/SKILL.md": 11479,
-	"skills/openspec-archive/SKILL.md": 4755
+	"skills/openspec-archive/SKILL.md": 3566
 }

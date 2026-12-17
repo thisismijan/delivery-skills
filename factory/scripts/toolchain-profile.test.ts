@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GateCommand } from "./test-gate";
 import {
+	type Ecosystem,
 	ToolchainProfileSchema,
 	buildGateCommand,
 	detectToolchain,
@@ -107,7 +108,7 @@ describe("toolchain-profile", () => {
 			const cases: Array<{
 				name: string;
 				dir: string;
-				ecosystem: string;
+				ecosystem: Ecosystem;
 				paths: string[];
 				checkRed: (argv: string[]) => void;
 			}> = [
