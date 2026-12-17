@@ -9,8 +9,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMonthlyTokenReader } from "./monitor-monthly-tokens";
-import { normalizeRepoName } from "./monitor-types";
+import {
+	createMonthlyTokenReader,
+	summarizeSnapshotMonthlyTokens,
+} from "./monitor-monthly-tokens";
+import { type AgentSession, normalizeRepoName } from "./monitor-types";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -159,4 +162,69 @@ test("normalizeRepoName extracts clean repo names from git URLs, file URIs, and 
 	expect(
 		normalizeRepoName("vscode-remote://background-composer%2Bbc-123/workspace"),
 	).toBeUndefined();
+});
+
+test("summarizeSnapshotMonthlyTokens sums per-provider token breakdowns and excludes prior months", () => {
+	const now = new Date("2026-12-16T15:00:00.000Z");
+	const base = (
+		id: string,
+		provider: string,
+		startedAt: string,
+		tokens: AgentSession["tokens"],
+	): AgentSession => ({
+		id,
+		provider,
+		runtime: "local",
+		status: "active",
+		task: "test task",
+		startedAt,
+		durationSeconds: 60,
+		currentActivity: "running",
+		tokens,
+		capabilities: {
+			canKill: false,
+			hasTokens: tokens.available,
+			hasLiveActivity: false,
+		},
+	});
+
+	const summary = summarizeSnapshotMonthlyTokens(now, [
+		base("s1", "claude-code", "2026-12-05T10:00:00.000Z", {
+			available: true,
+			totalTokens: 1_500,
+			inputTokens: 400,
+			outputTokens: 100,
+			cacheReadTokens: 800,
+			cacheWriteTokens: 200,
+		}),
+		base("s2", "claude-code", "2026-12-10T10:00:00.000Z", {
+			available: true,
+			totalTokens: 600,
+			inputTokens: 350,
+			outputTokens: 250,
+		}),
+		base("s3", "claude-code", "2026-11-29T10:00:00.000Z", {
+			available: true,
+			totalTokens: 9_999,
+			inputTokens: 9_999,
+		}),
+		base("s4", "codex-cli", "2026-12-12T10:00:00.000Z", {
+			available: false,
+			reason: "not reported",
+		}),
+	]);
+
+	expect(summary.month).toBe("2026-12");
+	expect(summary.totalTokens).toBe(2_100);
+	expect(summary.byProvider).toEqual([
+		{
+			provider: "claude-code",
+			totalTokens: 2_100,
+			inputTokens: 750,
+			outputTokens: 350,
+			cacheReadTokens: 800,
+			cacheWriteTokens: 200,
+			sessionCount: 2,
+		},
+	]);
 });

@@ -9,7 +9,9 @@ import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createCursorIdeProvider } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import { buildImprovementDigest } from "./improvement-digest";
+import { resolveStateRoot } from "./improvement-state";
 import { ConcurrencyConflict } from "./ledger-store";
+import { createCostTracker } from "./monitor-cost";
 import {
 	type EmergencyStopExecutor,
 	EmergencyStopRequest,
@@ -21,6 +23,16 @@ import {
 	type SendFollowupDeps,
 	sendSessionFollowup,
 } from "./monitor-followup";
+import {
+	DEFAULT_GUARDRAILS_CONFIG,
+	type GuardrailEvaluation,
+	GuardrailsConfig,
+	createGuardrailEnforcer,
+	evaluateGuardrails,
+	guardrailsConfigPath,
+	loadGuardrailsConfig,
+	saveGuardrailsConfig,
+} from "./monitor-guardrails";
 import {
 	type MonthlyTokenReader,
 	createMonthlyTokenReader,
@@ -60,11 +72,15 @@ export interface MonitorServerHandle {
 	port: number;
 	hostname: "127.0.0.1";
 	csrfToken: string;
+	enforceGuardrailsNow(): Promise<
+		GuardrailEvaluation & { configError?: string }
+	>;
 	stop(): void;
 }
 
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 4319;
+const DEFAULT_GUARDRAIL_SWEEP_MS = 15_000;
 const LOOPBACK_HOST = /^127\.0\.0\.1(:\d+)?$/;
 
 const HTML_HEADERS = {
@@ -169,6 +185,41 @@ async function killSession(
 const json = (body: unknown, status: number, headers: HeadersInit = {}) =>
 	Response.json(body, { status, headers });
 
+function resolveMonitorSelfIds(
+	explicit?: ReadonlySet<string>,
+): ReadonlySet<string> {
+	const ids = new Set<string>([`monitor:${process.pid}`, ...(explicit ?? [])]);
+	for (const [envKey, prefix] of [
+		["CLAUDE_SESSION_ID", "claude-code"],
+		["CODEX_SESSION_ID", "codex-cli"],
+		["CURSOR_SESSION_ID", "cursor-cli"],
+		["DELIVERY_SESSION_ID", "delivery"],
+	] as const) {
+		const value = process.env[envKey]?.trim();
+		if (value) {
+			ids.add(value);
+			ids.add(`${prefix}:${value}`);
+		}
+	}
+	return ids;
+}
+
+async function readGuardrailsState(filePath: string): Promise<{
+	config: GuardrailsConfig;
+	configError?: string;
+}> {
+	try {
+		return { config: await loadGuardrailsConfig(filePath) };
+	} catch (error) {
+		return {
+			config: { ...DEFAULT_GUARDRAILS_CONFIG },
+			configError: sanitizeMessage(
+				error instanceof Error ? error.message : String(error),
+			),
+		};
+	}
+}
+
 export function defaultProviders(options: {
 	repoRoot: string;
 	stateRoot?: string;
@@ -203,6 +254,11 @@ export function startMonitorServer(options: {
 	host?: string;
 	port?: number;
 	now?: () => Date;
+	guardrailsPath?: string;
+	guardrailSweepIntervalMs?: number;
+	guardrailCooldownMs?: number;
+	guardrailMaxAttempts?: number;
+	monitorSessionIds?: ReadonlySet<string>;
 	peekSession?: (session: AgentSession) => Promise<SessionPeek>;
 	openSession?: (session: AgentSession) => Promise<OpenSessionResult>;
 }): MonitorServerHandle {
@@ -213,6 +269,10 @@ export function startMonitorServer(options: {
 		);
 	}
 	const csrfToken = randomBytes(32).toString("hex");
+	const resolvedStateRoot =
+		options.stateRoot ?? resolveStateRoot(process.env, options.repoRoot);
+	const guardrailsFile =
+		options.guardrailsPath ?? guardrailsConfigPath(resolvedStateRoot);
 	const providers =
 		options.providers ??
 		defaultProviders({
@@ -229,6 +289,64 @@ export function startMonitorServer(options: {
 	const emergencyStop: EmergencyStopExecutor =
 		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
+	const costTracker = createCostTracker();
+	const monitorSessionIds = resolveMonitorSelfIds(options.monitorSessionIds);
+	const guardrailEnforcer = createGuardrailEnforcer({
+		...(options.guardrailCooldownMs === undefined
+			? {}
+			: { cooldownMs: options.guardrailCooldownMs }),
+		...(options.guardrailMaxAttempts === undefined
+			? {}
+			: { maxAttempts: options.guardrailMaxAttempts }),
+	});
+
+	async function enforceGuardrailsNow(enforceOptions?: {
+		backgroundSweep?: boolean;
+	}): Promise<GuardrailEvaluation & { configError?: string }> {
+		const currentNow = now();
+		const { config, configError } = await readGuardrailsState(guardrailsFile);
+		if (configError !== undefined) {
+			return {
+				enabled: false,
+				alerts: [
+					{
+						kind: "config_error",
+						severity: "critical",
+						message: `Guardrails config error (disabled until repaired): ${configError}`,
+					},
+				],
+				actions: [],
+				configError,
+			};
+		}
+		if (!config.enabled) {
+			return { enabled: false, alerts: [], actions: [] };
+		}
+		if (enforceOptions?.backgroundSweep && !config.autoStopSpinning) {
+			return { enabled: true, alerts: [], actions: [] };
+		}
+		const snapshot = await aggregateSessions(providers, currentNow);
+		const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
+		const { costSummary, sessionCosts } = costTracker.evaluate(
+			snapshot.sessions,
+			currentNow,
+			{ monthlyTokens },
+		);
+		return guardrailEnforcer.enforce({
+			config,
+			sessions: snapshot.sessions,
+			costSummary,
+			sessionCosts,
+			stopSession: (target) =>
+				killSession(providers, snapshot.sessions, target.id),
+			monitorSessionIds,
+			now: currentNow,
+		});
+	}
+
+	const sweepIntervalMs =
+		options.guardrailSweepIntervalMs ?? DEFAULT_GUARDRAIL_SWEEP_MS;
+	let sweepTimer: ReturnType<typeof setInterval> | undefined;
 	const discoveryOptions = {
 		repoRoot: options.repoRoot,
 		...(options.stateRoot === undefined
@@ -414,6 +532,47 @@ export function startMonitorServer(options: {
 						{ "Cache-Control": "no-store" },
 					);
 				}
+				if (url.pathname === "/api/guardrails") {
+					let body: unknown;
+					try {
+						body = await request.json();
+					} catch {
+						return json({ error: "Invalid JSON body" }, 400);
+					}
+					const parsed = GuardrailsConfig.safeParse(body);
+					if (!parsed.success) {
+						return json(
+							{
+								error: sanitizeMessage(
+									parsed.error.issues[0]?.message ??
+										"Invalid guardrails configuration",
+								),
+							},
+							400,
+						);
+					}
+					try {
+						const saved = await saveGuardrailsConfig(
+							guardrailsFile,
+							parsed.data,
+						);
+						return json(saved, 200, { "Cache-Control": "no-store" });
+					} catch (error) {
+						return json(
+							{
+								error: sanitizeMessage(
+									error instanceof Error ? error.message : String(error),
+								),
+							},
+							500,
+							{ "Cache-Control": "no-store" },
+						);
+					}
+				}
+				if (url.pathname === "/api/guardrails/enforce") {
+					const enforced = await enforceGuardrailsNow();
+					return json(enforced, 200, { "Cache-Control": "no-store" });
+				}
 				if (url.pathname === "/api/sessions/kill-all") {
 					let body: unknown;
 					try {
@@ -572,6 +731,18 @@ export function startMonitorServer(options: {
 				});
 				return json(digest, 200, { "Cache-Control": "no-store" });
 			}
+			if (request.method === "GET" && url.pathname === "/api/guardrails") {
+				const { config, configError } =
+					await readGuardrailsState(guardrailsFile);
+				return json(
+					{
+						...config,
+						...(configError === undefined ? {} : { configError }),
+					},
+					200,
+					{ "Cache-Control": "no-store" },
+				);
+			}
 			if (request.method === "GET") {
 				const peekMatch = /^\/api\/sessions\/([^/]+)\/peek$/.exec(url.pathname);
 				if (peekMatch) {
@@ -620,11 +791,54 @@ export function startMonitorServer(options: {
 				const currentNow = now();
 				const snapshot = await aggregateSessions(providers, currentNow);
 				const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
+				const { costSummary, sessionCosts } = costTracker.evaluate(
+					snapshot.sessions,
+					currentNow,
+					{ monthlyTokens },
+				);
+				const { config: guardrailsConfig, configError } =
+					await readGuardrailsState(guardrailsFile);
+				const guardrailsEval = await evaluateGuardrails({
+					config: guardrailsConfig,
+					sessions: snapshot.sessions,
+					costSummary,
+					sessionCosts,
+					monitorSessionIds,
+				});
+				const alerts =
+					configError === undefined
+						? guardrailsEval.alerts
+						: [
+								{
+									kind: "config_error" as const,
+									severity: "critical" as const,
+									message: `Guardrails config error (disabled until repaired): ${configError}`,
+								},
+								...guardrailsEval.alerts,
+							];
+				const actions = guardrailsConfig.enabled
+					? guardrailEnforcer.recentActions(currentNow)
+					: [];
+				const filtered = filterSessions(snapshot.sessions, filter).map(
+					(session) => ({
+						...session,
+						...(sessionCosts[session.id] === undefined
+							? {}
+							: { cost: sessionCosts[session.id] }),
+					}),
+				);
 				return json(
 					{
 						...snapshot,
-						sessions: filterSessions(snapshot.sessions, filter),
+						sessions: filtered,
 						monthlyTokens,
+						costSummary,
+						guardrails: {
+							config: guardrailsConfig,
+							alerts,
+							actions,
+							...(configError === undefined ? {} : { configError }),
+						},
 					},
 					200,
 					{
@@ -638,12 +852,34 @@ export function startMonitorServer(options: {
 	});
 
 	boundPort = server.port as number;
+	if (sweepIntervalMs > 0) {
+		let sweepInFlight = false;
+		sweepTimer = setInterval(() => {
+			if (sweepInFlight) return;
+			sweepInFlight = true;
+			void enforceGuardrailsNow({ backgroundSweep: true })
+				.catch((error) => {
+					console.error(
+						`Guardrail sweep failed: ${sanitizeMessage(error instanceof Error ? error.message : String(error))}`,
+					);
+				})
+				.finally(() => {
+					sweepInFlight = false;
+				});
+		}, sweepIntervalMs);
+		sweepTimer.unref?.();
+	}
 	return {
 		url: `http://${LOOPBACK}:${boundPort}`,
 		port: boundPort,
 		hostname: LOOPBACK,
 		csrfToken,
+		enforceGuardrailsNow: () => enforceGuardrailsNow(),
 		stop: () => {
+			if (sweepTimer !== undefined) {
+				clearInterval(sweepTimer);
+				sweepTimer = undefined;
+			}
 			server.stop(true);
 		},
 	};
