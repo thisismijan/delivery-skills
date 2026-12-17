@@ -1,0 +1,16 @@
+{
+	"id": "4815162342",
+	"shortId": "CHECKOUT-42",
+	"title": "UpstreamPaymentError: Authorization: Bearer live_bearer_secret_9876543210",
+	"culprit": "src/payments/charge.ts in submitCharge",
+	"count": "148",
+	"userCount": 23,
+	"firstSeen": "2026-12-15T09:12:00Z",
+	"lastSeen": "2026-12-16T11:45:00Z",
+	"firstRelease": {
+		"version": "checkout-api@2.4.0"
+	},
+	"lastRelease": {
+		"version": "checkout-api@2.4.1"
+	}
+}

@@ -1,0 +1,28 @@
+{
+	"data": {
+		"id": "issue-dd-7788",
+		"type": "issue",
+		"attributes": {
+			"error_type": "PaymentGatewayError",
+			"error_message": "Upstream rejected Authorization: Bearer dd_bearer_secret_token_998877",
+			"file_path": "src/payments/gateway.ts",
+			"function_name": "dispatchCharge",
+			"first_seen": 1765790000000,
+			"last_seen": 1765885500000,
+			"service": "payments-api",
+			"first_seen_version": "sha-base123",
+			"last_seen_version": "sha-bad456",
+			"total_count": 85,
+			"impacted_users": 14,
+			"stack_frames": [
+				{
+					"file_name": "src/payments/gateway.ts",
+					"function": "dispatchCharge",
+					"line": 71,
+					"code": "headers: { Authorization: Bearer dd_bearer_secret_token_998877 }",
+					"in_app": true
+				}
+			]
+		}
+	}
+}

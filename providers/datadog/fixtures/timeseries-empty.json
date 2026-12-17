@@ -1,0 +1,10 @@
+{
+	"data": {
+		"type": "timeseries_response",
+		"attributes": {
+			"times": [],
+			"series": [],
+			"values": []
+		}
+	}
+}

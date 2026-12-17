@@ -66,6 +66,14 @@ to record before rollout" and nothing was recorded, read the signal's history if
 you can; otherwise the `Before` cell says unread. A signal you cannot read is
 recorded as unread, never as fine or healthy.
 
+When `observability.signals` is available, run
+`bun "${FACTORY_ROOT}/scripts/observability-provider.ts" compare <input.json>`
+against the recorded readiness baseline to populate the Signals `Before` and
+`After` columns. A `regressed` result stops verification and recommends
+rollback to the named operational owner when the trigger is met; an
+`inconclusive` result (empty data window or unreachable telemetry) keeps
+verification open and never counts as healthy.
+
 ### 2a. Dark-launch verification (optional)
 
 Use this only when the readiness brief or the operator names a high-risk or

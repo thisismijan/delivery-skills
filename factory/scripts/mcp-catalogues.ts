@@ -1,7 +1,8 @@
 export type McpCapabilityId =
 	| "forge.change"
 	| "review.publish"
-	| "tracker.item";
+	| "tracker.item"
+	| "observability.signals";
 
 export interface McpOperationBinding {
 	tools: readonly string[];
@@ -10,7 +11,7 @@ export interface McpOperationBinding {
 
 export interface McpFamilyCatalogue {
 	provider: string;
-	kind: "forge" | "tracker";
+	kind: "forge" | "tracker" | "observability";
 	capabilities: readonly McpCapabilityId[];
 	servers: readonly string[];
 	forbidden: readonly string[];
@@ -432,6 +433,80 @@ export const MCP_CATALOGUES: readonly McpFamilyCatalogue[] = [
 					"createComment",
 				],
 				arguments: { issueId: "{{ref}}", body: "{{body}}" },
+			},
+		},
+	},
+	{
+		provider: "sentry",
+		kind: "observability",
+		capabilities: ["observability.signals"],
+		servers: ["sentry", "mcp-sentry"],
+		forbidden: [
+			"update_issue",
+			"sentry_update_issue",
+			"resolve_issue",
+			"sentry_resolve_issue",
+			"delete_issue",
+			"sentry_delete_issue",
+			"ignore_issue",
+			"mute_issue",
+			"create_alert",
+			"delete_alert",
+		],
+		operations: {
+			issue: {
+				tools: ["get_issue_details", "get_issue", "sentry_get_issue"],
+				arguments: {
+					organizationSlug: "{{settings.org}}",
+					issueId: "{{idOrUrl}}",
+				},
+			},
+			baseline: {
+				tools: ["search_events", "list_issues", "get_project_stats"],
+				arguments: {
+					organizationSlug: "{{settings.org}}",
+					projectSlug: "{{settings.project}}",
+					service: "{{service}}",
+					windowMinutes: "{{windowMinutes}}",
+					release: "{{release}}",
+				},
+			},
+		},
+	},
+	{
+		provider: "datadog",
+		kind: "observability",
+		capabilities: ["observability.signals"],
+		servers: ["datadog", "mcp-datadog"],
+		forbidden: [
+			"mute_monitor",
+			"datadog_mute_monitor",
+			"unmute_monitor",
+			"delete_monitor",
+			"update_monitor",
+			"create_monitor",
+			"create_downtime",
+			"cancel_downtime",
+			"update_incident",
+			"resolve_incident",
+		],
+		operations: {
+			issue: {
+				tools: ["get_error_tracking_issue", "get_monitor", "search_logs"],
+				arguments: {
+					id: "{{idOrUrl}}",
+					site: "{{settings.site}}",
+					service: "{{settings.service}}",
+				},
+			},
+			baseline: {
+				tools: ["query_metrics", "datadog_query_metrics", "get_metrics"],
+				arguments: {
+					site: "{{settings.site}}",
+					service: "{{service}}",
+					windowMinutes: "{{windowMinutes}}",
+					release: "{{release}}",
+				},
 			},
 		},
 	},

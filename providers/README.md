@@ -11,6 +11,8 @@ capability.
 | [`gitlab`](gitlab/README.md) | `forge.change`, `review.publish`, `tracker.item` | GitLab issues after explicit confirm |
 | [`jira`](jira/README.md) | `tracker.item` only | Jira Cloud issues after explicit confirm |
 | [`linear`](linear/README.md) | `tracker.item` only | Linear issues after explicit confirm |
+| [`sentry`](sentry/README.md) | `observability.signals` (read-only) | Not a work-item source |
+| [`datadog`](datadog/README.md) | `observability.signals` (read-only) | Not a work-item source |
 | [`openspec`](openspec/README.md) | OpenSpec CLI on PATH | Not a work-item source |
 
 ## Mixed stacks

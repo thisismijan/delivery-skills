@@ -197,6 +197,7 @@ const REMOTE_CAPABILITIES = [
 	"forge.change",
 	"review.publish",
 	"tracker.item",
+	"observability.signals",
 ] as const;
 
 function ready(name: string, detail: string, required = false): DoctorCheck {
@@ -638,6 +639,7 @@ const PROVIDER_CAPABILITY_ORDER: readonly CapabilityId[] = [
 	"forge.change",
 	"review.publish",
 	"tracker.item",
+	"observability.signals",
 ];
 
 function shellArg(value: string): string {

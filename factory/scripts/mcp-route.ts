@@ -24,7 +24,7 @@ export interface McpOperationPlan {
 
 export interface McpFamilyRoute {
 	provider: string;
-	kind: "forge" | "tracker";
+	kind: "forge" | "tracker" | "observability";
 	authenticated: boolean;
 	capabilities: McpCapabilityId[];
 	operations: Record<string, McpOperationPlan>;
@@ -58,6 +58,7 @@ const REQUIRED_OPERATIONS = {
 		"reply",
 	],
 	tracker: ["list", "read", "create", "link", "note"],
+	observability: ["issue", "baseline"],
 } as const;
 
 function lastSegment(value: string): string {
@@ -74,7 +75,7 @@ export function toolKeys(name: string): string[] {
 	const base = exactToolKey(name);
 	const stripped = base
 		.replace(/^(mcp)+/, "")
-		.replace(/^(gitlab|github|jira|atlassian|linear)+/g, "");
+		.replace(/^(gitlab|github|jira|atlassian|linear|sentry|datadog)+/g, "");
 	return [...new Set([base, stripped].filter(Boolean))];
 }
 
@@ -270,7 +271,11 @@ export function routeMcpInventory(
 				(operation === "note" || operation === "reply")
 					? "review.publish"
 					: (catalogue.capabilities[0] ??
-						(catalogue.kind === "tracker" ? "tracker.item" : "forge.change"));
+						(catalogue.kind === "observability"
+							? "observability.signals"
+							: catalogue.kind === "tracker"
+								? "tracker.item"
+								: "forge.change"));
 			operations[operation] = {
 				transport: "mcp",
 				provider: catalogue.provider,
@@ -294,7 +299,7 @@ export function routeMcpInventory(
 
 export function mcpFamily(
 	route: McpRouteResult,
-	kind: "forge" | "tracker",
+	kind: "forge" | "tracker" | "observability",
 	provider?: string,
 ): McpFamilyRoute | undefined {
 	return route.families.find(
@@ -316,7 +321,7 @@ export function mcpFamilyComplete(family: McpFamilyRoute): boolean {
 
 export function planMcpOperation(options: {
 	route: McpRouteResult;
-	kind: "forge" | "tracker";
+	kind: "forge" | "tracker" | "observability";
 	operation: string;
 	provider?: string;
 	input?: Record<string, unknown>;

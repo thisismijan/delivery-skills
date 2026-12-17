@@ -744,6 +744,8 @@ test("installer help lists adapters and repeatable providers", async () => {
 	expect(stdout).toMatch(/providers:.*gitlab/);
 	expect(stdout).toMatch(/providers:.*jira/);
 	expect(stdout).toMatch(/providers:.*linear/);
+	expect(stdout).toMatch(/providers:.*sentry/);
+	expect(stdout).toMatch(/providers:.*datadog/);
 });
 
 test("the installed runtime carries its libraries without node_modules/.bin links", async () => {
@@ -1182,6 +1184,93 @@ test("explicit --provider linear installs linear-tracker, persists v2 manifest, 
 			mode: "adapter",
 			invocation: `exec:${join(bin, "linear-tracker")}`,
 			provider: "linear",
+		});
+	});
+});
+
+test("explicit --provider sentry and --provider datadog install standalone adapters and advertise observability.signals", async () => {
+	await withInstallRoot(async (root) => {
+		const sentryDest = join(root, "skills-sentry");
+		const sentryBin = join(root, "bin-sentry");
+		const sentry = await runInstaller(
+			["--skills-dir", sentryDest, "--provider", "sentry"],
+			{
+				DELIVERY_BIN_DIR: sentryBin,
+				SENTRY_AUTH_TOKEN: "sntrys_install_test_secret_never_print",
+				PATH: `${sentryBin}:${process.env.PATH ?? ""}`,
+			},
+		);
+		expect(sentry.exitCode, sentry.stderr).toBe(0);
+		expect(sentry.stdout).toContain("Provider sentry: ready");
+		expect(sentry.stdout).not.toContain(
+			"sntrys_install_test_secret_never_print",
+		);
+		expect(await pathExists(join(sentryBin, "sentry-signals"))).toBe(true);
+		expect(
+			await pathExists(
+				join(sentryDest, "_factory", "providers", "sentry.json"),
+			),
+		).toBe(true);
+		const sentryRuntime = JSON.parse(
+			await readFile(
+				join(sentryDest, "_factory", "runtime-manifest.json"),
+				"utf8",
+			),
+		) as {
+			capabilities: Record<
+				string,
+				{
+					available: boolean;
+					mode?: string;
+					invocation?: string;
+					provider?: string;
+				}
+			>;
+		};
+		expect(sentryRuntime.capabilities["observability.signals"]).toEqual({
+			available: true,
+			mode: "adapter",
+			invocation: `exec:${join(sentryBin, "sentry-signals")}`,
+			provider: "sentry",
+		});
+
+		const ddDest = join(root, "skills-datadog");
+		const ddBin = join(root, "bin-datadog");
+		const dd = await runInstaller(
+			["--skills-dir", ddDest, "--provider", "datadog"],
+			{
+				DELIVERY_BIN_DIR: ddBin,
+				DD_API_KEY: "dd_api_install_secret_never_print",
+				DD_APP_KEY: "dd_app_install_secret_never_print",
+				PATH: `${ddBin}:${process.env.PATH ?? ""}`,
+			},
+		);
+		expect(dd.exitCode, dd.stderr).toBe(0);
+		expect(dd.stdout).toContain("Provider datadog: ready");
+		expect(dd.stdout).not.toContain("dd_api_install_secret_never_print");
+		expect(dd.stdout).not.toContain("dd_app_install_secret_never_print");
+		expect(await pathExists(join(ddBin, "datadog-signals"))).toBe(true);
+		expect(
+			await pathExists(join(ddDest, "_factory", "providers", "datadog.json")),
+		).toBe(true);
+		const ddRuntime = JSON.parse(
+			await readFile(join(ddDest, "_factory", "runtime-manifest.json"), "utf8"),
+		) as {
+			capabilities: Record<
+				string,
+				{
+					available: boolean;
+					mode?: string;
+					invocation?: string;
+					provider?: string;
+				}
+			>;
+		};
+		expect(ddRuntime.capabilities["observability.signals"]).toEqual({
+			available: true,
+			mode: "adapter",
+			invocation: `exec:${join(ddBin, "datadog-signals")}`,
+			provider: "datadog",
 		});
 	});
 });

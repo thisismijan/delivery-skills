@@ -156,6 +156,38 @@ describe("runtime manifest validation", () => {
 		);
 	});
 
+	test("accepts optional observability.signals capability and requires provider identity when available", () => {
+		expect(() =>
+			parseRuntimeManifest({
+				version: 1,
+				capabilities: {
+					"observability.signals": {
+						available: true,
+						mode: "adapter",
+						invocation: "exec:/usr/bin/signals",
+					},
+				},
+			}),
+		).toThrow(/provider/);
+		const runtime = parseRuntimeManifest({
+			version: 1,
+			capabilities: {
+				"observability.signals": {
+					available: true,
+					mode: "adapter",
+					invocation: "exec:/usr/bin/signals",
+					provider: "sample-signals",
+				},
+			},
+		});
+		expect(runtime.capabilities["observability.signals"]?.provider).toBe(
+			"sample-signals",
+		);
+		expect(missingCapability("observability.signals").remedy).toMatch(
+			/observability\.signals/i,
+		);
+	});
+
 	test("builds a complete fail-closed default", () => {
 		const runtime = defaultRuntimeManifest();
 		expect(Object.keys(runtime.capabilities).sort()).toEqual([

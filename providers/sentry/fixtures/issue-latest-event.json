@@ -1,0 +1,54 @@
+{
+	"eventID": "evt-99887766",
+	"release": {
+		"version": "checkout-api@2.4.1"
+	},
+	"entries": [
+		{
+			"type": "exception",
+			"data": {
+				"values": [
+					{
+						"type": "UpstreamPaymentError",
+						"value": "Gateway rejected request with Authorization: Bearer live_bearer_secret_9876543210",
+						"stacktrace": {
+							"frames": [
+								{
+									"filename": "src/payments/charge.ts",
+									"function": "submitCharge",
+									"module": "payments.charge",
+									"lineNo": 88,
+									"colNo": 14,
+									"inApp": true,
+									"context": [
+										[87, "const headers = {"],
+										[
+											88,
+											"  Authorization: Bearer live_bearer_secret_9876543210"
+										],
+										[89, "};"]
+									]
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		{
+			"type": "breadcrumbs",
+			"data": {
+				"values": [
+					{
+						"category": "http",
+						"message": "POST https://gateway.example.test/charge Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdef1234567890",
+						"data": {
+							"status_code": 502,
+							"authorization": "Bearer live_bearer_secret_9876543210"
+						}
+					}
+				]
+			}
+		}
+	]
+}

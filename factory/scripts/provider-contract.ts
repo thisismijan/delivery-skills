@@ -9,6 +9,7 @@ export const ADVERTISED_CAPABILITIES = [
 	"forge.change",
 	"review.publish",
 	"tracker.item",
+	"observability.signals",
 ] as const;
 export type AdvertisedCapability = (typeof ADVERTISED_CAPABILITIES)[number];
 
@@ -124,7 +125,7 @@ export const ProviderManifestV2 = z
 				ctx.addIssue({
 					code: "custom",
 					path: ["capabilities"],
-					message: `unknown provider capability '${capability}'; provider capabilities must be forge.change, review.publish, or tracker.item`,
+					message: `unknown provider capability '${capability}'; provider capabilities must be forge.change, review.publish, tracker.item, or observability.signals`,
 				});
 			}
 		}
@@ -133,11 +134,15 @@ export const ProviderManifestV2 = z
 				ctx.addIssue({
 					code: "custom",
 					path: ["executables", capability],
-					message: `unknown executable capability '${capability}'; provider capabilities must be forge.change, review.publish, or tracker.item`,
+					message: `unknown executable capability '${capability}'; provider capabilities must be forge.change, review.publish, tracker.item, or observability.signals`,
 				});
 			}
 		}
-		if (manifest.kind === "forge" || manifest.kind === "tracker") {
+		if (
+			manifest.kind === "forge" ||
+			manifest.kind === "tracker" ||
+			manifest.kind === "observability"
+		) {
 			const claimed = advertisedProviderCapabilities(manifest);
 			if (claimed.length === 0) {
 				ctx.addIssue({
@@ -230,6 +235,7 @@ export function advertisedProviderCapabilities(
 	}
 	if (provider.kind === "forge") return ["forge.change", "review.publish"];
 	if (provider.kind === "tracker") return ["tracker.item"];
+	if (provider.kind === "observability") return ["observability.signals"];
 	return [];
 }
 
@@ -652,7 +658,7 @@ export function evaluateProvider(
 		}
 		if (unknown.length > 0) {
 			reasons.push(
-				"provider capabilities must be forge.change, review.publish, or tracker.item",
+				"provider capabilities must be forge.change, review.publish, tracker.item, or observability.signals",
 			);
 		}
 		for (const bad of unsafeExecutables) {
@@ -676,7 +682,7 @@ export function evaluateProvider(
 	}
 	if (unknown.length > 0) {
 		reasons.push(
-			"provider capabilities must be forge.change, review.publish, or tracker.item",
+			"provider capabilities must be forge.change, review.publish, tracker.item, or observability.signals",
 		);
 	}
 

@@ -1,0 +1,17 @@
+{
+	"intervals": ["2026-12-16T11:45:00Z", "2026-12-16T12:00:00Z"],
+	"groups": [
+		{
+			"totals": {
+				"sum(session)": 10000,
+				"count_errored(session)": 450,
+				"crash_free_rate(session)": 0.955,
+				"p95(session.duration)": 210
+			},
+			"series": {
+				"sum(session)": [5000, 5000],
+				"count_errored(session)": [210, 240]
+			}
+		}
+	]
+}

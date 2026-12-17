@@ -1,0 +1,14 @@
+{
+	"data": {
+		"type": "timeseries_response",
+		"attributes": {
+			"times": [1765884600000, 1765885500000],
+			"series": [
+				{ "query_index": 0, "group_tags": ["service:payments-api"] },
+				{ "query_index": 1, "group_tags": ["service:payments-api"] },
+				{ "query_index": 2, "group_tags": ["service:payments-api"] }
+			],
+			"values": [[10, 10], [5000, 5000], [135, 140]]
+		}
+	}
+}
