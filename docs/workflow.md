@@ -331,6 +331,8 @@ only, without editing repository documentation during retro. See
 | `/delivery auto [idea \| KEY \| iid]` | Whole lifecycle; stops only for your decisions |
 | `/delivery auto min\|max <...>`, `/delivery min\|max <KEY>` | The same at a cheaper or a faster, deeper [level](#levels) |
 | `/delivery status [KEY]` | Where the run is, and what to type next |
+| `/delivery sessions [KEY \| all]` | Current sessions, subagents by stage, models, and tokens (read-only) |
+| `/delivery monitor [--port <port>]` | Localhost agent session monitor UI on `127.0.0.1` (read-only; default port `4319`) |
 | `/delivery doctor` | Live readiness |
 | `/delivery init` | Target bootstrap and work-item confirmation |
 | `/delivery discover` / `triage` / `groom` | Shape work |
@@ -366,6 +368,36 @@ Evidence that is missing, stale (for an older head), or malformed is shown that
 way, and its verdict stays empty. The view never fills a verdict from memory,
 and the command exits 3 so a script cannot read an incomplete snapshot as a
 pass. The command and its exit codes are in [reference.md](reference.md#structured-view-exports).
+
+## Agent session monitor
+
+Run `/delivery monitor` (or `/delivery monitor --port <1024-65535>`) to inspect
+live agent sessions in a compact localhost dashboard bound strictly to
+`127.0.0.1` (default port `4319`). It is a read-only entry: it does not require
+`/delivery init`, `.delivery/work-items.json`, a run ledger, or an enforced
+`mutation.guard`, and refreshing the monitor never mutates `.delivery/runs/`,
+`.delivery/workers/`, or `.delivery/packets/`. Non-loopback `--host` flags and
+privileged or out-of-range ports fail closed.
+
+The monitor aggregates seven built-in session providers, isolating per-provider
+failures (`available`, `degraded`, `absent`, or `failed`) and reporting honest
+capability flags (`canKill`, `hasTokens`, `hasLiveActivity`) per session:
+
+| Provider | Runtime | `canKill` | `hasTokens` | `hasLiveActivity` |
+|----------|---------|-----------|-------------|-------------------|
+| `delivery` | `local` | Active/idle workers when `.delivery/sandbox.json` is valid | Single-worker token-unit `.spend.json` (multi-worker runs show `Unavailable` per row to avoid double-counting) | When worker journal exists |
+| `cursor-cloud` | `cloud` | Active/idle Cloud Agents via remote stop (`CURSOR_API_KEY`) | When reported by API (`Unavailable` if omitted or `feature_unavailable`) | Yes |
+| `claude-code` | `local` | Live stoppable local PIDs (process-tree stop) | Deduplicated per `message.id` across main and subagent transcripts | When transcript activity exists |
+| `claude-desktop` | `desktop` | No (read-only) | When local audit or transcript usage is present; otherwise `Unavailable` | Yes |
+| `codex-cli` | `local` | Live matched `codex` PIDs (process-tree stop) | Monotonic rollout token counters across context compactions | Yes |
+| `cursor-cli` | `local` | Live stoppable `agent` / `cursor-agent` PIDs (process-tree stop) | When recorded in read-only store/transcript; otherwise `Unavailable` | When store or transcript activity exists |
+| `cursor-ide` | `ide` | No (read-only) | When composer context tokens exist; otherwise `Unavailable` | Yes |
+
+Per-agent `Kill` and filtered `Kill All` controls require confirmation dialogs
+listing exact target ids, skip `canKill: false` sessions (such as
+`claude-desktop`, `cursor-ide`, and unsandboxed delivery workers), and enforce
+loopback `Host`/`Origin` and `application/json` checks. See
+[reference.md](reference.md#agent-session-monitor).
 
 ## Host difference
 

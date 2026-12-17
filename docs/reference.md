@@ -1083,6 +1083,48 @@ How a surface should present the snapshot is in
 `skills/delivery/reference/artifact-views.md`. The localhost session monitor is
 a separate tool and is not changed by it.
 
+## Agent session monitor
+
+```text
+/delivery monitor [--port <port>]
+bun "$FACTORY_ROOT/scripts/monitor-server.ts" [repo-root] [--state-root <path>] [--port <port>]
+```
+
+`/delivery monitor` is a read-only conductor entry that validates an optional
+unprivileged port (`1024` to `65535`, default `4319`), rejects any `--host`
+flag, and routes to `scripts/monitor-server.ts` bound strictly to `127.0.0.1`.
+It runs without `/delivery init`, `.delivery/work-items.json`, a run ledger, or
+an enforced `mutation.guard`, and never writes under `.delivery/runs/`,
+`.delivery/workers/`, or `.delivery/packets/`.
+
+HTTP endpoints and loopback security:
+
+- `GET /` serves the dark dashboard HTML with strict CSP
+  (`default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'`),
+  `X-Content-Type-Options: nosniff`, and DOM-only `textContent` rendering.
+- `GET /api/sessions` returns the normalized `MonitorSnapshot` JSON with
+  `Cache-Control: no-store` and optional `?provider=`, `?runtime=`, and
+  `?runId=` filters while preserving top-level provider statuses.
+- `POST /api/sessions/:id/kill`, `POST /api/sessions/kill-all` (`{ targetIds }`),
+  and `POST /api/emergency-stop` enforce `Content-Type: application/json` (HTTP
+  `415` otherwise) and loopback `Origin` (`http://127.0.0.1[:<port>]`, HTTP
+  `403` otherwise).
+- Every route rejects non-`127.0.0.1` `Host` headers with HTTP `403` to block
+  DNS rebinding, and `startMonitorServer` fails closed on any non-`127.0.0.1`
+  bind host.
+
+Built-in providers (`defaultProviders()`):
+
+| Provider | Runtime | Data source / env overrides | Capabilities (`canKill`, `hasTokens`, `hasLiveActivity`) |
+|----------|---------|-----------------------------|----------------------------------------------------------|
+| `delivery` | `local` | `DELIVERY_STATE_ROOT` or `<repoRoot>/.delivery` (`workers/`, `runs/`, `.spend.json`) | `canKill` for active/idle workers with valid `.delivery/sandbox.json`; `hasTokens` on single-worker token-unit runs; `hasLiveActivity` when journal exists |
+| `cursor-cloud` | `cloud` | Cursor Cloud Agents API (`CURSOR_API_KEY`; `absent` without network call when unset) | `canKill` for active/idle agents (remote API stop; keys scrubbed from all messages); `hasTokens` when reported; `hasLiveActivity: true` |
+| `claude-code` | `local` | `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/*.json` and project JSONL transcripts (live PIDs only) | `canKill` for live stoppable PIDs (process-tree stop); `hasTokens` deduplicated by `message.id` across main + subagent transcripts; `hasLiveActivity` when transcript activity exists |
+| `claude-desktop` | `desktop` | `CLAUDE_DESKTOP_DIR` or platform default (`claude-code-sessions`, `local-agent-mode-sessions`, `remote-session-spaces.json`) | `canKill: false` (read-only); `hasTokens` when audit/transcript usage exists; `hasLiveActivity: true` |
+| `codex-cli` | `local` | Live `codex` processes matched to `<CODEX_HOME or ~/.codex>/sessions` rollout logs (incremental cached reads) | `canKill` for live matched safe PIDs (process-tree stop); `hasTokens` monotonic across compactions; `hasLiveActivity: true` |
+| `cursor-cli` | `local` | Live `agent` / `cursor-agent` processes matched to read-only `~/.cursor/chats/` `store.db` and `~/.cursor/projects/` transcripts | `canKill` for live stoppable PIDs (refusing self, ancestors, monitor pgid); `hasTokens` when recorded; `hasLiveActivity` when store/transcript activity exists |
+| `cursor-ide` | `ide` | `CURSOR_IDE_USER_DIR` or platform default `globalStorage/state.vscdb` and `workspaceStorage/*/state.vscdb` (zero-write ephemeral snapshot for WAL/locked DBs) | `canKill: false` (read-only); `hasTokens` when composer context tokens exist; `hasLiveActivity: true` |
+
 ## Session tools
 
 `/delivery doctor` writes `.delivery/runtime/mcp-inventory.<host>.json` (or
