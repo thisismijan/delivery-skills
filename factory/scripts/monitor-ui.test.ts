@@ -1088,3 +1088,612 @@ test("opt-in pause notifications fire only when enabled and a run transitions in
 	expect(notifications).toHaveLength(1);
 	expect(notifications[0]?.title).toContain("run-watch");
 });
+
+function bootInteractive(options: {
+	snapshots: AgentSession[][];
+	postResult?: (post: Posted) => unknown;
+	storage?: Record<string, string>;
+	notificationPermission?: string;
+}) {
+	const html = renderMonitorHtml("deadbeef");
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		nodes.set(match[1] as string, new FakeNode("div"));
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	nodes.get("filter-repo")?.appendChild(new FakeNode("option"));
+	const confirmDialog = nodes.get("confirm-dialog");
+	if (confirmDialog) confirmDialog.hidden = true;
+
+	const docListeners: Record<string, ((event: unknown) => void)[]> = {};
+	const focusedNodes: FakeNode[] = [];
+	const origCreate = (tag: string) => {
+		const n = new FakeNode(tag) as FakeNode & {
+			focus: () => void;
+			scrollIntoView: () => void;
+			tagName: string;
+		};
+		n.tagName = tag.toUpperCase();
+		n.focus = () => {
+			focusedNodes.push(n);
+		};
+		n.scrollIntoView = () => {};
+		return n;
+	};
+	const document = {
+		title: "Delivery Mission Control",
+		activeElement: null as FakeNode | null,
+		getElementById: (id: string) => nodes.get(id),
+		createElement: origCreate,
+		addEventListener: (name: string, fn: (event: unknown) => void) => {
+			docListeners[name] = [...(docListeners[name] ?? []), fn];
+		},
+	};
+
+	const store = { ...(options.storage ?? {}) };
+	const localStorage = {
+		getItem: (k: string) => (k in store ? (store[k] as string) : null),
+		setItem: (k: string, v: string) => {
+			store[k] = String(v);
+		},
+	};
+
+	const notifications: { title: string; options?: unknown }[] = [];
+	let permissionRequested = 0;
+	class FakeNotification {
+		static permission = options.notificationPermission ?? "granted";
+		static requestPermission = async () => {
+			permissionRequested++;
+			return FakeNotification.permission;
+		};
+		constructor(title: string, opts?: unknown) {
+			notifications.push({ title, options: opts });
+		}
+	}
+
+	let chimeCount = 0;
+	class FakeAudioContext {
+		currentTime = 0;
+		destination = {};
+		createOscillator() {
+			return {
+				type: "sine",
+				frequency: {
+					setValueAtTime: () => {},
+					exponentialRampToValueAtTime: () => {},
+				},
+				connect: () => {},
+				start: () => {
+					chimeCount++;
+				},
+				stop: () => {},
+			};
+		}
+		createGain() {
+			return {
+				gain: {
+					setValueAtTime: () => {},
+					exponentialRampToValueAtTime: () => {},
+				},
+				connect: () => {},
+			};
+		}
+	}
+
+	const openedUrls: string[] = [];
+	const fakeWindow = {
+		open: (url: string) => {
+			openedUrls.push(url);
+		},
+	};
+
+	let pollIndex = 0;
+	const posts: Posted[] = [];
+	const fakeFetch = async (url: string, init?: RequestInit) => {
+		if (init?.method === "POST") {
+			const post = {
+				url,
+				body: JSON.parse(String(init.body)),
+				headers: init.headers as Record<string, string>,
+			};
+			posts.push(post);
+			return {
+				ok: true,
+				status: 200,
+				json: async () =>
+					options.postResult?.(post) ?? {
+						ok: true,
+						status: "sent",
+						message: "sent",
+					},
+			};
+		}
+		if (url.startsWith("/api/runs")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					runs: [],
+					summary: {
+						totalRuns: 0,
+						activeRuns: 0,
+						pausedRuns: 0,
+						doneRuns: 0,
+						pendingInboxCount: 0,
+					},
+				}),
+			};
+		}
+		if (url.startsWith("/api/digest")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					totalPapercuts: 0,
+					clusters: [],
+					seedCommands: [],
+				}),
+			};
+		}
+		const current =
+			options.snapshots[Math.min(pollIndex, options.snapshots.length - 1)] ??
+			[];
+		pollIndex++;
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{
+						provider: "cursor-cloud",
+						mode: "available",
+						sessionCount: current.length,
+					},
+				],
+				sessions: current,
+			}),
+		};
+	};
+
+	new Function(
+		"document",
+		"fetch",
+		"setTimeout",
+		"clearTimeout",
+		"localStorage",
+		"Notification",
+		"AudioContext",
+		"window",
+		script,
+	)(
+		document,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+		localStorage,
+		FakeNotification,
+		FakeAudioContext,
+		fakeWindow,
+	);
+
+	const dispatchKey = (
+		key: string,
+		target: Record<string, unknown> = { tagName: "BODY" },
+		extra: Record<string, unknown> = {},
+	) => {
+		for (const fn of docListeners.keydown ?? []) {
+			fn({ key, target, preventDefault: () => {}, ...extra });
+		}
+	};
+	const dispatchChange = (id: string, checked: boolean) => {
+		const n = nodes.get(id) as FakeNode;
+		n.checked = checked;
+		for (const fn of n.listeners.change ?? []) fn({ target: n });
+	};
+
+	return {
+		node: (id: string) => nodes.get(id) as FakeNode,
+		document,
+		posts,
+		store,
+		notifications,
+		getChimeCount: () => chimeCount,
+		getPermissionRequested: () => permissionRequested,
+		focusedNodes,
+		openedUrls,
+		dispatchKey,
+		dispatchChange,
+	};
+}
+
+test("dynamic document.title reflects needs_input + unviewed count and resets when viewed", async () => {
+	const needsInput = session("s1", true, {
+		status: "needs_input",
+	});
+	const finished = session("s2", false, { status: "finished" });
+	const active = session("s3", true, { status: "active" });
+
+	const env = bootInteractive({ snapshots: [[needsInput, finished, active]] });
+	await settle();
+	expect(env.document.title).toBe("(2!) Delivery Mission Control");
+
+	env.dispatchKey("j");
+	env.dispatchKey("j");
+	env.dispatchKey("v");
+	expect(env.document.title).toBe("(1!) Delivery Mission Control");
+
+	const clean = bootInteractive({ snapshots: [[active]] });
+	await settle();
+	expect(clean.document.title).toBe("Delivery Mission Control");
+});
+
+test("Alerts and Chime toggles default off, persist to localStorage, and fire only on transitions into needs_input or finished", async () => {
+	const sActive = session("c1", true, { status: "active" });
+	const sNeedsInput = session("c1", true, {
+		status: "needs_input",
+	});
+	const sFinished = session("c1", false, { status: "finished" });
+
+	const env = bootInteractive({
+		snapshots: [
+			[sActive],
+			[sNeedsInput],
+			[sNeedsInput],
+			[sFinished],
+			[sFinished],
+		],
+		notificationPermission: "granted",
+	});
+	await settle();
+	expect(env.node("alerts-toggle").checked).toBe(false);
+	expect(env.node("chime-toggle").checked).toBe(false);
+	expect(env.notifications).toHaveLength(0);
+	expect(env.getChimeCount()).toBe(0);
+
+	env.dispatchChange("alerts-toggle", true);
+	env.dispatchChange("chime-toggle", true);
+	expect(env.store["monitor.alerts"]).toBe("1");
+	expect(env.store["monitor.chime"]).toBe("1");
+
+	env.node("refresh").click();
+	await settle();
+	expect(env.notifications).toHaveLength(1);
+	expect(env.getChimeCount()).toBe(1);
+
+	env.node("refresh").click();
+	await settle();
+	expect(env.notifications).toHaveLength(1);
+	expect(env.getChimeCount()).toBe(1);
+
+	env.node("refresh").click();
+	await settle();
+	expect(env.notifications).toHaveLength(2);
+	expect(env.getChimeCount()).toBe(2);
+
+	env.node("refresh").click();
+	await settle();
+	expect(env.notifications).toHaveLength(2);
+	expect(env.getChimeCount()).toBe(2);
+
+	const restored = bootInteractive({
+		snapshots: [[sFinished]],
+		storage: { "monitor.alerts": "1", "monitor.chime": "1" },
+	});
+	await settle();
+	expect(restored.node("alerts-toggle").checked).toBe(true);
+	expect(restored.node("chime-toggle").checked).toBe(true);
+	expect(restored.notifications).toHaveLength(0);
+	expect(restored.getChimeCount()).toBe(0);
+});
+
+test("keyboard triage navigates with j/k, marks viewed with v, opens/focuses with o, and ignores keystrokes in form inputs", async () => {
+	const s1 = session("cursor-cloud:1", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+	const s2 = session("delivery:r1:W-2", false, {
+		status: "finished",
+		delivery: {
+			runId: "r1",
+			key: "W-2",
+			mr: "https://gitlab.example/mr/42",
+			sandboxed: false,
+		},
+	});
+
+	const env = bootInteractive({ snapshots: [[s1, s2]] });
+	await settle();
+
+	env.dispatchKey("j", { tagName: "INPUT" });
+	env.dispatchKey("j", { tagName: "TEXTAREA" });
+	env.dispatchKey("j", { tagName: "SELECT" });
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+
+	env.dispatchKey("j");
+	let cards = env.node("cards").byClass("card");
+	expect(cards[0]?.className).toContain("focused");
+	expect(cards[1]?.className).not.toContain("focused");
+
+	env.dispatchKey("o");
+	expect(env.focusedNodes.at(-1)?.className).toContain("followup-input");
+
+	env.dispatchKey("j");
+	cards = env.node("cards").byClass("card");
+	expect(cards[1]?.className).toContain("focused");
+	env.dispatchKey("k");
+	cards = env.node("cards").byClass("card");
+	expect(cards[0]?.className).toContain("focused");
+	env.dispatchKey("j");
+
+	env.dispatchKey("o");
+	expect(env.openedUrls).toEqual(["https://gitlab.example/mr/42"]);
+
+	expect(env.document.title).toBe("(1!) Delivery Mission Control");
+	env.dispatchKey("v");
+	expect(env.document.title).toBe("Delivery Mission Control");
+});
+
+test("inline reply input appears on needs_input and killable cloud rows and posts to /api/sessions/:id/followup", async () => {
+	const cloudKillable = session("cursor-cloud:bc-1", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+	const needsInputLocal = session("local:1", false, {
+		provider: "claude-code",
+		runtime: "local",
+		status: "needs_input",
+	});
+	const normalLocal = session("local:2", true, {
+		provider: "delivery",
+		runtime: "local",
+		status: "active",
+	});
+
+	const env = bootInteractive({
+		snapshots: [[cloudKillable, needsInputLocal, normalLocal]],
+		postResult: (p) => ({
+			id: "cursor-cloud:bc-1",
+			ok: true,
+			status: "sent",
+			message: `Sent: ${(p.body as { text: string }).text}`,
+		}),
+	});
+	await settle();
+
+	const cards = env.node("cards").byClass("card");
+	expect(cards[0]?.byClass("followup-input")).toHaveLength(1);
+	expect(cards[1]?.byClass("followup-input")).toHaveLength(1);
+	expect(cards[2]?.byClass("followup-input")).toHaveLength(0);
+
+	const input = cards[0]?.byClass("followup-input")[0] as FakeNode;
+	const sendBtn = cards[0]?.byClass("followup-send")[0] as FakeNode;
+	input.value = "Please run tests";
+	sendBtn.click();
+	await settle();
+
+	expect(env.posts).toHaveLength(1);
+	expect(env.posts[0]?.url).toBe(
+		`/api/sessions/${encodeURIComponent("cursor-cloud:bc-1")}/followup`,
+	);
+	expect(env.posts[0]?.body).toEqual({ text: "Please run tests" });
+	expect(env.node("result-banner").textContent).toContain(
+		"Sent: Please run tests",
+	);
+});
+
+test("enabling Alerts requests Notification permission when default, reply refusal re-enables controls, and o blocks non-http URLs", async () => {
+	const needsInput = session("local:1", false, {
+		provider: "claude-code",
+		runtime: "local",
+		status: "needs_input",
+	});
+	const unsafeMr = session("delivery:r1:W-9", false, {
+		status: "active",
+		delivery: {
+			runId: "r1",
+			key: "W-9",
+			mr: "javascript:alert(1)",
+			sandboxed: false,
+		},
+	});
+
+	const env = bootInteractive({
+		snapshots: [[needsInput, unsafeMr]],
+		notificationPermission: "default",
+		postResult: () => ({
+			id: "local:1",
+			ok: false,
+			status: "unsupported",
+			message: "Provider 'claude-code' does not support session follow-ups",
+		}),
+	});
+	await settle();
+
+	env.dispatchChange("alerts-toggle", true);
+	expect(env.getPermissionRequested()).toBe(1);
+
+	const cards = env.node("cards").byClass("card");
+	const input = cards[0]?.byClass("followup-input")[0] as FakeNode;
+	const sendBtn = cards[0]?.byClass("followup-send")[0] as FakeNode;
+	input.value = "hello";
+	sendBtn.click();
+	await settle();
+	expect(input.disabled).toBe(false);
+	expect(sendBtn.disabled).toBe(false);
+	expect(env.node("result-banner").textContent).toContain("unsupported");
+
+	env.dispatchKey("j");
+	env.dispatchKey("j");
+	env.dispatchKey("o");
+	expect(env.openedUrls).toEqual([]);
+});
+
+test("filter changes reset transition baseline so newly revealed historical sessions do not fire alerts or chime", async () => {
+	const sActive = session("c1", true, { status: "active" });
+	const sOldFinished = session("c2", false, { status: "finished" });
+	const sOldNeedsInput = session("c3", true, {
+		status: "needs_input",
+	});
+	const sNowNeedsInput = session("c1", true, {
+		status: "needs_input",
+	});
+
+	const env = bootInteractive({
+		snapshots: [
+			[sActive],
+			[sActive, sOldFinished, sOldNeedsInput],
+			[sActive, sOldFinished, sOldNeedsInput],
+			[sNowNeedsInput, sOldFinished, sOldNeedsInput],
+		],
+		notificationPermission: "granted",
+		storage: { "monitor.alerts": "1", "monitor.chime": "1" },
+	});
+	await settle();
+	expect(env.notifications).toHaveLength(0);
+	expect(env.getChimeCount()).toBe(0);
+
+	const providerFilter = env.node("filter-provider");
+	providerFilter.value = "";
+	for (const fn of providerFilter.listeners.change ?? []) {
+		fn({ target: providerFilter });
+	}
+	await settle();
+	expect(env.notifications).toHaveLength(0);
+	expect(env.getChimeCount()).toBe(0);
+
+	const runIdFilter = env.node("filter-runId");
+	runIdFilter.value = "";
+	for (const fn of runIdFilter.listeners.input ?? []) {
+		fn({ target: runIdFilter });
+	}
+	await settle();
+	expect(env.notifications).toHaveLength(0);
+	expect(env.getChimeCount()).toBe(0);
+
+	env.node("refresh").click();
+	await settle();
+	expect(env.notifications).toHaveLength(1);
+	expect(env.getChimeCount()).toBe(1);
+});
+
+test("in-flight follow-up stays disabled across refreshes and blocks duplicate sends", async () => {
+	const cloudKillable = session("cursor-cloud:bc-9", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+
+	let resolvePost!: (value: unknown) => void;
+	const pendingPost = new Promise((resolve) => {
+		resolvePost = resolve;
+	});
+
+	const env = bootInteractive({
+		snapshots: [[cloudKillable], [cloudKillable], [cloudKillable]],
+		postResult: () => pendingPost,
+	});
+	await settle();
+
+	const firstCard = env.node("cards").byClass("card")[0] as FakeNode;
+	const input = firstCard.byClass("followup-input")[0] as FakeNode;
+	const sendBtn = firstCard.byClass("followup-send")[0] as FakeNode;
+	input.value = "first message";
+	for (const fn of input.listeners.input ?? []) fn({ target: input });
+	sendBtn.click();
+	expect(env.posts).toHaveLength(1);
+
+	env.node("refresh").click();
+	await settle();
+
+	const refreshedCard = env.node("cards").byClass("card")[0] as FakeNode;
+	const refreshedInput = refreshedCard.byClass("followup-input")[0] as FakeNode;
+	const refreshedSend = refreshedCard.byClass("followup-send")[0] as FakeNode;
+	expect(refreshedInput.disabled).toBe(true);
+	expect(refreshedSend.disabled).toBe(true);
+
+	refreshedSend.click();
+	expect(env.posts).toHaveLength(1);
+
+	resolvePost({
+		id: "cursor-cloud:bc-9",
+		ok: true,
+		status: "sent",
+		message: "ok",
+	});
+	await settle();
+	const finalCard = env.node("cards").byClass("card")[0] as FakeNode;
+	const finalInput = finalCard.byClass("followup-input")[0] as FakeNode;
+	const finalSend = finalCard.byClass("followup-send")[0] as FakeNode;
+	expect(finalInput.disabled).toBe(false);
+	expect(finalSend.disabled).toBe(false);
+	expect(finalInput.value).toBe("");
+});
+
+test("refresh preserves inline follow-up draft text and restores input focus", async () => {
+	const cloudKillable = session("cursor-cloud:bc-draft", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+
+	const env = bootInteractive({
+		snapshots: [[cloudKillable], [cloudKillable]],
+	});
+	await settle();
+
+	const firstInput = env.node("cards").byClass("followup-input")[0] as FakeNode;
+	firstInput.value = "draft in progress";
+	for (const fn of firstInput.listeners.input ?? []) {
+		fn({ target: firstInput });
+	}
+	env.document.activeElement = firstInput;
+
+	env.node("refresh").click();
+	await settle();
+
+	const restoredInput = env
+		.node("cards")
+		.byClass("followup-input")[0] as FakeNode;
+	expect(restoredInput).not.toBe(firstInput);
+	expect(restoredInput.value).toBe("draft in progress");
+	expect(env.focusedNodes.at(-1)).toBe(restoredInput);
+});
+
+test("keyboard triage ignores keystrokes while confirm dialog is open, on contentEditable targets, and with modifier keys", async () => {
+	const s1 = session("cursor-cloud:bc-kbd", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+	const env = bootInteractive({ snapshots: [[s1]] });
+	await settle();
+
+	const killBtn = env.node("cards").byClass("kill-btn")[0] as FakeNode;
+	killBtn.click();
+	expect(env.node("confirm-dialog").hidden).toBe(false);
+	env.dispatchKey("j");
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+
+	const cancelBtn = env
+		.node("confirm-dialog")
+		.byClass("confirm-no")[0] as FakeNode;
+	cancelBtn.click();
+	expect(env.node("confirm-dialog").hidden).toBe(true);
+
+	env.dispatchKey("j", { tagName: "DIV", isContentEditable: true });
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+
+	env.dispatchKey("j", { tagName: "BODY" }, { ctrlKey: true });
+	env.dispatchKey("j", { tagName: "BODY" }, { metaKey: true });
+	env.dispatchKey("j", { tagName: "BODY" }, { altKey: true });
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+
+	env.dispatchKey("j");
+	expect(env.node("cards").byClass("focused")).toHaveLength(1);
+});

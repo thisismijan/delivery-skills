@@ -527,6 +527,12 @@ label.toggle input{
 .status-rail.active{background:var(--signal-live)}
 .status-rail.idle{background:var(--signal-idle)}
 .status-rail.needs_input{background:#D97706}
+.card.focused{border-color:#2563EB;box-shadow:0 0 0 1px #2563EB}
+.card.needs-input{border-left:3px solid #D97706}
+.card.unviewed{border-left:3px solid #2563EB}
+.followup-row{display:flex;gap:6px;align-items:center;margin-top:6px}
+.followup-input{flex:1;min-width:0}
+.kbd-hint{color:#64748B;font:11px var(--mono);margin:4px 0 8px}
 .status-rail.finished_unviewed{background:#4F46E5}
 .card-main{
   min-width:0;
@@ -900,6 +906,9 @@ button.estop:hover:not(:disabled){
 
 const SCRIPT_BODY = `
 "use strict";
+var BASE_TITLE = "Delivery Mission Control";
+var PREF_ALERTS = "monitor.alerts";
+var PREF_CHIME = "monitor.chime";
 var state = {
   timer: null,
   autoRefresh: true,
@@ -921,6 +930,15 @@ var state = {
   notifyPauses: false,
   seenRunPause: {},
   runsBootstrapped: false,
+  alertsEnabled: false,
+  chimeEnabled: false,
+  prevStatuses: null,
+  viewedIds: {},
+  focusedId: null,
+  drafts: {},
+  sending: {},
+  dialogOpen: false,
+  audioCtx: null,
   viewedKeys: (function () {
     try {
       if (typeof localStorage === "undefined") return {};
@@ -987,6 +1005,292 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function readPref(key) {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(key) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function writePref(key, on) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, on ? "1" : "0");
+    }
+  } catch (_) {}
+}
+
+function hasClass(node, cls) {
+  return typeof node.className === "string" && node.className.split(" ").indexOf(cls) !== -1;
+}
+
+function findByClass(root, cls) {
+  if (!root) return null;
+  if (hasClass(root, cls)) return root;
+  var kids = root.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    var found = findByClass(kids[i], cls);
+    if (found) return found;
+  }
+  return null;
+}
+
+function findAllByClass(root, cls, out) {
+  if (!root) return out;
+  if (hasClass(root, cls)) out.push(root);
+  var kids = root.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    findAllByClass(kids[i], cls, out);
+  }
+  return out;
+}
+
+function isNeedsInput(s) {
+  if (s.status === "needs_input") return true;
+  var att = effectiveAttention(s);
+  return !!(att && att.state === "needs_input");
+}
+
+function isUnviewedFinished(s) {
+  if (s.status === "finished" && !state.viewedIds[s.id] && !state.viewedKeys[sessionViewKey(s)]) {
+    return true;
+  }
+  var att = effectiveAttention(s);
+  return !!(att && att.state === "finished_unviewed");
+}
+
+function updateTitle() {
+  var sessions = state.snapshot ? state.snapshot.sessions : [];
+  var count = 0;
+  for (var i = 0; i < sessions.length; i++) {
+    var s = sessions[i];
+    if (isNeedsInput(s) || isUnviewedFinished(s)) {
+      count++;
+    }
+  }
+  document.title = count > 0 ? "(" + count + "!) " + BASE_TITLE : BASE_TITLE;
+}
+
+function playChime() {
+  try {
+    var Ctx = typeof AudioContext !== "undefined"
+      ? AudioContext
+      : (typeof webkitAudioContext !== "undefined" ? webkitAudioContext : null);
+    if (!Ctx) return;
+    if (!state.audioCtx) state.audioCtx = new Ctx();
+    var ctx = state.audioCtx;
+    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+      ctx.resume();
+    }
+    var now = ctx.currentTime || 0;
+    var osc = ctx.createOscillator();
+    var gain = ctx.createGain();
+    osc.type = "sine";
+    if (osc.frequency && typeof osc.frequency.setValueAtTime === "function") {
+      osc.frequency.setValueAtTime(660, now);
+      if (typeof osc.frequency.exponentialRampToValueAtTime === "function") {
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+      }
+    }
+    if (gain.gain && typeof gain.gain.setValueAtTime === "function") {
+      gain.gain.setValueAtTime(0.06, now);
+      if (typeof gain.gain.exponentialRampToValueAtTime === "function") {
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      }
+    }
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.19);
+  } catch (_) {}
+}
+
+function notifySession(s) {
+  try {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    var heading = isNeedsInput(s) ? "Session needs input" : "Session finished";
+    new Notification(heading, {
+      body: s.provider + ": " + s.task,
+      tag: s.id + ":" + (isNeedsInput(s) ? "needs_input" : s.status)
+    });
+  } catch (_) {}
+}
+
+function processTransitions(sessions) {
+  for (var i = 0; i < sessions.length; i++) {
+    if (sessions[i].status !== "finished") {
+      delete state.viewedIds[sessions[i].id];
+    }
+  }
+  if (state.prevStatuses === null) {
+    state.prevStatuses = {};
+    for (var j = 0; j < sessions.length; j++) {
+      var seed = sessions[j];
+      state.prevStatuses[seed.id] = isNeedsInput(seed) ? "needs_input" : seed.status;
+    }
+    return;
+  }
+  var transitions = [];
+  for (var k = 0; k < sessions.length; k++) {
+    var s = sessions[k];
+    var cur = isNeedsInput(s) ? "needs_input" : s.status;
+    var prev = state.prevStatuses[s.id];
+    if ((cur === "needs_input" || cur === "finished") && prev !== cur) {
+      transitions.push(s);
+    }
+    state.prevStatuses[s.id] = cur;
+  }
+  if (transitions.length > 0) {
+    if (state.alertsEnabled) {
+      transitions.forEach(notifySession);
+    }
+    if (state.chimeEnabled) {
+      playChime();
+    }
+  }
+}
+
+function canReply(s) {
+  return isNeedsInput(s) || (s.runtime === "cloud" && s.capabilities.canKill);
+}
+
+function cardClassName(s) {
+  var cls = "card";
+  if (s.id === state.focusedId) cls += " focused";
+  if (isNeedsInput(s)) cls += " needs-input";
+  else if (isUnviewedFinished(s)) cls += " unviewed";
+  return cls;
+}
+
+function syncFocusedCards() {
+  var sessions = visibleSessions();
+  var byId = {};
+  for (var i = 0; i < sessions.length; i++) {
+    byId[sessions[i].id] = sessions[i];
+  }
+  var cards = findAllByClass($("cards"), "card", []);
+  for (var j = 0; j < cards.length; j++) {
+    var s = byId[cards[j]._sessionId];
+    if (s) cards[j].className = cardClassName(s);
+  }
+}
+
+function sendFollowup(s, input, btn) {
+  if (state.sending[s.id]) return;
+  var raw = input.value;
+  var text = raw.trim();
+  if (!text) return;
+  state.sending[s.id] = true;
+  input.disabled = true;
+  btn.disabled = true;
+  postJson("/api/sessions/" + encodeURIComponent(s.id) + "/followup", { text: text })
+    .then(function (data) {
+      delete state.sending[s.id];
+      if (data && data.ok) {
+        if (state.drafts[s.id] === undefined || state.drafts[s.id] === raw) {
+          delete state.drafts[s.id];
+        }
+        if (input.value === raw) {
+          input.value = "";
+        }
+        showBanner("Follow-up sent: " + (data.message || "ok"));
+        refresh();
+      } else {
+        showBanner("Follow-up " + (data && data.status ? data.status : "failed") + ": " + (data && data.message ? data.message : "refused"));
+        input.disabled = false;
+        btn.disabled = false;
+        if (state.snapshot) renderView();
+      }
+    })
+    .catch(function (err) {
+      delete state.sending[s.id];
+      showBanner("Follow-up failed: " + err.message);
+      input.disabled = false;
+      btn.disabled = false;
+      if (state.snapshot) renderView();
+    });
+}
+
+function isEditableTarget(target) {
+  if (!target) return false;
+  var tag = String(target.tagName || target.tag || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable) return true;
+  return false;
+}
+
+function onKeyDown(e) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
+  var dlg = $("confirm-dialog");
+  if (state.dialogOpen || (dlg && !dlg.hidden)) return;
+  if (isEditableTarget(e.target)) return;
+  var sessions = visibleSessions();
+  if (sessions.length === 0) return;
+
+  var idx = -1;
+  for (var i = 0; i < sessions.length; i++) {
+    if (sessions[i].id === state.focusedId) {
+      idx = i;
+      break;
+    }
+  }
+
+  if (e.key === "j" || e.key === "k") {
+    if (typeof e.preventDefault === "function") e.preventDefault();
+    var nextIdx = e.key === "j"
+      ? (idx === -1 ? 0 : Math.min(sessions.length - 1, idx + 1))
+      : (idx === -1 ? sessions.length - 1 : Math.max(0, idx - 1));
+    state.focusedId = sessions[nextIdx].id;
+    syncFocusedCards();
+    var cardNodes = findAllByClass($("cards"), "card", []);
+    for (var c = 0; c < cardNodes.length; c++) {
+      if (cardNodes[c]._sessionId === state.focusedId && typeof cardNodes[c].scrollIntoView === "function") {
+        cardNodes[c].scrollIntoView({ block: "nearest" });
+        break;
+      }
+    }
+    return;
+  }
+
+  if (idx === -1) return;
+  var focused = sessions[idx];
+
+  if (e.key === "v") {
+    if (typeof e.preventDefault === "function") e.preventDefault();
+    state.viewedIds[focused.id] = true;
+    markSessionViewed(focused);
+    return;
+  }
+
+  if (e.key === "o") {
+    if (typeof e.preventDefault === "function") e.preventDefault();
+    var allCards = findAllByClass($("cards"), "card", []);
+    var focusedCard = null;
+    for (var k = 0; k < allCards.length; k++) {
+      if (allCards[k]._sessionId === focused.id) {
+        focusedCard = allCards[k];
+        break;
+      }
+    }
+    var replyInput = findByClass(focusedCard, "followup-input");
+    if (replyInput && typeof replyInput.focus === "function") {
+      replyInput.focus();
+      return;
+    }
+    if (focused.delivery && focused.delivery.mr && /^https?:\\/\\//i.test(focused.delivery.mr)) {
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(focused.delivery.mr, "_blank", "noopener,noreferrer");
+        return;
+      }
+    }
+    if (focusedCard && typeof focusedCard.focus === "function") {
+      focusedCard.focus();
+    }
+  }
 }
 
 function svgEl(tag, attrs, text) {
@@ -1310,7 +1614,13 @@ function renderStatusCounts(allSessions) {
 
 function renderCard(s) {
   var att = effectiveAttention(s);
-  var card = el("div", "card");
+  var card = el("div", cardClassName(s));
+  card.tabIndex = -1;
+  card._sessionId = s.id;
+  card.addEventListener("click", function () {
+    state.focusedId = s.id;
+    syncFocusedCards();
+  });
   card.appendChild(el("div", "status-rail " + (att ? att.state : s.status)));
 
   var main = el("div", "card-main");
@@ -1348,6 +1658,37 @@ function renderCard(s) {
     sub.appendChild(capNode);
   });
   main.appendChild(sub);
+
+  if (canReply(s)) {
+    var replyRow = el("div", "followup-row");
+    var input = el("input", "followup-input");
+    input.type = "text";
+    input.placeholder = "Send follow-up...";
+    input.value = state.drafts[s.id] || "";
+    input._followupSessionId = s.id;
+    var send = el("button", "followup-send", "Send");
+    send.type = "button";
+    if (state.sending[s.id]) {
+      input.disabled = true;
+      send.disabled = true;
+    }
+    input.addEventListener("input", function () {
+      state.drafts[s.id] = input.value;
+    });
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        sendFollowup(s, input, send);
+      }
+    });
+    send.addEventListener("click", function () {
+      sendFollowup(s, input, send);
+    });
+    replyRow.appendChild(input);
+    replyRow.appendChild(send);
+    main.appendChild(replyRow);
+  }
+
   card.appendChild(main);
 
   var right = el("div", "card-right");
@@ -1462,12 +1803,14 @@ function renderGroup(group) {
 
 function closeDialog() {
   var dialog = $("confirm-dialog");
+  state.dialogOpen = false;
   dialog.hidden = true;
   dialog.replaceChildren();
 }
 
 function openDialog(title, lines, targetIds, confirmLabel, onConfirm) {
   var dialog = $("confirm-dialog");
+  state.dialogOpen = true;
   var box = el("div", "dialog");
   box.appendChild(el("h2", "", title));
   lines.forEach(function (line) { box.appendChild(el("div", "", line)); });
@@ -2136,19 +2479,32 @@ function renderView() {
   renderProviderStrip(state.snapshot.providers);
   syncToggleButtons();
 
+  var activeEl = document.activeElement;
+  var activeReplyId = activeEl && activeEl._followupSessionId ? activeEl._followupSessionId : null;
   var cards = $("cards");
   cards.replaceChildren();
   if (sessions.length === 0) {
     cards.appendChild(el("div", "empty", all.length === 0 ? "No active or recent agent sessions found." : "No sessions match the current filters. Clear a filter to see all " + all.length + " sessions."));
   } else {
     groups.forEach(function (g) { cards.appendChild(renderGroup(g)); });
+    if (activeReplyId) {
+      var inputs = findAllByClass(cards, "followup-input", []);
+      for (var fi = 0; fi < inputs.length; fi++) {
+        if (inputs[fi]._followupSessionId === activeReplyId && typeof inputs[fi].focus === "function") {
+          inputs[fi].focus();
+          break;
+        }
+      }
+    }
   }
   $("kill-all").disabled = killTargets().ids.length === 0;
+  updateTitle();
 }
 
 function render(snapshot, serverSummary) {
   state.snapshot = snapshot;
   state.serverFilterSummary = serverSummary;
+  processTransitions(snapshot.sessions);
   renderNotices(snapshot.providers);
 
   var select = $("filter-provider");
@@ -2288,15 +2644,43 @@ function setAutoRefresh(on) {
   }
 }
 
+function onFilterChange() {
+  state.prevStatuses = null;
+  refresh();
+}
+
+state.alertsEnabled = readPref(PREF_ALERTS);
+state.chimeEnabled = readPref(PREF_CHIME);
+if ($("alerts-toggle")) {
+  $("alerts-toggle").checked = state.alertsEnabled;
+  $("alerts-toggle").addEventListener("change", function (e) {
+    state.alertsEnabled = !!e.target.checked;
+    writePref(PREF_ALERTS, state.alertsEnabled);
+    if (state.alertsEnabled && typeof Notification !== "undefined" && Notification.permission === "default" && typeof Notification.requestPermission === "function") {
+      try { Notification.requestPermission(); } catch (_) {}
+    }
+  });
+}
+if ($("chime-toggle")) {
+  $("chime-toggle").checked = state.chimeEnabled;
+  $("chime-toggle").addEventListener("change", function (e) {
+    state.chimeEnabled = !!e.target.checked;
+    writePref(PREF_CHIME, state.chimeEnabled);
+  });
+}
+if (typeof document.addEventListener === "function") {
+  document.addEventListener("keydown", onKeyDown);
+}
+
 $("refresh").addEventListener("click", refresh);
 $("kill-all").addEventListener("click", confirmKillAll);
 var estopBtn = $("emergency-stop");
 if (estopBtn) estopBtn.addEventListener("click", confirmEmergencyStop);
 $("auto-refresh").addEventListener("change", function (e) { setAutoRefresh(e.target.checked); });
 ["filter-provider", "filter-runtime"].forEach(function (id) {
-  $(id).addEventListener("change", refresh);
+  $(id).addEventListener("change", onFilterChange);
 });
-$("filter-runId").addEventListener("input", refresh);
+$("filter-runId").addEventListener("input", onFilterChange);
 
 ["sessions", "runs", "digest"].forEach(function (name) {
   var tabBtn = $("tab-" + name);
@@ -2402,7 +2786,7 @@ if (resetBtn) {
     $("filter-runtime").value = "";
     $("filter-runId").value = "";
     if (needsServer) {
-      refresh();
+      onFilterChange();
     } else {
       renderView();
     }
@@ -2438,6 +2822,8 @@ export function renderMonitorHtml(csrfToken = ""): string {
 </div>
 <div class="controls">
 <label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
+<label class="toggle"><input id="alerts-toggle" type="checkbox"> Alerts</label>
+<label class="toggle"><input id="chime-toggle" type="checkbox"> Chime</label>
 <label class="toggle"><input id="notify-pauses" type="checkbox"> Notify on pause</label>
 <button id="refresh" type="button">Refresh</button>
 <button id="kill-all" class="danger" type="button" disabled>Kill All</button>
@@ -2506,6 +2892,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <button id="filter-reset" class="ghost" type="button">Reset filters</button>
 </div>
 </section>
+<div class="kbd-hint">Keys: j/k focus session · v mark viewed · o open / reply</div>
 <main class="groups" id="cards"></main>
 </div>
 

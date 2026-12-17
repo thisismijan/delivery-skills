@@ -1580,3 +1580,156 @@ test("GET /api/digest ranks recurring papercut clusters across runs read-only", 
 		digest.seedCommands.some((c) => c.startsWith("/delivery improve")),
 	).toBe(true);
 });
+
+test("POST /api/sessions/:id/followup forwards valid cloud follow-ups, refuses unsupported providers, and 404s unknown ids", async () => {
+	const forwarded: { url: string; body: unknown; auth: string }[] = [];
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			fakeProvider("cursor-cloud", [
+				session("cursor-cloud:bc a", {
+					provider: "cursor-cloud",
+					runtime: "cloud",
+					capabilities: {
+						canKill: true,
+						hasTokens: false,
+						hasLiveActivity: true,
+					},
+				}),
+			]),
+			fakeProvider("fake", [session("fake:1")]),
+		],
+		followupDeps: {
+			env: { CURSOR_API_KEY: "test-key" },
+			fetchFn: (async (input: string | URL | Request, init?: RequestInit) => {
+				forwarded.push({
+					url: String(input),
+					body: JSON.parse(String(init?.body ?? "{}")),
+					auth:
+						((init?.headers ?? {}) as Record<string, string>).Authorization ??
+						"",
+				});
+				return new Response("{}", { status: 200 });
+			}) as unknown as typeof fetch,
+		},
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const okRes = await post(
+		handle,
+		`/api/sessions/${encodeURIComponent("cursor-cloud:bc a")}/followup`,
+		{ text: "  continue please  " },
+	);
+	expect(okRes.status).toBe(200);
+	expect(okRes.headers.get("cache-control")).toBe("no-store");
+	expect(await okRes.json()).toEqual({
+		id: "cursor-cloud:bc a",
+		ok: true,
+		status: "sent",
+		message: "Follow-up sent to bc a",
+	});
+	expect(forwarded).toHaveLength(1);
+	expect(forwarded[0]?.url).toBe(
+		"https://api.cursor.com/v0/agents/bc%20a/followup",
+	);
+	expect(forwarded[0]?.body).toEqual({ prompt: { text: "continue please" } });
+
+	const unsupported = await post(handle, "/api/sessions/fake:1/followup", {
+		text: "hello",
+	});
+	expect(unsupported.status).toBe(200);
+	expect(await unsupported.json()).toEqual({
+		id: "fake:1",
+		ok: false,
+		status: "unsupported",
+		message: "Provider 'fake' does not support session follow-ups",
+	});
+
+	const missing = await post(handle, "/api/sessions/fake:missing/followup", {
+		text: "hello",
+	});
+	expect(missing.status).toBe(404);
+});
+
+test("POST /api/sessions/:id/followup rejects invalid bodies, non-JSON, and non-loopback Origin/Host", async () => {
+	let called = 0;
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			fakeProvider("cursor-cloud", [
+				session("cursor-cloud:bc-1", {
+					provider: "cursor-cloud",
+					runtime: "cloud",
+				}),
+			]),
+		],
+		followupDeps: {
+			env: { CURSOR_API_KEY: "test-key" },
+			fetchFn: (async () => {
+				called++;
+				return new Response("{}", { status: 200 });
+			}) as unknown as typeof fetch,
+		},
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const path = "/api/sessions/cursor-cloud:bc-1/followup";
+	for (const body of [
+		"{",
+		"[]",
+		{},
+		{ text: "" },
+		{ text: "   " },
+		{ text: 123 },
+		{ text: "x".repeat(4001) },
+	]) {
+		const res = await post(handle, path, body);
+		expect(res.status).toBe(400);
+	}
+	expect(
+		(
+			await post(
+				handle,
+				path,
+				{ text: "hi" },
+				{
+					Origin: handle.url,
+					"Content-Type": "text/plain",
+					"X-Delivery-CSRF": handle.csrfToken,
+				},
+			)
+		).status,
+	).toBe(415);
+	expect(
+		(
+			await post(
+				handle,
+				path,
+				{ text: "hi" },
+				{
+					Origin: handle.url,
+					"Content-Type": "application/json",
+				},
+			)
+		).status,
+	).toBe(403);
+	expect(
+		(
+			await post(
+				handle,
+				path,
+				{ text: "hi" },
+				{
+					"Content-Type": "application/json",
+					Origin: "http://evil.example",
+				},
+			)
+		).status,
+	).toBe(403);
+	expect(await rawPost(handle.port, path, "evil.example")).toBe(403);
+	expect(called).toBe(0);
+});
