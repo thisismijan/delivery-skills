@@ -2987,6 +2987,7 @@ test("execute names when to read each reference file it moved out", () => {
 		"When the meta read exits non-zero or the selection prints `opus`, read **Implementation model edge cases** in `reference/execution-edge-cases.md`",
 		"do not dispatch the implementer for that test; read **A test that contradicts the spec** in `reference/execution-edge-cases.md`",
 		"read **Held-out samples** in `reference/execution-edge-cases.md` once the green gate passes",
+		"read **Lowered-bar guard failure** in `reference/execution-edge-cases.md`",
 		"**`fix`** or **`escalate`** → read **Verdict routes other than approve** in `reference/execution-edge-cases.md`",
 		"Non-zero → follow `reference/red-gate.md`",
 	]) {

@@ -251,7 +251,7 @@ const ONE_WAY =
 	/\bDROP\s+(TABLE|COLUMN|SCHEMA|DATABASE|INDEX)\b|\bTRUNCATE\s+(TABLE\s+)?\w|\bDELETE\s+FROM\b|\bop\.drop_(table|column)\b|\bdropTable\b|\bdropColumn\b/i;
 
 export const TEST_PATH =
-	/(^|\/)(tests?|__tests__|spec|src\/test|src\/it)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$|(^|\/)conftest\.py$|(Test|Tests|IT|TestCase)\.(java|kt)$/;
+	/(^|\/)(tests?|__tests__|spec|src\/test|src\/it)\/|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)test_[^/]*\.py$|_test\.py$|(^|\/)conftest\.py$|(Test|Tests|IT|TestCase)\.(java|kt)$|_test\.go$/;
 
 const SKIP_PATTERNS: [RegExp, string][] = [
 	[/\b(it|test|describe|context)\.(skip|todo|failing)\b/, "skipped test"],
@@ -262,6 +262,7 @@ const SKIP_PATTERNS: [RegExp, string][] = [
 	[/@unittest\.(skip|skipIf|skipUnless|expectedFailure)\b/, "skipped test"],
 	[/@(Disabled|DisabledIf\w*|Ignore)\b/, "disabled test"],
 	[/\bAssumptions?\.assume(True|False|That)\s*\(/, "assumption can skip test"],
+	[/\bt\.(Skip|Skipf|SkipNow)\s*\(/, "skipped test"],
 ];
 
 const SUPPRESSIONS: [RegExp, string][] = [
@@ -298,7 +299,9 @@ const STUBS: [RegExp, string][] = [
 ];
 
 const ASSERTION =
-	/\bexpect\s*\(|\bassert[A-Z]\w*\s*\(|\bassert\b|\bassertThat\s*\(|\bverify\s*\(|\.should\b|\bself\.assert\w*\s*\(|\bpytest\.raises\s*\(/;
+	/\bexpect\s*\(|\bassert[A-Z]\w*\s*\(|\bassert\.[A-Za-z_]\w*\s*\(|\bassert\b|\bassertThat\s*\(|\bverify\s*\(|\.should\b|\bself\.assert\w*\s*\(|\bpytest\.(?:raises|warns)\s*\(|\bt\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\s*\(|\brequire\.[A-Za-z_]\w*\s*\(/;
+
+const IMPORT_LINE = /^\s*(?:import|from|package)\b/;
 
 const THRESHOLD_KEY =
 	/(["']?)([\w.-]*(coverage|threshold|fail[_-]?under|minimum|min[_-]?(?:coverage|ratio|score)|branches|lines|functions|statements|covered[_-]?ratio)[\w.-]*)\1\s*[:=]\s*["']?(\d+(?:\.\d+)?)/i;
@@ -343,8 +346,9 @@ function firstMatch(
 	return hits;
 }
 
-function count(lines: string[], pattern: RegExp): number {
-	return lines.filter((line) => pattern.test(line)).length;
+function countAssertions(lines: string[]): number {
+	return lines.filter((line) => !IMPORT_LINE.test(line) && ASSERTION.test(line))
+		.length;
 }
 
 export function scanDiff(diff: string, zones: Zone[] | null = null): DiffScan {
@@ -421,8 +425,8 @@ export function scanDiff(diff: string, zones: Zone[] | null = null): DiffScan {
 			}
 		}
 		if (isTest && file.status !== "deleted") {
-			const removed = count(file.removed, ASSERTION);
-			const added = count(file.added, ASSERTION);
+			const removed = countAssertions(file.removed);
+			const added = countAssertions(file.added);
 			if (removed > added) {
 				loweredBar.push({
 					kind: "removed-assertions",

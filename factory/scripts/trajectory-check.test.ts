@@ -66,6 +66,17 @@ describe("trajectory check", () => {
 		});
 	});
 
+	test("a holdout-before-publish trace without bar-guard fails and names the step", () => {
+		const fixture = fixtureFor("holdout-before-publish");
+		const partial = trace("holdout-before-publish").filter(
+			(l) => !l.includes("bar-guard.ts"),
+		);
+		expect(checkTrajectory(fixture, partial)).toEqual({
+			ok: false,
+			missing: ["scripts/bar-guard.ts"],
+		});
+	});
+
 	test("steps out of order fail", () => {
 		const fixture = fixtureFor("land-through-gate");
 		const result = checkTrajectory(
