@@ -8,13 +8,13 @@ Resolve this SKILL.md to its real path and load the first existing runtime,
 `$DELIVERY_FACTORY_ROOT/RUNTIME.md`; export `FACTORY_ROOT` as it describes.
 For a named subagent, read and follow `$FACTORY_ROOT/agents/<name>.md`, never
 a cheaper substitute prompt. The SDLC constitution (`SDLC-CONSTITUTION.md`
-beside the delivery skill) outranks this skill. Before any write, run the
-stage preflight (constitution, run contract, mutation gate, work-item provider):
-`bun "${FACTORY_ROOT}/scripts/stage-preflight.ts" draft "$(git rev-parse --show-toplevel)" "${FACTORY_ROOT}/runtime-manifest.json" [--contract <run-contract.json>] --ticket <work-item-key>`.
-Pass `--contract` when `.delivery/runs/<id>.run-contract.json` exists or the
-ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
-a terminal stop; a missing work-item configuration stops with `/delivery init`.
-Add no scope the frozen plan does not name.
+beside the delivery skill) outranks this skill. Before any write, run the atomic stage gate (`"${FACTORY_ROOT}/runtime-manifest.json"`):
+`delivery step draft --repo "$(git rev-parse --show-toplevel)" [--contract <run-contract.json>] --ticket <work-item-key>`
+(fallback: `bun "${FACTORY_ROOT}/scripts/step-gate.ts" draft ...`).
+Pass `--contract` if `.delivery/runs/<id>.run-contract.json` exists or
+`continuous-delivery: yes` is set. Exit `3` pauses (`[paused: budget]`);
+other non-zero exits stop (missing work-item config → `/delivery init`).
+Add no scope outside the frozen plan.
 
 You are running **/draft** for `<work-item-key>` from the skill arguments: assess it, check feasibility, author and link the spec, then **stop** for approval. Take the steps in order. Routing belongs to the scripts; your judgement never replaces their answer.
 

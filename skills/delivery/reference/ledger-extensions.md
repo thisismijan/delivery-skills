@@ -40,3 +40,14 @@ Record `head`, `base`, and `patch` in the Verdicts table. Later, recompute and c
 | any | different | is void. Re-run the stage that gave it |
 
 An empty diff (`patch` is empty) is a terminal stop: the MR has nothing to judge.
+
+## State directories and attributed appends
+
+- Self-improvement candidates and rollback copies live under the same state root (`<target repo>/.delivery/` or `DELIVERY_STATE_ROOT`), in `candidates/` and `versions/`. Ledgers link to their manifests; they never copy patches or evaluation output into Lessons. Leftover skill-local copies are reported by `/delivery improve status` with their destination under this state root and are never installed from beside the skill.
+- Resume packets live under the same state root in `packets/<run-id>.md`. A packet is a derived copy of what a new session needs and never replaces the ledger.
+- Optional host and resolved model attribution is recorded on **Verdicts** (trailing `Host` and `Model` columns) and **Decisions** (trailing `[host=<host> model=<model>]`, omitting either field if unavailable). Resolve `host` from `runtime-manifest.json`'s `adapter` field (or `unknown` when absent). Legacy rows without `Host` or `Model` remain valid.
+- Atomic attributed appends:
+  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-verdict <root> <id> <expected-generation> <verdict.json> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
+  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-decision <root> <id> <expected-generation> <entry> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
+- Lock recovery (`scripts/ledger-store.ts recover <root> <id>`) clears only a lock whose owner is gone on this host; a live owner, foreign host, or unreadable owner record is left in place.
+

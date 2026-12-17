@@ -104,6 +104,10 @@ describe("pack size ceilings", () => {
 			);
 			expect(sizes[key], key).toBe(expectedSum);
 		}
+		// ROAD-5: cold-start:auto must stay at least 30% below its prior 69423 ceiling.
+		expect(ceilings["cold-start:auto"]).toBeLessThanOrEqual(
+			Math.floor(69423 * 0.7),
+		);
 	});
 
 	test("a skill, workflow, agent, cold-start budget, or frontmatter description sum larger than its ceiling fails and is named", () => {
@@ -159,6 +163,10 @@ describe("skill-size CLI check and raise", () => {
 	test("growing a workflow fails check naming the workflow and affected cold-start budget, and raise updates only the named target", () => {
 		const copy = createTempPackCopy();
 		const autoPath = join(copy, "skills", "delivery", "workflows", "auto.md");
+		const priorAutoCeiling =
+			readCeilings(join(copy, "factory", "skill-size-ceilings.json"))[
+				"skills/delivery/workflows/auto.md"
+			] ?? 0;
 		writeFileSync(autoPath, `${readFileSync(autoPath, "utf8")}\nextra bytes\n`);
 
 		const failed = runSkillSizeCli(["check"], { packRoot: copy });
@@ -173,7 +181,7 @@ describe("skill-size CLI check and raise", () => {
 		expect(raisedWorkflow.exitCode).toBe(0);
 		expect(
 			JSON.parse(raisedWorkflow.stdout)["skills/delivery/workflows/auto.md"],
-		).toBeGreaterThan(17129);
+		).toBeGreaterThan(priorAutoCeiling);
 
 		const stillFailedBudget = runSkillSizeCli(["check"], { packRoot: copy });
 		expect(stillFailedBudget.exitCode).toBe(1);

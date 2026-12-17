@@ -1,32 +1,18 @@
 # Delivery ledger
 
-The run ledger is the conductor's memory. A delivery run lasts days and crosses
-sessions, worktrees, and people, so nothing that matters may live only in chat.
-Every stage reads the ledger before acting and writes to it before handing back.
+The run ledger is the conductor's durable memory across sessions, worktrees, and
+people. Every stage reads it before acting and writes it before handing back.
 
 ## Location and identity
 
-- Directory: `<target repo>/.delivery/runs/`. It belongs to the target worktree,
-  is gitignored, and is the only live source of run state. Set
-  `DELIVERY_STATE_ROOT` only when a shared durable volume is intentionally used.
-- Self-improvement candidates and rollback copies live under the same state root,
-  in `candidates/` and `versions/`. Ledgers link to their manifests; they never copy
-  patches or evaluation output into Lessons. Leftover skill-local copies are
-  reported by `/delivery improve status` with their destination under this state
-  root. They are never installed from beside the skill.
-- Resume packets live under the same state root, in `packets/<run-id>.md`. A
-  packet is a derived copy of what a new session needs. It never replaces the
-  ledger, which stays the source of truth.
-- One file per run. The file name is the first stable id the run had: the epic
-  key, a lone ticket key, or `discover-<yyyy-mm-dd>-<slug>` for a run that
-  started in discovery.
-- The `Ids:` header line lists every id the run is known by. When groom creates
-  the epic for a discovery run, add the epic key to `Ids:`; do not rename the
-  file.
-- To find the ledger for a key, search the headers:
-  `rg -l '^Ids:.*\bABC-1234\b' <target repo>/.delivery/runs/`.
-  No match means no ledger yet. More than one match is a terminal stop: name the
-  files and ask the operator which one is live.
+- Live state lives in `<target repo>/.delivery/runs/` (gitignored; override only
+  with `DELIVERY_STATE_ROOT`). `packets/<run-id>.md` holds each run's resume
+  packet (a derived copy; the ledger stays source of truth). See
+  `reference/ledger-extensions.md` for `candidates/` and `versions/`.
+- One file per run, named after its first stable id (epic key, lone ticket key,
+  or `discover-<yyyy-mm-dd>-<slug>`). Add later ids to `Ids:`; never rename.
+- Find a run's ledger with `rg -l '^Ids:.*\bABC-1234\b' <target repo>/.delivery/runs/`.
+  Multiple matches are a terminal stop: name them and ask which is live.
 
 ## Format
 
@@ -71,176 +57,120 @@ Run contract: <relative path> (sha256:<hex>)
 
 | Kind | Written by | Verdict values |
 |------|------------|----------------|
-| `review` | The conductor, after Stage 3 ends | `ready`, `not-ready` |
+| `review` | Conductor, after Stage 3 | `ready`, `not-ready` |
 | `readiness` | Stage 4 | `go`, `no-go` |
 | `verify` | Stage 5 | `verified`, `regressed`, `inconclusive` |
 
-A `verify` row records the deployed commit in Head, and leaves Base and Patch-id
-empty.
+`verify` records the deployed commit in Head and leaves Base and Patch-id empty.
 
 ## Write rules
 
-- **Keys** is current state. Update a row in place when its stage or status
-  changes. Its history lives in the other sections. The MR column holds
-  `!<iid>` once a change exists, and is empty before. The ready-wave command
-  counts open changes from it and refuses a value it cannot read.
-- **Verdicts, Decisions, Approvals, Stops, Lessons** are append-only. Never edit
-  or delete an entry. Correct one by appending a new entry that says what it
-  supersedes.
-- Link artifacts; never copy them in. An MR, an OpenSpec change, a work item,
-  or a brief is a link.
-- Never write a secret, token, or credential into the ledger.
-- Dates are UTC `yyyy-mm-dd`. SHAs and patch-ids are written in full, so a later
-  comparison is exact.
-- Optional host and resolved model attribution is recorded on **Verdicts**
-  (trailing `Host` and `Model` columns) and **Decisions** (trailing
-  `[host=<host> model=<model>]`, omitting either field if unavailable). Resolve
-  `host` from `runtime-manifest.json`'s `adapter` field (or `unknown` when
-  absent). Legacy rows without `Host` or `Model` remain valid and are kept as
-  written.
-- A Stops or Approvals line begins `- ` and then a UTC date and time written
-  `yyyy-mm-ddThh:mm:ssZ`, such as `2026-11-09T13:34:05Z`. Every other section
-  keeps `yyyy-mm-dd`. Each Stops or Approvals entry is a single line. The
-  writer refuses a new line without that time and an older line that is not
-  kept exactly as written. Older date-only lines stay as they are.
-- Every mutation goes through the durable writer as compare-and-swap. Never
-  edit the ledger file directly. Re-read `Generation`, write only if it still
-  equals the generation originally read, and increment it once. A ledger with
-  no `Generation` header counts as generation 0 and is stamped on that first
-  write.
-- Writer: `scripts/ledger-store.ts <root> <id> <expected-generation|-1> <input.md>`
-  Run as `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" <root> <id> <expected-generation|-1> <input.md>`.
-- Attributed appends (atomic compare-and-swap with automatic `host` resolution
-  and optional `--host`, `--model`, `--manifest`):
-  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-verdict <root> <id> <expected-generation> <verdict.json> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
-  - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-decision <root> <id> <expected-generation> <entry> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
-- Recovery: `scripts/ledger-store.ts recover <root> <id>`
-  Run as `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" recover <root> <id>`.
-  Run recovery only for a lock left behind. It clears a lock whose owner is
-  gone on this host. A live owner, a foreign host, or an unreadable owner
-  record is left in place.
-- A concurrency conflict is a terminal stop, never a last-writer-wins merge.
+- **Keys** is current state (update in place; MR holds `!<iid>` or empty).
+- **Verdicts, Decisions, Approvals, Stops, Lessons** are append-only; supersede
+  by appending, never editing or deleting. Link artifacts; never copy them or
+  secrets in.
+- Dates are UTC `yyyy-mm-dd`; full SHAs and patch-ids only. **Stops** and
+  **Approvals** lines start with `- yyyy-mm-ddThh:mm:ssZ` (single line; writer
+  rejects missing timestamps or mutated older lines).
+- Every write uses durable compare-and-swap on `Generation` (missing counts as
+  0); never edit the ledger file directly. A concurrency conflict is a terminal
+  stop, never last-writer-wins:
+  - Write: `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" <root> <id> <expected-generation|-1> <input.md>`
+  - Recover stale lock: `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" recover <root> <id>`
+- For optional `Host`/`Model` attribution (`append-verdict`, `append-decision`)
+  and lock-recovery ownership rules, read `reference/ledger-extensions.md`.
 
 ### Parallel worker journals
 
 A worker writes its journal at every step boundary and immediately before and
-after any command that may run for minutes; each write is its heartbeat. A
-worker must not search for or mutate the run ledger. For coordinator
-reconciliation, idle/finished handling, and kept-worktree logging, read
-**Parallel worker journals** in `reference/ledger-extensions.md`.
+after any long command; each write is its heartbeat. A worker must not search for or
+mutate the run ledger. For coordinator reconciliation, idle/finished handling,
+and kept-worktree logging, read **Parallel worker journals** in
+`reference/ledger-extensions.md`.
 
 ## Reconciling with real state
 
-On opening a ledger, before acting:
+Before acting on an open ledger:
 
-1. For every key with an MR, read the MR's state. `merged` or `closed` wins over
-   whatever the ledger says; update the Keys row and append a Decision line
-   `reconciled: <old status> → <new status>`.
-2. For every key without an MR, read the tracker status. Do not change the tracker; only
-   record what it says if it disagrees with the ledger.
-3. If the target repo's default branch has moved past a recorded verdict's base,
-   that alone does not void the verdict. Freshness is decided only by the
-   patch-id check in `reference/ledger-extensions.md` (**Verdict freshness**).
+1. Read each MR's state; `merged` or `closed` wins over the ledger (update Keys
+   and append `reconciled: <old status> → <new status>`).
+2. For keys without an MR, read tracker status without modifying it and record
+   disagreements.
+3. Default-branch movement alone does not void a verdict; check freshness via
+   **Verdict freshness** in `reference/ledger-extensions.md`.
 
 ## Approvals
 
-An approval counts only when it is recorded here. Chat history is never evidence
-of approval.
+Only ledger-recorded Approvals count; chat history never does.
 
-- **Scope** is exact: a key, an MR iid, or an MR iid at a head SHA. An approval
-  for one scope never covers another.
-- Record the operator's words in quotes. "Looks fine" and "sounds good" are not
-  approvals; ask for a yes and record that.
-- An accepted risk is an approval. Its scope is the MR iid at the head SHA the
-  risk was assessed on.
-- `continuous-delivery: yes` is scoped to one run. Record either the exact
-  `/delivery auto ...` invocation or the operator's explicit approval of the
-  final groomed ticket or slice plan. It authorizes routine progression,
-  isolated worktree fan-out, review-note publication, archive, verification,
-  retro, and improvement preparation. It never authorizes merge, risk
-  acceptance, a failed-gate override, tracker transitions, candidate
-  installation, or rollback. The same approval freezes
-  `.delivery/runs/<id>.run-contract.json` against `SDLC-CONSTITUTION.md`.
-  Later stages check that hash.
-  A constitution or contract mismatch is a terminal stop. A new plan version
-  must name the previous hash, the affected invariant, and a new explicit
-  approval.
-- For needs-validation acknowledgements (`acknowledged needs-validation`),
-  sensitive work-item approach confirmations (`approach confirmed`), and
-  improvement approvals (`/delivery improve apply`), read **Rare approval
-  templates** in `reference/ledger-extensions.md`.
+- Scope is exact (key, MR iid, or MR iid at head SHA) and quotes the operator's
+  exact affirmative words ("looks fine" is not approval). Accepted risk is
+  scoped to MR iid + head SHA.
+- `continuous-delivery: yes` is scoped to one run from `/delivery auto` or
+  explicit approval of the final groomed plan. It authorizes routine progression,
+  isolated fan-out, review-note publication, archive, verification, retro, and
+  improvement preparation — never merge, risk acceptance, gate overrides,
+  tracker transitions, or candidate installation/rollback. That approval freezes
+  `.delivery/runs/<id>.run-contract.json` against `SDLC-CONSTITUTION.md`; a
+  mismatch is a terminal stop.
+- For `acknowledged needs-validation`, `approach confirmed`, and `/delivery
+  improve apply` templates, read **Rare approval templates** in
+  `reference/ledger-extensions.md`.
 
 ## Verdict freshness
 
-A verdict (review, readiness, verify) holds only while the change's patch-id is
-unchanged. Read **Verdict freshness** in `reference/ledger-extensions.md` to
-compute and compare patch-ids.
+A verdict holds only while the change's patch-id is unchanged. Read **Verdict
+freshness** in `reference/ledger-extensions.md` to compute and compare it.
 
 ## Status tags
 
-The Keys table's Status column uses only these tags.
-
 | Tag | Set by | Meaning |
 |-----|--------|---------|
-| `[discovering]` | Stage 0 | Discovery is open; no tickets yet |
+| `[discovering]` | Stage 0 | Discovery open; no tickets yet |
 | `[discovered]` | Stage 0 | One-pager approved; ready for groom |
-| `[triage: needs-info]` | Intake | Waiting on the reporter; the questions are in the ledger |
+| `[triage: needs-info]` | Intake | Waiting on reporter; questions in ledger |
 | `[triage: ready]` | Intake | Reproduced and briefed; ready for draft |
 | `[triage: wont-fix]` | Intake | Recommended not to fix; reason in Decisions |
-| `[triage: duplicate <KEY>]` | Intake | Same problem as another key |
-| `[groomed]` | Stage 1 | Ticket exists with its blocking edges |
+| `[triage: duplicate <KEY>]` | Intake | Duplicate of another key |
+| `[groomed]` | Stage 1 | Ticket exists with blocking edges |
 | `[drafted]` | Stage 2 | OpenSpec change exists |
 | `[executing]` | Stage 2 | Factory run dispatched |
-| `[reviewed-blocked !N]` | Stage 3 | Review found blockers at a recorded head |
-| `[addressed !N]` | Stage 3, address-comments | Comments addressed at a recorded head; dual review not yet passed |
-| `[ready !N]` | Stage 3 | Review passed at a recorded head |
-| `[go !N]` | Stage 4 | Readiness GO at a recorded head |
-| `[no-go !N]` | Stage 4 | Readiness NO-GO; blockers in the brief |
-| `[merged !N]` | Reconcile | The MR is merged |
-| `[verified !N]` | Stage 5 | Deployed change proven on the live surface |
-| `[regressed !N]` | Stage 5 | Deployed change broke something; brief in the ledger |
+| `[reviewed-blocked !N]` | Stage 3 | Review found blockers at recorded head |
+| `[addressed !N]` | Stage 3, address-comments | Comments addressed; dual review not yet passed |
+| `[ready !N]` | Stage 3 | Review passed at recorded head |
+| `[go !N]` | Stage 4 | Readiness GO at recorded head |
+| `[no-go !N]` | Stage 4 | Readiness NO-GO; blockers in brief |
+| `[merged !N]` | Reconcile | MR is merged |
+| `[verified !N]` | Stage 5 | Deployed change proven live |
+| `[regressed !N]` | Stage 5 | Deployed change regressed; brief in ledger |
 | `[retro done]` | Stage 6 | Lessons recorded |
 | `[stopped: <reason>]` | Any | Terminal stop; reason and next command in Stops |
-| `[waiting: <what>]` | Auto | Waiting on a pipeline, a deploy, or a person; resume with `/delivery auto <KEY>` |
-| `[paused: budget]` | Auto / budget gate | Spend reached a soft or hard ceiling; resume after an Approvals line that raises the ceiling or confirms continuation. Not a terminal stop |
+| `[waiting: <what>]` | Auto | Waiting on pipeline, deploy, or person; resume `/delivery auto <KEY>` |
+| `[paused: budget]` | Auto / budget gate | Spend reached soft/hard ceiling; resume via Approvals. Not a terminal stop |
 
 ## Writes the conductor owns
 
-The bundled specs write the ledger themselves through the durable writer. Stages
-1 to 3 predate the ledger, so the conductor writes for them with
-`scripts/ledger-store.ts <root> <id> <expected-generation|-1> <input.md>`
-and, when a lock is left behind,
-`scripts/ledger-store.ts recover <root> <id>`,
-using only the status tags in `delivery-ledger.md`. A concurrency conflict is a
-terminal stop.
+Stages 1–3 predate the ledger, so the conductor writes for them with
+`scripts/ledger-store.ts <root> <id> <expected-generation|-1> <input.md>` (and
+`scripts/ledger-store.ts recover <root> <id>` on stale locks) using only the
+tags above. A concurrency conflict is a terminal stop.
 
-In an isolated auto worker, `DELIVERY_WORKER_JOURNAL` changes the destination,
-not the evidence rules. Write only that key's worker journal. The parent
-coordinator is the sole run-ledger writer and reconciles validated journals
-after the parallel wave; a worker never races it for the shared generation.
-A worker never writes `acknowledged needs-validation` and never reads the run
-ledger for the needs-validation gate: it reports each open item, and the
-coordinator records the operator's acknowledgement. The coordinator never
-copies a line with that phrase out of a worker journal when it reconciles.
+With `DELIVERY_WORKER_JOURNAL` set, write only that worker journal; the parent
+coordinator is the sole run-ledger writer. A worker never writes
+`acknowledged needs-validation` and never reads the run ledger for the
+needs-validation gate: it reports open items, the coordinator records the
+operator's words, and never copies a line with that phrase out of a worker
+journal.
 
-- **After groom**: one Keys row per ticket groom created, with its blockers,
-  status `[groomed]`. Add the epic key to the ledger's `Ids:` line.
-- **After draft**: `[drafted]` once the OpenSpec change exists.
-- **After execute starts**: `[executing]`, and the MR iid once it is reported.
-  On resume, a matching open merge request records that iid before review.
-  An interrupted execute with no active owner and no merge request resumes
-  execute directly when `continuous-delivery: yes` is recorded. A single-step
-  run instead writes a Stops line with `/delivery execute <KEY>`.
-- **After review**: run `scripts/stage3-readiness.ts <iid> <head> <max-pass|-> <approach-pass|->`
-  on the pinned max-pass and approach-pass artifacts for the live head. Status
-  `[ready !N]` and undraft only when that helper returns ready. Write one
-  `review` verdict row with head, base, and patch-id after a ready decision,
-  computed as `delivery-ledger.md` says. The row records the decision; it is
-  not the authority. Status `[reviewed-blocked !N]` when blocking findings
-  remain; keep the MR draft. Release readiness refuses to run when the helper
-  stays draft.
-- **After address comments**: `[addressed !N]`. Keep the MR draft. Do not write
-  a ready review row from holdout.
-- **After archive**: a Decision `archived <change-name>`.
-- **Every terminal stop**: a Stops line with the next command, and status
-  `[stopped: <reason>]`.
+- **After groom**: Keys rows `[groomed]` with blockers; add epic key to `Ids:`.
+- **After draft**: `[drafted]`.
+- **After execute starts**: `[executing]` and MR iid once known (re-attach open
+  MR on resume). An interrupted execute with no owner and no MR resumes under
+  `continuous-delivery: yes`; single-step writes Stops with `/delivery execute <KEY>`.
+- **After review**: run `scripts/stage3-readiness.ts <iid> <head> <max-pass|-> <approach-pass|->`.
+  Set `[ready !N]`, undraft, and append a `review` verdict row only when it
+  returns ready; otherwise `[reviewed-blocked !N]` and keep MR draft.
+- **After address comments**: `[addressed !N]`, keep MR draft (holdout never
+  writes a ready review row).
+- **After archive**: Decision `archived <change-name>`.
+- **Every terminal stop**: Stops line with next command and `[stopped: <reason>]`.

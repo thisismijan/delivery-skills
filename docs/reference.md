@@ -95,6 +95,8 @@ bun "$FACTORY_ROOT/scripts/blocker-status.ts" extract <run-ledger> [blocker-ref.
 bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [flags]
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
+bun "$FACTORY_ROOT/scripts/step-gate.ts" <stage> [--repo <root>] [--run-id <id>] [--ticket <key>] [--contract <path>] [--level <min|standard|max>] [--args <raw>] [--status <status>] [--start-session --subagent <name> --tier <tier>]
+delivery <doctor|init|status|sessions|monitor|step|upgrade|version> [args...]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -447,6 +449,8 @@ bun "$FACTORY_ROOT/scripts/papercut.ts" file <repo-root> <run-id> --stage <stage
 bun "$FACTORY_ROOT/scripts/papercut.ts" list|group <repo-root> <run-id>
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
+bun "$FACTORY_ROOT/scripts/step-gate.ts" <stage> [--repo <root>] [--run-id <id>] [--ticket <key>] [--contract <path>] [--level <min|standard|max>] [--args <raw>] [--status <status>] [--start-session --subagent <name> --tier <tier>]
+delivery <doctor|init|status|sessions|monitor|step|upgrade|version> [args...]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -466,8 +470,7 @@ reports.
 null). The conductor runs it once after ledger reconcile in Phase 1. A
 non-zero exit stops before the mutating stage.
 
-`stage-preflight.ts` is the one check the four stage skills (`draft`,
-`execute`, `address-comments`, and `groom`) run at entry. It
+`stage-preflight.ts` is the stage preflight check that `address-comments` and `groom` call directly (and that `step-gate.ts` runs internally for `delivery step`). It
 verifies the live SDLC constitution, runs `canStartStage` against the runtime
 manifest, validates the run contract given by `--contract` (or found by
 `--run-id` under the state root, skipped when absent), and for `draft`,
@@ -479,6 +482,18 @@ Exit 0
 means every check passed, exit 1 means a check failed and the stage must stop,
 and exit 2 means invalid arguments. It does not replace
 `conductor-bootstrap.ts`.
+
+`step-gate.ts` (invoked via the installed `delivery step <stage>` CLI shim, or
+directly as `bun "$FACTORY_ROOT/scripts/step-gate.ts" <stage>`) runs
+`stage-preflight.ts`, frozen contract level enforcement, `config.ts`,
+`conductor-bootstrap.ts` (next-action + spend/budget gate), host-scoped model
+tier resolution (`standard`, `frontier`, optional `secondFamily`), and optional
+`sessions.ts start` registration in one fail-closed JSON call. It exits `0`
+when every invariant passes, `3` when `BUDGET_MODE=enforce` pauses at
+`[paused: budget]` (`spend.gate === "pause"`), `1` on any terminal failure with
+zero side effects, and `2` on invalid arguments. The `delivery` CLI shim
+installed in `${DELIVERY_BIN_DIR:-$HOME/.local/bin}` resolves its own
+`_factory` directory automatically without requiring `FACTORY_ROOT`.
 
 `worker-result-bounds.ts check` validates an advisory worker envelope
 (`summary` ≤ 2 KiB, full JSON ≤ 8 KiB). Pass `--root` for each allowed

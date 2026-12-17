@@ -220,6 +220,8 @@ const deliveryRef = (name: string) => {
 };
 const autoFanOut = () => deliveryRef("auto-fan-out.md");
 const autoLandAndConflicts = () => deliveryRef("auto-land-and-conflicts.md");
+const autoStageRules = () => deliveryRef("auto-stage-rules.md");
+const stageGateRef = () => deliveryRef("stage-gate.md");
 const ledgerExtensions = () => deliveryRef("ledger-extensions.md");
 const setup = read("../skills/delivery/workflows/setup.md");
 const auto = read("../skills/delivery/workflows/auto.md");
@@ -253,9 +255,13 @@ const conventions = read("CONVENTIONS.md");
 const runtime = read("RUNTIME.md");
 const runtimeModelEvaluation = read("reference/model-evaluation.md");
 const runtimeReviewFanout = read("reference/review-fanout.md");
-const runtimeFlow = [runtime, runtimeModelEvaluation, runtimeReviewFanout].join(
-	"\n",
-);
+const runtimeProviderTransport = read("reference/provider-transport.md");
+const runtimeFlow = [
+	runtime,
+	runtimeModelEvaluation,
+	runtimeReviewFanout,
+	runtimeProviderTransport,
+].join("\n");
 const FORGE_PROVIDER = FORGE_PROVIDER_INVOCATION;
 const PROVIDER_NATIVE = PROVIDER_NATIVE_FORGE_PATTERN;
 const cursorAdapter = read("../adapters/cursor/README.md");
@@ -452,10 +458,13 @@ describe("SDLC constitution", () => {
 		expect(read("../skills/delivery/SDLC-CONSTITUTION.md")).toContain(
 			"this file wins",
 		);
-		expect(delivery).toContain(CONSTITUTION_PREFLIGHT_INVOCATION);
-		expect(delivery).toContain(CONSTITUTION_FREEZE_INVOCATION);
-		expect(delivery).toContain(CONSTITUTION_CHECK_INVOCATION);
-		expect(delivery).toContain(CONSTITUTION_REPORT_INVOCATION);
+		expect(delivery).toContain("delivery step <stage>");
+		expect(delivery).toContain("`reference/stage-gate.md`");
+		const gateRef = stageGateRef();
+		expect(gateRef).toContain(CONSTITUTION_PREFLIGHT_INVOCATION);
+		expect(gateRef).toContain(CONSTITUTION_FREEZE_INVOCATION);
+		expect(gateRef).toContain(CONSTITUTION_CHECK_INVOCATION);
+		expect(gateRef).toContain(CONSTITUTION_REPORT_INVOCATION);
 		expect(auto).toContain("Frozen run contract");
 		expect(ledger).toContain(".delivery/runs/<id>.run-contract.json");
 		expect(runtime).toContain("sdlc-constitution.ts");
@@ -1394,25 +1403,42 @@ describe("bounded recovery and replay safety", () => {
 
 describe("portable mutation boundaries", () => {
 	test("the conductor references the stage gate", () => {
-		expect(delivery).toContain("canStartStage");
+		const gateRef = stageGateRef();
+		expect(delivery).toContain("delivery step <stage>");
 		expect(delivery).toContain("stage-gating.ts");
 		expect(delivery).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+		expect(delivery).toContain("`reference/stage-gate.md`");
 		expect(delivery).not.toContain("<runtime-id>");
+		expect(gateRef).toContain("canStartStage");
+		expect(gateRef).toContain("stage-gating.ts");
 	});
 
 	test("the conductor passes the resume argument and relays the handoff brief", () => {
-		expect(delivery).toContain('runtime-manifest.json" [<key-or-id>]');
-		expect(delivery).toMatch(
+		const gateRef = stageGateRef();
+		expect(gateRef).toContain('runtime-manifest.json" [<key-or-id>]');
+		expect(gateRef).toMatch(
 			/Non-zero exit[^\n]*stop with the printed reason[^\n]*handoff brief it prints on standard error/,
+		);
+		expect(plain(delivery)).toMatch(
+			/stop with the printed reason and give the operator any handoff brief it prints on standard error/,
 		);
 	});
 
-	test("mutating stage skills gate through stage-preflight.ts with the runtime manifest", () => {
-		for (const skill of [execute, addressComments, draft]) {
-			expect(skill).toContain("stage-preflight.ts");
-			expect(skill).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
-			expect(skill).not.toContain("<runtime-id>");
+	test("mutating stage skills gate through delivery step or stage-preflight.ts with the runtime manifest", () => {
+		for (const [stage, skill] of [
+			["draft", draft],
+			["execute", execute],
+		] as const) {
+			expect(skill, stage).toContain(`delivery step ${stage} `);
+			expect(skill, stage).toContain("scripts/step-gate.ts");
+			expect(skill, stage).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+			expect(skill, stage).not.toContain("<runtime-id>");
 		}
+		expect(addressComments).toContain("stage-preflight.ts");
+		expect(addressComments).toContain(
+			'"${FACTORY_ROOT}/runtime-manifest.json"',
+		);
+		expect(addressComments).not.toContain("<runtime-id>");
 	});
 
 	test("Claude Code settings hook targets the real commit-guard script", () => {
@@ -1978,17 +2004,20 @@ test("the docs state each level's values from the level table and its fixed floo
 	]) {
 		expect(floors).toMatch(floor);
 	}
-	expect(delivery).toContain(
+	expect(delivery).toContain("`reference/stage-gate.md`");
+	expect(stageGateRef()).toContain(
 		'scripts/sdlc-constitution.ts" level <run-contract.json> [requested-level]',
 	);
 	expect(CONSTITUTION_LEVEL_INVOCATION).toBe(
 		"scripts/sdlc-constitution.ts level <run-contract.json> [requested-level]",
 	);
 	expect(plain(delivery)).toMatch(/two level words is a stop/);
+	expect(auto).toContain("`reference/auto-stage-rules.md`");
 	const contract = plain(auto).replace(/\s+([,;.)])/g, "$1");
+	const stageRules = plain(autoStageRules()).replace(/\s+([,;.)])/g, "$1");
 	const fanOut = autoFanOut();
 	const fanOutContract = plain(fanOut).replace(/\s+([,;.)])/g, "$1");
-	expect(contract).toContain(
+	expect(stageRules).toContain(
 		`MAX_REVIEW_ROUNDS, default ${DEFAULT_MAX_REVIEW_ROUNDS}; the run level sets ${LEVEL_SETTINGS.min.maxReviewRounds} at min and ${LEVEL_SETTINGS.max.maxReviewRounds} at max`,
 	);
 	expect(fanOutContract).toContain(
@@ -2007,9 +2036,9 @@ test("the docs state each level's values from the level table and its fixed floo
 	]) {
 		expect(referenceDocs).toContain(`| \`${name}\` |`);
 	}
-	expect(plain(auto)).toContain("MODEL_ESCALATE_AFTER_ROUNDS");
-	expect(plain(auto)).toContain("MODEL_ESCALATE_AFTER_FIX_ATTEMPTS");
-	expect(plain(auto)).toMatch(
+	expect(stageRules).toContain("MODEL_ESCALATE_AFTER_ROUNDS");
+	expect(stageRules).toContain("MODEL_ESCALATE_AFTER_FIX_ATTEMPTS");
+	expect(stageRules).toMatch(
 		/select-model\.ts implement\s+moves to opus so later rounds use the next model tier/,
 	);
 	expect(conventions).toContain(
@@ -2144,7 +2173,8 @@ test("review rounds stop patching a repeated assumption and fold formatting and 
 	expect(flowing).toMatch(/Never add a formatting-only or spec-only commit/);
 	expect(flowing).toMatch(/Formatting and spec updates go in the fix commit/);
 	expect(plain(execute)).toMatch(/formatting is never a commit of its own/);
-	expect(plain(auto)).toMatch(
+	expect(auto).toContain("`reference/auto-stage-rules.md`");
+	expect(plain(autoStageRules())).toMatch(
 		/review-rounds\.ts ?, in auto and in single steps/,
 	);
 	expect(assessor).toContain('"assumption": "kebab-case-label, only on a bug"');
@@ -2377,7 +2407,8 @@ test("the worker and review-round caps are enforced by scripts the docs name", (
 	expect(REVIEW_ROUNDS_ALLOW_INVOCATION).toBe(
 		"scripts/review-rounds.ts allow <review-rounds.json> <round> <approval.json>",
 	);
-	expect(auto).toContain(
+	expect(auto).toContain("`reference/auto-stage-rules.md`");
+	expect(autoStageRules()).toContain(
 		'scripts/review-rounds.ts" allow <review-rounds.json> <round> <approval.json>',
 	);
 	expect(referenceDocs.replace(/"\$FACTORY_ROOT\/([^"]+)"/g, "$1")).toContain(
@@ -2442,11 +2473,13 @@ test("pipeline monitoring retries CI only through the gated retry operation", ()
 		/A test failure, an unknown failure, or an infrastructure failure that repeats after its retry goes to the operator/,
 	);
 	expect(contract).toMatch(/never as permission to retry another way/);
-	expect(plain(auto)).toMatch(
+	expect(auto).toContain("`reference/auto-stage-rules.md`");
+	const stageRules = autoStageRules();
+	expect(plain(stageRules)).toMatch(
 		/ask once whether an infrastructure CI failure may be retried once/,
 	);
-	expect(auto).toContain('`ciRetry: { "infrastructure": 1 }`');
-	expect(plain(auto)).toMatch(/A test failure is never retried/);
+	expect(stageRules).toContain('`ciRetry: { "infrastructure": 1 }`');
+	expect(plain(stageRules)).toMatch(/A test failure is never retried/);
 });
 
 test("changes say what was decided for the reader and what the checks leave open", () => {
@@ -3390,54 +3423,80 @@ describe("stage skill quality", () => {
 	});
 });
 
-describe("conductor bootstrap", () => {
+describe("conductor bootstrap and atomic step gate", () => {
 	const CALL = 'bun "${FACTORY_ROOT}/scripts/conductor-bootstrap.ts"';
 
-	test("the conductor runs it once after ledger reconcile and stops on non-zero", () => {
+	test("the conductor and auto run delivery step once after ledger reconcile and stop on non-zero", () => {
 		const flat = plain(delivery);
-		expect(delivery).toContain(CALL);
-		expect(delivery.indexOf(CALL)).toBeGreaterThan(
+		const gateRef = stageGateRef();
+		expect(delivery).toContain("delivery step <stage>");
+		expect(delivery).toContain('bun "${FACTORY_ROOT}/scripts/step-gate.ts"');
+		expect(delivery.indexOf("delivery step <stage>")).toBeGreaterThan(
 			delivery.indexOf("ledger-store.ts"),
 		);
-		expect(delivery.indexOf(CALL)).toBeLessThan(
-			delivery.indexOf("5. Never infer an approval"),
+		expect(delivery.indexOf("delivery step <stage>")).toBeLessThan(
+			delivery.indexOf("6. Never infer approval"),
 		);
 		expect(flat).toMatch(
-			/run the bootstrap once before the next mutating stage/,
+			/Run the atomic stage gate once before every mutating stage/,
 		);
 		expect(flat).toMatch(
-			/Non-zero exit is a terminal stop: do not start the mutating stage/,
+			/Exit 3\s*:\s*budget ceiling reached.*\[paused: budget\]/,
 		);
+		expect(flat).toMatch(/Exit 1\s*:\s*terminal stop.*do not start the stage/);
 		expect(plain(auto)).toMatch(
-			/conductor-bootstrap\.ts[\s\S]{0,120}once, before the next mutating stage/,
+			/run the atomic stage gate once before the next mutating stage:\s+delivery step auto/,
 		);
-		expect(plain(auto)).toMatch(/non-zero exit is a terminal stop/);
+		expect(plain(auto)).toMatch(/non-zero exit 1 is a terminal stop/);
+		expect(gateRef).toContain(CALL);
 	});
 
 	test("call sites match the script's own invocation", () => {
-		expect(delivery).toContain(CONDUCTOR_BOOTSTRAP_INVOCATION);
-		expect(auto).toContain(CONDUCTOR_BOOTSTRAP_INVOCATION);
+		const gateRef = stageGateRef();
+		expect(gateRef).toContain(CONDUCTOR_BOOTSTRAP_INVOCATION);
+		expect(delivery).toContain("`reference/stage-gate.md`");
+		expect(auto).toContain("scripts/step-gate.ts");
 	});
 
-	test("operator docs and conventions name it beside the other Phase 1 scripts", () => {
+	test("operator docs and conventions name step-gate beside the other Phase 1 scripts", () => {
 		expect(read("../docs/reference.md")).toContain(
 			"scripts/conductor-bootstrap.ts",
 		);
+		expect(read("../docs/reference.md")).toContain("scripts/step-gate.ts");
 		expect(conventions).toContain("scripts/conductor-bootstrap.ts");
+		expect(conventions).toContain("scripts/step-gate.ts");
 	});
 });
 
-describe("stage preflight", () => {
+describe("stage preflight and delivery step", () => {
 	const PREFLIGHT = '"${FACTORY_ROOT}/scripts/stage-preflight.ts"';
-	const stageSkills: Record<string, string> = {
+	const stepGateSkills: Record<string, string> = {
 		draft,
 		execute,
+	};
+	const preflightSkills: Record<string, string> = {
 		"address-comments": addressComments,
 		groom,
 	};
+	const allStageSkills: Record<string, string> = {
+		...stepGateSkills,
+		...preflightSkills,
+	};
 
-	test("every stage skill runs stage-preflight.ts for its own stage and keeps the constitution and stop rule", () => {
-		for (const [stage, skill] of Object.entries(stageSkills)) {
+	test("every stage skill runs delivery step or stage-preflight.ts for its own stage and keeps the constitution and stop rule", () => {
+		for (const [stage, skill] of Object.entries(stepGateSkills)) {
+			expect(skill, stage).toContain(`delivery step ${stage} `);
+			expect(skill, stage).toContain(
+				`bun "\${FACTORY_ROOT}/scripts/step-gate.ts" ${stage} `,
+			);
+			expect(skill, stage).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
+			expect(skill, stage).toContain("SDLC-CONSTITUTION.md");
+			expect(plain(skill), stage).toMatch(
+				/SDLC constitution[\s\S]{0,200}outranks this skill/i,
+			);
+			expect(plain(skill), stage).toMatch(/non-zero exit/i);
+		}
+		for (const [stage, skill] of Object.entries(preflightSkills)) {
 			expect(skill, stage).toContain(`bun ${PREFLIGHT} ${stage} `);
 			expect(skill, stage).toContain('"${FACTORY_ROOT}/runtime-manifest.json"');
 			expect(skill, stage).toContain("SDLC-CONSTITUTION.md");
@@ -3449,8 +3508,11 @@ describe("stage preflight", () => {
 	});
 
 	test("stage skills no longer spell out the four separate preflight commands", () => {
-		for (const [stage, skill] of Object.entries(stageSkills)) {
-			expect(skill, stage).toContain("stage-preflight.ts");
+		for (const [stage, skill] of Object.entries(allStageSkills)) {
+			expect(
+				skill.includes("stage-preflight.ts") || skill.includes("step-gate.ts"),
+				stage,
+			).toBe(true);
 			expect(skill, stage).not.toContain('sdlc-constitution.ts" preflight');
 			expect(skill, stage).not.toContain('sdlc-constitution.ts" check');
 			expect(skill, stage).not.toContain("scripts/stage-gating.ts");
@@ -3460,7 +3522,7 @@ describe("stage preflight", () => {
 
 	test("work-item stages pass the run contract and ticket, and fail closed on a continuous-delivery run", () => {
 		for (const stage of ["draft", "execute", "address-comments"]) {
-			const skill = stageSkills[stage] as string;
+			const skill = allStageSkills[stage] as string;
 			expect(skill, stage).toContain("--contract");
 			expect(skill, stage).toContain("--ticket");
 			expect(skill, stage).toContain(".delivery/runs/<id>.run-contract.json");
@@ -3482,6 +3544,7 @@ describe("stage preflight", () => {
 		for (const text of [referenceDocs, conventions]) {
 			expect(text).toContain("scripts/stage-preflight.ts");
 			expect(text).toContain("scripts/conductor-bootstrap.ts");
+			expect(text).toContain("scripts/step-gate.ts");
 		}
 	});
 });
