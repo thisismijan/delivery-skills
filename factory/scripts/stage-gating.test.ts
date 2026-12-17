@@ -167,6 +167,7 @@ describe("host profiles in stage gating", () => {
 			init: "/delivery init",
 			draft: "/delivery draft DSK-1",
 			execute: "/delivery execute DSK-1",
+			quick: "/delivery quick DSK-1",
 			"address-comments": "/delivery address DSK-1",
 			land: "/delivery auto DSK-1",
 			archive: "/delivery archive dsk-1-change",
@@ -450,5 +451,30 @@ describe("host profiles in stage gating", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	test("quick requires enforced mutation.guard and debug is read-only without mutation.guard", () => {
+		expect(MUTATING_STAGES.has("quick")).toBe(true);
+		expect(READ_ONLY_STAGES.has("debug")).toBe(true);
+		expect(canStartStage({ stage: "quick", runtime: unenforced }).allowed).toBe(
+			false,
+		);
+		expect(canStartStage({ stage: "quick", runtime: empty }).allowed).toBe(
+			false,
+		);
+		expect(canStartStage({ stage: "quick", runtime: enforced }).allowed).toBe(
+			true,
+		);
+		expect(canStartStage({ stage: "debug", runtime: unenforced })).toEqual({
+			allowed: true,
+		});
+		expect(canStartStage({ stage: "debug", runtime: empty })).toEqual({
+			allowed: true,
+		});
+		expect(
+			canStartStage({ stage: "debug", runtime: declaredReadOnly() }),
+		).toEqual({
+			allowed: true,
+		});
 	});
 });

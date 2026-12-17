@@ -16,6 +16,8 @@ Run in the **target repo** cwd with this delivery pack loaded. This is everythin
 /delivery groom <idea | file>        # slice into work items
 /delivery draft <KEY>                # write the OpenSpec change
 /delivery execute <KEY>              # build it (typing this is the approval)
+/delivery quick <task>               # fast-track small reversible change (auto-escalates if risky/large)
+/delivery debug <symptom>            # read-only root-cause investigation with ranked hypotheses
 /delivery review <iid> [KEY]         # code review + MR review
 /delivery address <KEY>              # address review comments
 /delivery ship <iid>                 # go/no-go brief with rollback plan

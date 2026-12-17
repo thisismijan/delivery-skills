@@ -234,16 +234,14 @@ function exemptionKey(ex: Pick<BarExemption, "kind" | "path">): string {
 
 export async function checkBarGuard(options: {
 	repoRoot: string;
-	changeDir: string;
+	changeDir?: string;
+	noExemptions?: boolean;
 	base: string;
 	head: string;
 }): Promise<BarGuardReport> {
 	assertValidRef("base", options.base);
 	assertValidRef("head", options.head);
-	const { repoAbs, designAbs, relDesignPath } = resolveDesignPaths(
-		options.repoRoot,
-		options.changeDir,
-	);
+	const repoAbs = canonicalDir(options.repoRoot);
 
 	const mergeBaseRun = safeGit(repoAbs, [
 		"merge-base",
@@ -257,36 +255,50 @@ export async function checkBarGuard(options: {
 	}
 	const mergeBase = mergeBaseRun.stdout.trim();
 
-	let currentDesign: string;
-	if (options.head === "HEAD") {
-		if (!existsSync(designAbs)) {
-			throw new Error(`missing design.md at ${designAbs}`);
+	let specBaseline = mergeBase;
+	let baselineExemptions: BarExemption[] = [];
+	let currentExemptions: BarExemption[] = [];
+
+	if (!options.noExemptions) {
+		if (!options.changeDir) {
+			throw new Error("missing changeDir (or pass --no-exemptions)");
 		}
-		currentDesign = readFileSync(designAbs, "utf8");
-	} else {
-		const fromGit = gitReadFileAt(repoAbs, options.head, relDesignPath);
-		if (fromGit !== null) {
-			currentDesign = fromGit;
-		} else if (existsSync(designAbs)) {
+		const { designAbs, relDesignPath } = resolveDesignPaths(
+			options.repoRoot,
+			options.changeDir,
+		);
+
+		let currentDesign: string;
+		if (options.head === "HEAD") {
+			if (!existsSync(designAbs)) {
+				throw new Error(`missing design.md at ${designAbs}`);
+			}
 			currentDesign = readFileSync(designAbs, "utf8");
 		} else {
-			throw new Error(
-				`missing design.md at ${options.head}:${relDesignPath} or ${designAbs}`,
-			);
+			const fromGit = gitReadFileAt(repoAbs, options.head, relDesignPath);
+			if (fromGit !== null) {
+				currentDesign = fromGit;
+			} else if (existsSync(designAbs)) {
+				currentDesign = readFileSync(designAbs, "utf8");
+			} else {
+				throw new Error(
+					`missing design.md at ${options.head}:${relDesignPath} or ${designAbs}`,
+				);
+			}
 		}
+
+		specBaseline = findSpecBaselineCommit(
+			repoAbs,
+			mergeBase,
+			options.head,
+			relDesignPath,
+		);
+		const baselineDesign =
+			gitReadFileAt(repoAbs, specBaseline, relDesignPath) ?? "";
+
+		baselineExemptions = parseBarExemptions(baselineDesign);
+		currentExemptions = parseBarExemptions(currentDesign);
 	}
-
-	const specBaseline = findSpecBaselineCommit(
-		repoAbs,
-		mergeBase,
-		options.head,
-		relDesignPath,
-	);
-	const baselineDesign =
-		gitReadFileAt(repoAbs, specBaseline, relDesignPath) ?? "";
-
-	const baselineExemptions = parseBarExemptions(baselineDesign);
-	const currentExemptions = parseBarExemptions(currentDesign);
 
 	const baselineByKey = new Map(
 		baselineExemptions.map((ex) => [exemptionKey(ex), ex]),
@@ -355,13 +367,15 @@ function writeReportAtomic(outPath: string, report: BarGuardReport): void {
 
 function parseCliArgs(args: string[]): {
 	repoRoot: string;
-	changeDir: string;
+	changeDir?: string;
+	noExemptions?: boolean;
 	base: string;
 	head: string;
 	outPath?: string;
 } | null {
 	const positional: string[] = [];
 	let outPath: string | undefined;
+	let noExemptions = false;
 	for (let i = 0; i < args.length; i += 1) {
 		const arg = args[i] as string;
 		if (arg === "--out") {
@@ -371,8 +385,17 @@ function parseCliArgs(args: string[]): {
 			i += 1;
 			continue;
 		}
+		if (arg === "--no-exemptions") {
+			noExemptions = true;
+			continue;
+		}
 		if (arg.startsWith("-")) return null;
 		positional.push(arg);
+	}
+	if (noExemptions) {
+		if (positional.length !== 3) return null;
+		const [repoRoot, base, head] = positional as [string, string, string];
+		return { repoRoot, noExemptions: true, base, head, outPath };
 	}
 	if (positional.length !== 4) return null;
 	const [repoRoot, changeDir, base, head] = positional as [
@@ -394,6 +417,7 @@ if (import.meta.main) {
 		const report = await checkBarGuard({
 			repoRoot: parsed.repoRoot,
 			changeDir: parsed.changeDir,
+			noExemptions: parsed.noExemptions,
 			base: parsed.base,
 			head: parsed.head,
 		});

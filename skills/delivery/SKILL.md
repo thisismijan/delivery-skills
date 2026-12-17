@@ -59,6 +59,8 @@ go on; a `prose` reply to a `clarify` asks again. `natural`: use its `args`.
 | `^groom\s+.+` | Groom | Stage 1, groom only |
 | `^draft\s+\S+$` | Draft | Stage 2, draft only |
 | `^(execute\|build)\s+\S+$` | Execute | Stage 2, execute only |
+| `^quick\s+.+` | Quick | `workflows/quick.md` |
+| `^debug\s+.+` | Debug | `workflows/debug.md` (read-only) |
 | `^review\s+\d+(\s+\S+)?$` | Review | Stage 3 |
 | `^address\s+\S+$` | Address comments | Stage 3, address-comments only |
 | `^ship\s+\d+$` | Release readiness | Stage 4 |

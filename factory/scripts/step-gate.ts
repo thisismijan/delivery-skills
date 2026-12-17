@@ -40,6 +40,7 @@ export const STEP_GATE_BUDGET_PAUSE_EXIT_CODE = 3;
 
 const NO_MODEL_STAGES = new Set([
 	"init",
+	"debug",
 	"archive",
 	"improve-apply",
 	"improve-rollback",
@@ -48,6 +49,7 @@ const NO_MODEL_STAGES = new Set([
 const FRONTIER_REQUIRED_STAGES = new Set([
 	"draft",
 	"execute",
+	"quick",
 	"address-comments",
 	"review",
 	"ship",
@@ -61,6 +63,7 @@ const STAGE_TO_SDLC_STAGE: Readonly<Record<string, SdlcStage>> = {
 	groom: "groom",
 	draft: "draft",
 	execute: "execute",
+	quick: "execute",
 	review: "review",
 	address: "address",
 	"address-comments": "address",

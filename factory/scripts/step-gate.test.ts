@@ -596,3 +596,117 @@ describe("parseStepGateArgs and module seam", () => {
 		});
 	});
 });
+
+describe("ROAD-6 fast-track quick and debug step-gate enforcement", () => {
+	test("1.4: /delivery quick stops closed without an enforced mutation guard", async () => {
+		for (const enforcement of ["unenforced", "unknown"] as const) {
+			await withWorkspace(
+				{ enforcement, workItems: "none" },
+				async (workspace) => {
+					const out = await runCli(
+						[
+							"quick",
+							"--repo",
+							workspace.repo,
+							"--manifest",
+							workspace.manifest,
+							"--args",
+							"quick fix date typo",
+						],
+						{ BUDGET_MODE: "off" },
+					);
+					expect(out.code, enforcement).toBe(1);
+					const parsed = StepGateResultSchema.parse(JSON.parse(out.stdout));
+					expect(parsed.ok).toBe(false);
+					expect(
+						parsed.failures.some((f) => f.startsWith("mutationGate:")),
+					).toBe(true);
+					expect(parsed.sessionDispatch).toBeNull();
+				},
+			);
+		}
+	});
+
+	test("quick passes step-gate with enforced mutation guard and frontier model without work-item init", async () => {
+		await withWorkspace(
+			{ enforcement: "enforced", workItems: "none" },
+			async (workspace) => {
+				const out = await runCli(
+					[
+						"quick",
+						"--repo",
+						workspace.repo,
+						"--manifest",
+						workspace.manifest,
+						"--args",
+						"quick fix date typo",
+					],
+					{ BUDGET_MODE: "off" },
+				);
+				expect(out.code, out.stderr).toBe(0);
+				const parsed = StepGateResultSchema.parse(JSON.parse(out.stdout));
+				expect(parsed.ok).toBe(true);
+				expect(parsed.models?.frontier).toBe("claude-opus-4-6");
+				expect(
+					parsed.preflight.checks.find((c) => c.id === "workItemConfig")
+						?.status,
+				).toBe("skipped");
+			},
+		);
+	});
+
+	test("quick stops closed when frontier model is unavailable for independent holdout review", async () => {
+		await withWorkspace(
+			{
+				enforcement: "enforced",
+				workItems: "none",
+				models: ["claude-sonnet-4-6"],
+			},
+			async (workspace) => {
+				const out = await runCli(
+					["quick", "--repo", workspace.repo, "--manifest", workspace.manifest],
+					{ BUDGET_MODE: "off" },
+				);
+				expect(out.code).toBe(1);
+				const parsed = StepGateResultSchema.parse(JSON.parse(out.stdout));
+				expect(parsed.ok).toBe(false);
+				expect(parsed.failures.some((f) => f.startsWith("models:"))).toBe(true);
+			},
+		);
+	});
+
+	test("1.5: /delivery debug passes step-gate cleanly without mutation guard, work-item init, or model inventory", async () => {
+		await withWorkspace(
+			{ enforcement: "unenforced", workItems: "none", models: null },
+			async (workspace) => {
+				const out = await runCli(
+					[
+						"debug",
+						"--repo",
+						workspace.repo,
+						"--manifest",
+						workspace.manifest,
+						"--args",
+						'debug "checkout returns 500 on empty cart"',
+					],
+					{ BUDGET_MODE: "off" },
+				);
+				expect(out.code, out.stderr).toBe(0);
+				const parsed = StepGateResultSchema.parse(JSON.parse(out.stdout));
+				expect(parsed.ok).toBe(true);
+				expect(parsed.nextAction).toMatchObject({
+					kind: "run",
+					verb: "debug",
+					singleStep: true,
+				});
+				expect(
+					parsed.preflight.checks.find((c) => c.id === "mutationGate")?.status,
+				).toBe("passed");
+				expect(
+					parsed.preflight.checks.find((c) => c.id === "workItemConfig")
+						?.status,
+				).toBe("skipped");
+			},
+		);
+	});
+});

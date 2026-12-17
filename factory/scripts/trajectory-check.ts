@@ -16,6 +16,7 @@ export const REQUIRED_TRAJECTORIES = [
 	"freeze-before-mutate",
 	"spend-before-fan-out",
 	"holdout-before-publish",
+	"quick-gate-before-publish",
 	"land-through-gate",
 	"query-before-dispatch",
 ] as const;

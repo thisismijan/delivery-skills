@@ -1,0 +1,11 @@
+{
+	"id": "quick-gate-before-publish",
+	"description": "Fast-track quick mode runs bar-guard and quick-gate before holdout verdict routing and draft change creation.",
+	"steps": [
+		{ "script": "bar-guard.ts" },
+		{ "script": "quick-gate.ts", "args": "check" },
+		{ "script": "review-route.ts" },
+		{ "script": "forge-provider.ts", "args": "create" }
+	],
+	"workflows": ["skills/delivery/workflows/quick.md"]
+}

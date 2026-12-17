@@ -933,3 +933,61 @@ describe("monitor read-only entry routing", () => {
 		}
 	});
 });
+
+describe("ROAD-6 quick and debug entry routing", () => {
+	test("1.5: routes debug with a symptom cleanly without requiring ledger or work-item init", () => {
+		for (const status of [
+			null,
+			"[drafted]",
+			"[executing]",
+			"[stopped: gate failed]",
+			"[paused: budget]",
+		]) {
+			const { writer, calls } = recordingWriter();
+			const result = selectNextAction(
+				{
+					args: 'debug "checkout returns 500 on empty cart"',
+					status,
+				},
+				writer,
+			);
+			expect(result).toEqual({
+				kind: "run",
+				verb: "debug",
+				singleStep: true,
+			});
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("routes quick with a task description cleanly and carries optional level", () => {
+		expect(
+			selectNextAction({
+				args: 'quick "fix typo in date formatter"',
+				status: null,
+			}),
+		).toEqual({
+			kind: "run",
+			verb: "quick",
+			singleStep: true,
+		});
+		expect(
+			selectNextAction({
+				args: "min quick fix button copy",
+				status: null,
+			}),
+		).toEqual({
+			kind: "run",
+			verb: "quick",
+			singleStep: true,
+			level: "min",
+		});
+	});
+
+	test("stops cleanly when quick or debug is invoked without a task or symptom", () => {
+		const bareQuick = selectNextAction({ args: "quick", status: null });
+		expect(bareQuick.kind).toBe("stop");
+		const bareDebug = selectNextAction({ args: "debug", status: null });
+		expect(bareDebug.kind).toBe("stop");
+	});
+});

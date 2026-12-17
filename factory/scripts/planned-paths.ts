@@ -16,8 +16,14 @@ export async function plannedPaths(
 	changeDir: string,
 ): Promise<PlannedPaths> {
 	const proposal = join(changeDir, "proposal.md");
+	const brief = join(changeDir, "brief.md");
+	const planDoc = existsSync(proposal)
+		? proposal
+		: existsSync(brief)
+			? brief
+			: null;
 	const named = new Set(
-		existsSync(proposal) ? impactPaths(readFileSync(proposal, "utf8")) : [],
+		planDoc ? impactPaths(readFileSync(planDoc, "utf8")) : [],
 	);
 	try {
 		for (const area of (await readChangeMeta(changeDir)).affectedAreas ?? []) {

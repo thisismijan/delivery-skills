@@ -505,6 +505,51 @@ describe("checkBarGuard & CLI", () => {
 		expect(runCli([root, changeDir, "no-such-ref", "HEAD"]).exitCode).toBe(1);
 		expect(runCli([root]).exitCode).toBe(2);
 	});
+
+	test("supports --no-exemptions mode without design.md for fast-track quick workflow", () => {
+		const root = initRepo({
+			"src/calc.ts": "export const inc = (n: number) => n + 1;\n",
+			"src/calc.test.ts":
+				'import { expect, test } from "bun:test";\ntest("inc", () => { expect(1 + 1).toBe(2); });\n',
+		});
+		git(root, "checkout", "-q", "-b", "quick-bar-check");
+		write(
+			root,
+			"src/calc.ts",
+			"export const inc = (n: number) => n + 1;\nexport const dec = (n: number) => n - 1;\n",
+		);
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "feat: add dec");
+
+		const cleanOut = join(root, ".review/quick-bar/bar-guard.json");
+		const clean = runCli([
+			root,
+			"--no-exemptions",
+			"main",
+			"HEAD",
+			"--out",
+			cleanOut,
+		]);
+		expect(clean.exitCode, clean.stderr).toBe(0);
+		expect(
+			(JSON.parse(readFileSync(cleanOut, "utf8")) as BarGuardReport).ok,
+		).toBe(true);
+
+		const skipMarker = ["test", "skip"].join(".");
+		write(
+			root,
+			"src/calc.test.ts",
+			`import { expect, test } from "bun:test";\n${skipMarker}("inc", () => { expect(1 + 1).toBe(2); });\n`,
+		);
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "test: skip inc");
+
+		const failed = runCli([root, "--no-exemptions", "main", "HEAD"]);
+		expect(failed.exitCode).toBe(3);
+		const report = JSON.parse(failed.stdout) as BarGuardReport;
+		expect(report.ok).toBe(false);
+		expect(report.undeclared.map((h) => h.kind)).toEqual(["skipped-test"]);
+	});
 });
 
 describe("execute workflow contract for bar-guard", () => {

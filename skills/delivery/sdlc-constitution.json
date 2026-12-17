@@ -169,6 +169,22 @@
 			"stops": ["failed-gate", "holdout-rejected"],
 			"humanApprovals": []
 		},
+		"quick": {
+			"inputs": ["quick-brief"],
+			"writes": ["implementation", "tests", "gates", "draft-change-request"],
+			"outputs": ["draft-change-request"],
+			"next": ["review"],
+			"stops": ["failed-gate", "quick-escalate", "holdout-rejected"],
+			"humanApprovals": []
+		},
+		"debug": {
+			"inputs": ["symptom"],
+			"writes": [],
+			"outputs": ["root-cause-report"],
+			"next": [],
+			"stops": ["unreproducible", "hypotheses-exhausted"],
+			"humanApprovals": []
+		},
 		"review": {
 			"inputs": ["draft-change-request", "run-contract"],
 			"writes": ["review-artifacts", "review-notes"],

@@ -34,6 +34,14 @@ export const SKILL_QUALITY_ALLOWLIST: WorkflowQualitySpec[] = [
 		file: "skills/delivery/workflows/mr-review-to-ready.md",
 		stepSections: ["Steps"],
 	},
+	{
+		file: "skills/delivery/workflows/quick.md",
+		stepSections: ["Steps"],
+	},
+	{
+		file: "skills/delivery/workflows/debug.md",
+		stepSections: ["Steps"],
+	},
 ];
 
 const VERIFY_CUE =

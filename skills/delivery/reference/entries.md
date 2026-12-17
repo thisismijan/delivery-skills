@@ -288,3 +288,24 @@ loopback server command:
 ```
 bun "${FACTORY_ROOT}/scripts/monitor-server.ts" "<repoRoot>" --port <port>
 ```
+
+## Entry — Quick
+
+Follow `workflows/quick.md`. Requires an enforced `mutation.guard` checked via
+`delivery step quick` (`scripts/step-gate.ts`) and a resolved frontier model for
+independent holdout review; does not require a frozen epic contract or work-item
+init. Keeps characterization, red/green/lint/typecheck, `scripts/bar-guard.ts`
+(`--no-exemptions`), and independent holdout review intact, and runs
+`scripts/quick-gate.ts check` before holdout/publish so sensitive surfaces,
+`oneWay` signals, red zones, `loweredBar` hits, or oversized diffs (`> 6` code
+files or `>= 400` changed lines) exit `3` and auto-escalate to full `/delivery`.
+Never invokes `forge-provider.ts land` or auto-merges.
+
+## Entry — Debug
+
+Follow `workflows/debug.md`. Read-only-first root-cause investigation that does
+not require `/delivery init`, a work-item provider, a run ledger, or an enforced
+mutation guard. Captures a verbatim reproduction, ranks up to 3 hypotheses, runs
+one discriminating read-only observation per hypothesis, stops after at most 3
+disproved hypotheses, and ends with an evidence-backed report plus optional
+handoff to `/delivery quick` or `/delivery triage`.

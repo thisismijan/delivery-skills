@@ -83,3 +83,6 @@ After the operator approves the groomed plan, persist and hash: goal, scope,
 non-goals, tickets and dependencies, acceptance criteria, permitted writes,
 and these human-owned boundaries. Path:
 `.delivery/runs/<id>.run-contract.json`.
+
+Fast-track `quick` preserves Commandments 2, 3, 5, 6, 7, 9, and 10 and is
+prohibited from `change-land`, sensitive surfaces, and red zones.
