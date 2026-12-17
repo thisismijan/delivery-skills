@@ -3,7 +3,12 @@ import { z } from "zod";
 export const SessionRuntime = z.enum(["local", "cloud", "ide", "desktop"]);
 export type SessionRuntime = z.infer<typeof SessionRuntime>;
 
-export const SessionStatus = z.enum(["active", "idle", "finished"]);
+export const SessionStatus = z.enum([
+	"needs_input",
+	"active",
+	"idle",
+	"finished",
+]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
 
 export const SessionAttentionState = z.enum([
@@ -186,9 +191,10 @@ export function normalizeRepoName(raw: string | undefined): string | undefined {
 }
 
 const STATUS_RANK: Record<SessionStatus, number> = {
-	active: 0,
-	idle: 1,
-	finished: 2,
+	needs_input: 0,
+	active: 1,
+	idle: 2,
+	finished: 3,
 };
 
 type ProviderResult = Awaited<ReturnType<SessionProvider["listSessions"]>>;

@@ -17,6 +17,11 @@ import {
 	createEmergencyStopExecutor,
 } from "./monitor-emergency-stop";
 import {
+	MAX_FOLLOWUP_LENGTH,
+	type SendFollowupDeps,
+	sendSessionFollowup,
+} from "./monitor-followup";
+import {
 	type MonthlyTokenReader,
 	createMonthlyTokenReader,
 	summarizeSnapshotMonthlyTokens,
@@ -72,6 +77,13 @@ const HTML_HEADERS = {
 const MAX_KILL_TARGETS = 500;
 const KillAllBody = z.object({
 	targetIds: z.array(z.string().min(1).max(500)).max(MAX_KILL_TARGETS),
+});
+const FollowupBody = z.object({
+	text: z
+		.string()
+		.max(MAX_FOLLOWUP_LENGTH * 2)
+		.transform((value) => value.trim())
+		.pipe(z.string().min(1).max(MAX_FOLLOWUP_LENGTH)),
 });
 
 const ApproveBody = z
@@ -187,6 +199,7 @@ export function startMonitorServer(options: {
 	providers?: readonly SessionProvider[];
 	monthlyTokensReader?: MonthlyTokenReader;
 	emergencyStopExecutor?: EmergencyStopExecutor;
+	followupDeps?: SendFollowupDeps;
 	host?: string;
 	port?: number;
 	now?: () => Date;
@@ -448,6 +461,46 @@ export function startMonitorServer(options: {
 						{
 							"Cache-Control": "no-store",
 						},
+					);
+				}
+				const followupMatch = /^\/api\/sessions\/([^/]+)\/followup$/.exec(
+					url.pathname,
+				);
+				if (followupMatch) {
+					let id: string;
+					try {
+						id = decodeURIComponent(followupMatch[1] as string);
+					} catch {
+						return json({ error: "Invalid session id" }, 400);
+					}
+					let body: unknown;
+					try {
+						body = await request.json();
+					} catch {
+						return json({ error: "Invalid JSON body" }, 400);
+					}
+					const parsed = FollowupBody.safeParse(body);
+					if (!parsed.success) {
+						return json(
+							{
+								error: `Body must be { text: string } (1-${MAX_FOLLOWUP_LENGTH} chars)`,
+							},
+							400,
+						);
+					}
+					const snapshot = await aggregateSessions(providers, now());
+					const target = snapshot.sessions.find((session) => session.id === id);
+					if (!target) {
+						return json({ error: "Session not found" }, 404);
+					}
+					return json(
+						await sendSessionFollowup(
+							target,
+							parsed.data.text,
+							options.followupDeps,
+						),
+						200,
+						{ "Cache-Control": "no-store" },
 					);
 				}
 				const openMatch = /^\/api\/sessions\/([^/]+)\/open$/.exec(url.pathname);

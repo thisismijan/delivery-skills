@@ -266,3 +266,28 @@ test("aggregateSessions and filterSessions support runtime ide and provider mode
 		filterSessions(snapshot.sessions, { runtime: "ide" }).map((s) => s.id),
 	).toEqual(["cursor-ide:c1"]);
 });
+
+test("aggregateSessions accepts needs_input status and sorts it ahead of active", async () => {
+	const snapshot = await aggregateSessions(
+		[
+			provider("claude-code", {
+				mode: "available",
+				sessions: [
+					session({
+						id: "act-1",
+						status: "active",
+						startedAt: "2026-01-01T00:00:00Z",
+					}),
+					session({
+						id: "need-1",
+						status: "needs_input",
+						startedAt: "2026-01-01T00:05:00Z",
+					}),
+				],
+			}),
+		],
+		NOW,
+	);
+	expect(snapshot.providers[0]?.mode).toBe("available");
+	expect(snapshot.sessions.map((s) => s.id)).toEqual(["need-1", "act-1"]);
+});

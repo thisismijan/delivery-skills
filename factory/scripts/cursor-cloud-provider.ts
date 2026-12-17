@@ -52,7 +52,7 @@ const num = (value: unknown): number | undefined =>
 		? value
 		: undefined;
 
-function makeScrubber(key: string) {
+export function makeScrubber(key: string) {
 	const secrets = [
 		`Basic ${Buffer.from(`${key}:`).toString("base64")}`,
 		Buffer.from(`${key}:`).toString("base64"),
