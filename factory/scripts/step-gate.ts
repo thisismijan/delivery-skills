@@ -33,7 +33,6 @@ import {
 import { runStagePreflight } from "./stage-preflight";
 import { ModelTier, SafePathSegment } from "./task-profile";
 
-// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const STEP_GATE_INVOCATION =
 	"delivery step <stage> [--repo <root>] [--run-id <id>] [--ticket <key>] [--contract <path>] [--level <min|standard|max>] [--args <raw>] [--status <status>] [--start-session --subagent <name> --tier <tier>]";
 

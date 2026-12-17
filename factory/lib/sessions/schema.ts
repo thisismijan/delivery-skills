@@ -12,19 +12,14 @@ import {
 	SafePathSegment,
 } from "../../scripts/task-profile";
 
-// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const SESSIONS_INSPECT_INVOCATION =
 	"scripts/sessions.ts inspect [repo-root] [run-id-or-key] [--stage <stage>] [--all] [--json]";
-// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const SESSIONS_EVALUATE_INVOCATION =
 	"scripts/sessions.ts evaluate [repo-root] [run-id-or-key] [--stage <stage>] [--all] [--json]";
-// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const SESSIONS_START_INVOCATION =
 	"scripts/sessions.ts start <repo-root> <run-id> --stage <stage> --subagent <name> --model <model-id> [--tier <fast|standard|frontier>] [--key <KEY>] [--id <dispatch-id>] [--session <session-id>] [--host <host>] [--manifest <runtime-manifest.json>] [--note <text>]";
-// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const SESSIONS_FINISH_INVOCATION =
 	"scripts/sessions.ts finish <repo-root> <run-id> <dispatch-id> [--status <completed|failed|stopped>] [--usage <usage.json>] [--input-tokens <n>] [--output-tokens <n>] [--cost-usd <n>] [--wall-time-ms <n>] [--note <text>]";
-// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const SESSIONS_RECORD_INVOCATION =
 	"scripts/sessions.ts record <repo-root> <run-id> <record.json>";
 
