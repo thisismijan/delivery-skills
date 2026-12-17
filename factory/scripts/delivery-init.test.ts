@@ -264,3 +264,107 @@ test("quick init with explicit work-item choice completes in one step and skips 
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("quick init persists .delivery/toolchain.json when a recognized manifest is detected", async () => {
+	const box = await initSandbox();
+	try {
+		await mkdir(join(box.repo, "factory"), { recursive: true });
+		await writeFile(
+			join(box.repo, "factory", "package.json"),
+			JSON.stringify({
+				name: "sample-factory",
+				packageManager: "bun@1.4.2",
+			}),
+		);
+		await writeFile(join(box.repo, "factory", "bun.lock"), "{}\n");
+
+		const preview = Bun.spawn(
+			["bun", join(import.meta.dir, "delivery-init.ts"), "--quick"],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [previewOut, , previewCode] = await Promise.all([
+			new Response(preview.stdout).text(),
+			new Response(preview.stderr).text(),
+			preview.exited,
+		]);
+		expect(previewCode).not.toBe(0);
+		expect(previewOut).toContain("bun");
+		expect(
+			await Bun.file(join(box.repo, ".delivery", "toolchain.json")).exists(),
+		).toBe(false);
+
+		const confirmed = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--quick",
+				"--work-items",
+				"local-files",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(confirmed.stdout).text(),
+			new Response(confirmed.stderr).text(),
+			confirmed.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		const saved = JSON.parse(
+			await readFile(join(box.repo, ".delivery", "toolchain.json"), "utf8"),
+		);
+		expect(saved.detected).toBe(true);
+		expect(saved.ecosystems).toContain("bun");
+		expect(saved.packages[0]?.cwd).toBe("factory");
+		expect(stdout).toContain(".delivery/toolchain.json");
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("explicit --detect-toolchain persists .delivery/toolchain.json after work-item confirmation", async () => {
+	const box = await initSandbox();
+	try {
+		await writeFile(
+			join(box.repo, "go.mod"),
+			"module example.com/demo\n\ngo 1.23\n",
+		);
+		const proc = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--detect-toolchain",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		const saved = JSON.parse(
+			await readFile(join(box.repo, ".delivery", "toolchain.json"), "utf8"),
+		);
+		expect(saved.detected).toBe(true);
+		expect(saved.ecosystems).toEqual(["go"]);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

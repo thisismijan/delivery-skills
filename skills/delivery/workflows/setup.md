@@ -13,9 +13,9 @@
   options (any remote hint is informational, never auto-selected), waits for
   explicit confirmation, then runs
   `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --quick --work-items <provider-id>`
-  to update `.gitignore` and `.delivery/work-items.json` and skip optional
-  placement, board-map, worktree-file, and sandbox prompts until `/delivery init`
-  is run later.
+  to update `.gitignore`, `.delivery/work-items.json`, and (read-only)
+  `.delivery/toolchain.json`, skipping optional placement, board-map,
+  worktree-file, and sandbox prompts until `/delivery init` is run later.
 - **Initialize** is an explicit local mutation. First gate `init` with
   `${FACTORY_ROOT}/runtime-manifest.json`. Run `work-item-config.ts options`,
   explain the available choices with the Human decision brief (`reference/decision-brief.md`), and wait for
@@ -24,6 +24,9 @@
   Use `--replace` only after explicit confirmation of a changed choice. Init may
   add `.delivery/` and `.review/` to `.gitignore` and persist
   `.delivery/work-items.json`; it creates no remote resource or work item.
+  Optionally detect `.delivery/toolchain.json` (read-only) with
+  `--detect-toolchain` or `scripts/toolchain-profile.ts detect "<repoRoot>" --write`
+  after confirmation.
   Then ask where created work items should land. By default a provider assigns
   each new item to the user its credentials belong to. A provider with sprints
   plans it into the board's active sprint once its board is recorded. Show the
@@ -79,6 +82,6 @@
 
 ## Ledger writes
 
-None. Setup writes only `.delivery/work-items.json`, the board map,
-`.delivery/worktree-files.json`, and `.delivery/sandbox.json`, each with the
-operator's exact words where it records a choice.
+None. Setup writes only `.delivery/work-items.json`, `.delivery/toolchain.json`,
+the board map, `.delivery/worktree-files.json`, and `.delivery/sandbox.json`,
+each with the operator's exact words where it records a choice.
