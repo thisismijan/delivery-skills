@@ -411,6 +411,20 @@ function selectForEntry(
 		return selectMonitorAction(entry.rest);
 	}
 
+	if (entry.kind === "explicit-verb" && entry.verb === "debug") {
+		if (entry.rest.trim() === "") {
+			return stopped("Debug requires a symptom to investigate.");
+		}
+		return { kind: "run", verb: "debug", singleStep: true };
+	}
+
+	if (entry.kind === "explicit-verb" && entry.verb === "quick") {
+		if (entry.rest.trim() === "") {
+			return stopped("Quick requires a task description.");
+		}
+		return { kind: "run", verb: "quick", singleStep: true };
+	}
+
 	if (isExecuting(input.status)) {
 		if (!input.recovery) {
 			return stopped(

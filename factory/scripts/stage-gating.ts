@@ -42,6 +42,7 @@ const RESUME_SHAPES: Record<string, ResumeShape> = {
 	init: { verb: "init" },
 	draft: { verb: "draft", argument: KEY_OR_ID },
 	execute: { verb: "execute", argument: KEY_OR_ID },
+	quick: { verb: "quick", variadic: true },
 	"address-comments": { verb: "address", argument: KEY_OR_ID },
 	archive: {
 		verb: "archive",
