@@ -393,7 +393,7 @@ test("unknown provider capabilities fail closed", async () => {
 			false,
 		);
 		expect(rejected.reasons.join("\n")).toMatch(
-			/forge\.change, review\.publish, or tracker\.item/,
+			/forge\.change, review\.publish, tracker\.item, or observability\.signals/,
 		);
 		expect(JSON.stringify(rejected)).not.toContain(
 			"present-but-never-reported",
@@ -754,9 +754,16 @@ test("malformed v2 provider manifest fails closed with non-zero exit and writes 
 	}
 });
 
-test("built-in github, gitlab, jira, and linear manifests are valid v2 manifests", async () => {
+test("built-in github, gitlab, jira, linear, sentry, and datadog manifests are valid v2 manifests", async () => {
 	const providersRoot = join(import.meta.dir, "..", "..", "providers");
-	for (const name of ["github", "gitlab", "jira", "linear"]) {
+	for (const name of [
+		"github",
+		"gitlab",
+		"jira",
+		"linear",
+		"sentry",
+		"datadog",
+	]) {
 		const raw = (await Bun.file(
 			join(providersRoot, name, "provider.json"),
 		).json()) as {

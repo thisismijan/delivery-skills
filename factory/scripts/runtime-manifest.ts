@@ -13,7 +13,10 @@ export const CAPABILITY_IDS = [
 	"mutation.guard",
 	"usage.read",
 ] as const;
-export const OPTIONAL_CAPABILITY_IDS = ["worker.dispatch"] as const;
+export const OPTIONAL_CAPABILITY_IDS = [
+	"worker.dispatch",
+	"observability.signals",
+] as const;
 export type CapabilityId =
 	| (typeof CAPABILITY_IDS)[number]
 	| (typeof OPTIONAL_CAPABILITY_IDS)[number];
@@ -101,6 +104,10 @@ export const RuntimeManifest = z
 				id: "review.publish",
 				message:
 					"an available review-publication capability needs a provider id",
+			},
+			{
+				id: "observability.signals",
+				message: "an available observability capability needs a provider id",
 			},
 		];
 		for (const { id, message } of remoteIdentity) {
@@ -273,6 +280,8 @@ const MISSING_REMEDIES: Record<CapabilityId, string> = {
 		"Configure a host that can report its session usage, then advertise usage.read in the runtime manifest; until then spend is recorded as a labelled dispatch estimate.",
 	"worker.dispatch":
 		"Declare how parallel workers are placed with worker.dispatch in the host's adapter file (dispatch local-worktree, or remote-worker with a verified reconciliation adapter), or advertise agent.dispatch for plain worktree workers.",
+	"observability.signals":
+		"Install an observability provider or record session integration tools, then advertise observability.signals in the runtime manifest if automated telemetry baselines and checks are required.",
 };
 
 export function parseRuntimeManifest(input: unknown): RuntimeManifest {

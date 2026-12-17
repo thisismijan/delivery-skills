@@ -1,7 +1,7 @@
 export const REDACTED = "[REDACTED]";
 
 const SENSITIVE_ENV_NAME =
-	/(?:^|_)(?:TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)?|API_?KEY|PRIVATE_?KEY|AUTH_?TOKEN|AUTH_?KEY|AUTH_?HEADER|AUTHORIZATION|CREDENTIAL|PAT|ACCESS_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ENCRYPTION_?KEY|BEARER|COOKIE|SESSION_?KEY|JIRA_EMAIL|JIRA_SITE)(?:$|_)/i;
+	/(?:^|_)(?:TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)?|API_?KEY|APP(?:LICATION)?_?KEY|PRIVATE_?KEY|AUTH_?TOKEN|AUTH_?KEY|AUTH_?HEADER|AUTHORIZATION|CREDENTIAL|PAT|ACCESS_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ENCRYPTION_?KEY|BEARER|COOKIE|SESSION_?KEY|JIRA_EMAIL|JIRA_SITE)(?:$|_)/i;
 const EXCLUDED_ENV_SUFFIX = /(?:^|_)(?:NAMES|PATH|FILE|DIR|SOCK)$/i;
 const MIN_ENV_SECRET_LEN = 8;
 
@@ -10,7 +10,7 @@ const LOGGER_ENV_LINE =
 const INLINE_LOGGER_ENV =
 	/(\[(?:DEBUG|TRACE|INFO|WARN|ERROR)\]\s+env\.[A-Za-z_][A-Za-z0-9_]*\s*[:=]\s*)(?:[^\\"\r\n]|\\(?!n|r|"))*/g;
 const SENSITIVE_ASSIGNMENT_LINE =
-	/^(\s*(?:export\s+)?(?:env\.)?[A-Za-z_][A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)?|API_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH_?TOKEN|AUTH_?KEY|ACCESS_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ENCRYPTION_?KEY|JIRA_(?:EMAIL|SITE)|_authToken)[A-Za-z0-9_.-]*(?<!\.(?:ts|tsx|js|jsx|mjs|cjs|py|java|kt|go|rs|rb|cs|cpp|c|h|md|json|yaml|yml))(?:\s*=\s*|\s*:\s+)).*$/gim;
+	/^(\s*(?:export\s+)?(?:env\.)?[A-Za-z_][A-Za-z0-9_.-]*(?:TOKEN|SECRET|PASS(?:WORD|WD|PHRASE)?|API_?KEY|APP(?:LICATION)?_?KEY|PRIVATE_?KEY|CREDENTIAL|AUTH_?TOKEN|AUTH_?KEY|ACCESS_?KEY|CLIENT_?SECRET|SIGNING_?KEY|ENCRYPTION_?KEY|JIRA_(?:EMAIL|SITE)|_authToken)[A-Za-z0-9_.-]*(?<!\.(?:ts|tsx|js|jsx|mjs|cjs|py|java|kt|go|rs|rb|cs|cpp|c|h|md|json|yaml|yml))(?:\s*=\s*|\s*:\s+)).*$/gim;
 
 const PEM_PRIVATE_KEY_BLOCK =
 	/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
@@ -22,7 +22,7 @@ const AUTH_HEADER =
 	/(\bAuthorization\s*[:=]\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+)[^\s"',;\\]+/gi;
 const BEARER_TOKEN = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{12,}/g;
 const API_KEY_HEADER =
-	/(\b(?:X-API-Key|X-Auth-Token|Private-Token|Job-Token)\s*[:=]\s*)[^\s"',;\\]+/gi;
+	/(\b(?:X-API-Key|X-Auth-Token|Private-Token|Job-Token|DD-API-KEY|DD-APPLICATION-KEY)\s*[:=]\s*)[^\s"',;\\]+/gi;
 const NPM_AUTH_TOKEN = /(\b_authToken\s*=\s*)[^\s"',;\\]+/g;
 
 export const SECRET_TOKEN_PATTERNS: readonly RegExp[] = [
@@ -43,6 +43,7 @@ export const SECRET_TOKEN_PATTERNS: readonly RegExp[] = [
 	/(?<![A-Za-z0-9])sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}/g,
 	/(?<![A-Za-z0-9])xox[baprs]-[A-Za-z0-9-]{15,}/g,
 	/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])/g,
+	/(?<![A-Za-z0-9])sntry[su]_[A-Za-z0-9_=-]{15,}/g,
 	/(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
