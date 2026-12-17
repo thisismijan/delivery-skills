@@ -465,6 +465,7 @@ label.toggle input{
   font-weight:600;
 }
 .kpi .value.attention-val{color:#B45309}
+.kpi .value.usd-val{font-family:var(--mono);font-size:19px}
 .view-btn{
   padding:4px 9px;
   font-size:11.5px;
@@ -496,6 +497,26 @@ label.toggle input{
   font-family:var(--mono);
   font-weight:600;
 }
+.tag.cost{
+  background:var(--signal-idle-bg);
+  border-color:#ECD6A8;
+  color:var(--signal-idle);
+  font-family:var(--mono);
+  font-weight:600;
+}
+.tag.burn-rate{
+  background:var(--accent-bg);
+  border-color:#C7D8FE;
+  color:var(--accent);
+  font-family:var(--mono);
+}
+.tag.spinning{
+  background:var(--signal-stop-bg);
+  border-color:#F1B6B6;
+  color:var(--signal-stop);
+  font-family:var(--mono);
+  font-weight:600;
+}
 .tag.unavailable{
   border-style:dashed;
   color:var(--muted);
@@ -517,6 +538,9 @@ label.toggle input{
   align-items:center;
   padding:11px 14px 11px 0;
   border-bottom:1px solid var(--line);
+}
+.card.spinning{
+  background:#FFF8F8;
 }
 .card:last-child{border-bottom:none}
 .status-rail{
@@ -825,6 +849,20 @@ label.toggle input{
   border:1px solid var(--line);
   border-radius:7px;
   font:12px/1.5 var(--mono);
+}
+.dialog .field{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  font-size:13px;
+}
+.dialog .field input[type="number"]{
+  width:120px;
+}
+.dialog .error{
+  color:var(--signal-stop);
+  font-size:12px;
 }
 .dialog .buttons{
   display:flex;
@@ -1160,6 +1198,7 @@ function canReply(s) {
 
 function cardClassName(s) {
   var cls = "card";
+  if (s.cost && s.cost.spinning) cls += " spinning";
   if (s.id === state.focusedId) cls += " focused";
   if (isNeedsInput(s)) cls += " needs-input";
   else if (isUnviewedFinished(s)) cls += " unviewed";
@@ -1317,6 +1356,12 @@ function formatDuration(seconds) {
 
 function formatTokens(n) {
   return n.toLocaleString("en-US");
+}
+
+function formatUsd(n) {
+  if (typeof n !== "number" || !isFinite(n)) return "$0.00";
+  if (n > 0 && n < 0.01) return "$" + n.toFixed(4);
+  return "$" + n.toFixed(2);
 }
 
 function tag(text, className, title) {
@@ -1562,7 +1607,7 @@ function activeFilterSummary() {
   return "Filter: " + (parts.length ? parts.join(", ") : "none (all sessions)");
 }
 
-function renderNotices(providers) {
+function renderNotices(providers, guardrails) {
   var box = $("notices");
   box.replaceChildren();
   providers.forEach(function (p) {
@@ -1573,6 +1618,14 @@ function renderNotices(providers) {
     notice.appendChild(el("span", "", " " + p.mode + (p.message ? ": " + p.message : "")));
     box.appendChild(notice);
   });
+  if (guardrails && guardrails.alerts && guardrails.alerts.length) {
+    guardrails.alerts.forEach(function (alert) {
+      var notice = el("div", "notice" + (alert.severity === "critical" ? " failed" : ""));
+      notice.appendChild(el("b", "", "guardrail"));
+      notice.appendChild(el("span", "", " " + alert.message));
+      box.appendChild(notice);
+    });
+  }
 }
 
 function renderProviderStrip(providers) {
@@ -1635,6 +1688,9 @@ function renderCard(s) {
       )
     );
   }
+  if (s.cost && s.cost.spinning) {
+    top.appendChild(tag("SPINNING", "spinning", s.cost.spinningReason || "Spinning session detected"));
+  }
   if (s.repo) top.appendChild(tag(s.repo, "repo", "Repository"));
   top.appendChild(tag(s.provider, "provider"));
   top.appendChild(tag(s.runtime, "mono"));
@@ -1696,6 +1752,12 @@ function renderCard(s) {
     right.appendChild(tag(formatTokens(s.tokens.totalTokens) + " tokens", "tokens"));
   } else {
     right.appendChild(tag("Unavailable", "unavailable", s.tokens.reason));
+  }
+  if (s.cost && typeof s.cost.estimatedUsd === "number") {
+    right.appendChild(tag(formatUsd(s.cost.estimatedUsd), "cost", "Estimated USD (" + s.cost.pricingSource + ")"));
+  }
+  if (s.cost && typeof s.cost.tokensPerMinute === "number" && s.cost.tokensPerMinute > 0) {
+    right.appendChild(tag(formatTokens(Math.round(s.cost.tokensPerMinute)) + " tok/min", "burn-rate", "Live burn rate"));
   }
   right.appendChild(el("span", "duration", formatDuration(s.durationSeconds)));
 
@@ -2038,6 +2100,105 @@ function confirmEmergencyStop() {
   dialog.replaceChildren(box);
   syncConfirmState();
   dialog.hidden = false;
+}
+
+function closeGuardrailsDialog() {
+  var dialog = $("guardrails-dialog");
+  dialog.hidden = true;
+  dialog.replaceChildren();
+}
+
+function checkboxField(labelText, className, checked) {
+  var row = el("label", "field");
+  row.appendChild(el("span", "", labelText));
+  var input = el("input", className);
+  input.type = "checkbox";
+  input.checked = !!checked;
+  row.appendChild(input);
+  return { row: row, input: input };
+}
+
+function numberField(labelText, className, value) {
+  var row = el("label", "field");
+  row.appendChild(el("span", "", labelText));
+  var input = el("input", className);
+  input.type = "number";
+  input.value = String(value);
+  row.appendChild(input);
+  return { row: row, input: input };
+}
+
+function renderGuardrailsDialog(cfg) {
+  var dialog = $("guardrails-dialog");
+  var box = el("div", "dialog");
+  box.appendChild(el("h2", "", "Guardrails Configuration"));
+
+  var enabledF = checkboxField("Enable guardrails", "gr-enabled", cfg.enabled);
+  var stalledF = numberField("Max stalled minutes", "gr-max-stalled", cfg.maxStalledMinutes);
+  var autoStopF = checkboxField("Auto-stop spinning (canKill only)", "gr-auto-stop", cfg.autoStopSpinning);
+  var usdF = numberField("Monthly USD alert threshold", "gr-usd-threshold", cfg.monthlyUsdAlertThreshold);
+  var capF = numberField("Max active sessions cap", "gr-max-active", cfg.maxActiveCap);
+
+  box.appendChild(enabledF.row);
+  box.appendChild(stalledF.row);
+  box.appendChild(autoStopF.row);
+  box.appendChild(usdF.row);
+  box.appendChild(capF.row);
+
+  var errNode = el("div", "error gr-error", "");
+  if (cfg && cfg.configError) {
+    errNode.textContent = "Config error (loaded defaults): " + cfg.configError;
+    errNode.hidden = false;
+  } else {
+    errNode.hidden = true;
+  }
+  box.appendChild(errNode);
+
+  var buttons = el("div", "buttons");
+  var cancel = el("button", "gr-cancel", "Cancel");
+  cancel.type = "button";
+  cancel.addEventListener("click", closeGuardrailsDialog);
+  var save = el("button", "gr-save", "Save");
+  save.type = "button";
+  save.addEventListener("click", function () {
+    errNode.hidden = true;
+    var payload = {
+      enabled: !!enabledF.input.checked,
+      maxStalledMinutes: Number(stalledF.input.value),
+      autoStopSpinning: !!autoStopF.input.checked,
+      monthlyUsdAlertThreshold: Number(usdF.input.value),
+      maxActiveCap: Number(capF.input.value)
+    };
+    postJson("/api/guardrails", payload).then(function () {
+      closeGuardrailsDialog();
+      var banner = $("result-banner");
+      banner.textContent = "Guardrails saved";
+      banner.hidden = false;
+      refresh();
+    }).catch(function (err) {
+      errNode.textContent = err.message;
+      errNode.hidden = false;
+    });
+  });
+  buttons.appendChild(cancel);
+  buttons.appendChild(save);
+  box.appendChild(buttons);
+  dialog.replaceChildren(box);
+  dialog.hidden = false;
+}
+
+function openGuardrailsDialog() {
+  fetch("/api/guardrails", { cache: "no-store" })
+    .then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    })
+    .then(renderGuardrailsDialog)
+    .catch(function (err) {
+      var banner = $("result-banner");
+      banner.textContent = "Failed to load guardrails: " + err.message;
+      banner.hidden = false;
+    });
 }
 
 function openVerdictDrawer(runId, ticket) {
@@ -2473,6 +2634,20 @@ function renderView() {
   $("kpi-sessions").textContent = String(sessions.length);
   var kpiGroups = $("kpi-groups");
   if (kpiGroups) kpiGroups.textContent = String(groups.length);
+  var monthlyEl = $("kpi-monthly-usd");
+  if (monthlyEl) {
+    var monthlyUsd = state.snapshot.costSummary && typeof state.snapshot.costSummary.monthlyUsd === "number"
+      ? state.snapshot.costSummary.monthlyUsd
+      : 0;
+    monthlyEl.textContent = formatUsd(monthlyUsd);
+    if (state.snapshot.costSummary && state.snapshot.costSummary.byProvider && state.snapshot.costSummary.byProvider.length) {
+      monthlyEl.title = state.snapshot.costSummary.byProvider.map(function (p) {
+        return p.provider + ": " + formatUsd(p.monthlyUsd);
+      }).join(" | ");
+    } else {
+      monthlyEl.title = "";
+    }
+  }
   $("kpi-updated").textContent = new Date(state.snapshot.generatedAt).toLocaleTimeString();
 
   renderStatusCounts(all);
@@ -2505,7 +2680,7 @@ function render(snapshot, serverSummary) {
   state.snapshot = snapshot;
   state.serverFilterSummary = serverSummary;
   processTransitions(snapshot.sessions);
-  renderNotices(snapshot.providers);
+  renderNotices(snapshot.providers, snapshot.guardrails);
 
   var select = $("filter-provider");
   var current = select.value;
@@ -2673,6 +2848,8 @@ if (typeof document.addEventListener === "function") {
 }
 
 $("refresh").addEventListener("click", refresh);
+var guardrailsBtn = $("guardrails-btn");
+if (guardrailsBtn) guardrailsBtn.addEventListener("click", openGuardrailsDialog);
 $("kill-all").addEventListener("click", confirmKillAll);
 var estopBtn = $("emergency-stop");
 if (estopBtn) estopBtn.addEventListener("click", confirmEmergencyStop);
@@ -2826,6 +3003,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <label class="toggle"><input id="chime-toggle" type="checkbox"> Chime</label>
 <label class="toggle"><input id="notify-pauses" type="checkbox"> Notify on pause</label>
 <button id="refresh" type="button">Refresh</button>
+<button id="guardrails-btn" type="button">Guardrails</button>
 <button id="kill-all" class="danger" type="button" disabled>Kill All</button>
 <button id="emergency-stop" class="estop" type="button">Emergency Stop</button>
 </div>
@@ -2845,12 +3023,14 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <div class="kpi"><div class="label">Sessions</div><div class="value" id="kpi-sessions">0</div></div>
 <div class="kpi"><div class="label">Groups</div><div class="value" id="kpi-groups">0</div></div>
 <div class="kpi"><div class="label" id="kpi-tokens-label">Tokens (month)</div><div class="value tokens-val" id="kpi-tokens">0</div></div>
+<div class="kpi"><div class="label">Monthly USD</div><div class="value usd-val" id="kpi-monthly-usd">$0.00</div></div>
 <div class="provider-strip" id="provider-strip" aria-label="Provider status"></div>
 </section>
 
 <div class="notices" id="notices"></div>
 <div class="banner" id="result-banner" role="status" hidden></div>
 <div class="dialog-backdrop" id="confirm-dialog" role="dialog" aria-modal="true" hidden></div>
+<div class="dialog-backdrop" id="guardrails-dialog" role="dialog" aria-modal="true" hidden></div>
 
 <div id="panel-sessions" class="panel">
 <section class="toolbar" aria-label="Filters and grouping">

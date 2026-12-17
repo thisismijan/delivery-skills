@@ -81,11 +81,21 @@ interface Posted {
 }
 
 function boot(
-	sessions: AgentSession[],
+	sessions: (AgentSession & { cost?: unknown })[],
 	killResult?: (post: Posted) => unknown,
 	filters: Record<string, string> = {},
-	peekResult?: (url: string) => unknown,
+	extraOrPeek?:
+		| ((url: string) => unknown)
+		| {
+				costSummary?: unknown;
+				guardrails?: unknown;
+				guardrailsConfig?: unknown;
+				peekResult?: (url: string) => unknown;
+		  },
 ) {
+	const extra = typeof extraOrPeek === "function" ? {} : (extraOrPeek ?? {});
+	const peekResult =
+		typeof extraOrPeek === "function" ? extraOrPeek : extraOrPeek?.peekResult;
 	const html = renderMonitorHtml();
 	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
 	const nodes = new Map<string, FakeNode>();
@@ -116,7 +126,21 @@ function boot(
 			return {
 				ok: true,
 				status: 200,
-				json: async () => killResult?.(post) ?? {},
+				json: async () => killResult?.(post) ?? post.body,
+			};
+		}
+		if (url === "/api/guardrails") {
+			return {
+				ok: true,
+				status: 200,
+				json: async () =>
+					extra.guardrailsConfig ?? {
+						enabled: false,
+						maxStalledMinutes: 15,
+						autoStopSpinning: false,
+						monthlyUsdAlertThreshold: 100,
+						maxActiveCap: 10,
+					},
 			};
 		}
 		gets.push(url);
@@ -134,6 +158,12 @@ function boot(
 				generatedAt: "2026-10-29T12:00:00.000Z",
 				providers,
 				sessions,
+				...(extra.costSummary === undefined
+					? {}
+					: { costSummary: extra.costSummary }),
+				...(extra.guardrails === undefined
+					? {}
+					: { guardrails: extra.guardrails }),
 			}),
 		};
 	};
@@ -1087,6 +1117,175 @@ test("opt-in pause notifications fire only when enabled and a run transitions in
 
 	expect(notifications).toHaveLength(1);
 	expect(notifications[0]?.title).toContain("run-watch");
+});
+
+test("dashboard renders Monthly USD KPI, per-session cost, burn-rate and spinning badges, and guardrail alerts", async () => {
+	const spinSession = {
+		...session("spin-1", true, {
+			tokens: { available: true, totalTokens: 500_000 },
+		}),
+		cost: {
+			estimatedUsd: 3.25,
+			pricingSource: "breakdown",
+			tokensPerMinute: 7200,
+			spinning: true,
+			spinningReason: "Burning 7,200 tok/min with unchanged activity for 3m",
+			stalledMinutes: 3,
+		},
+	};
+	const { node } = boot(
+		[spinSession],
+		undefined,
+		{},
+		{
+			costSummary: {
+				month: "2026-10",
+				monthlyUsd: 42.5,
+				activeTokensPerMinute: 7200,
+				spinningCount: 1,
+				measuredSessions: 1,
+				unmeasuredSessions: 0,
+				byProvider: [
+					{
+						provider: "delivery",
+						monthlyUsd: 42.5,
+						totalTokens: 500_000,
+						sessionCount: 1,
+						measuredSessions: 1,
+						unmeasuredSessions: 0,
+						pricingNote: "blended",
+					},
+				],
+			},
+			guardrails: {
+				alerts: [
+					{
+						kind: "spinning_session",
+						severity: "critical",
+						sessionId: "spin-1",
+						message: "spin-1: Burning 7,200 tok/min",
+					},
+				],
+				actions: [],
+			},
+		},
+	);
+	await settle();
+
+	expect(node("kpi-monthly-usd").textContent).toBe("$42.50");
+	expect(node("kpi-monthly-usd").title).toContain("delivery: $42.50");
+
+	const cards = node("cards");
+	expect(cards.byClass("cost")[0]?.textContent).toBe("$3.25");
+	expect(cards.byClass("burn-rate")[0]?.textContent).toBe("7,200 tok/min");
+	const spinBadges = cards.byClass("spinning");
+	expect(spinBadges.some((n) => n.textContent === "SPINNING")).toBe(true);
+	const spinPill = spinBadges.find((n) => n.textContent === "SPINNING");
+	expect(spinPill?.title).toContain("7,200 tok/min");
+	expect(node("notices").textContent).toContain(
+		"spin-1: Burning 7,200 tok/min",
+	);
+});
+
+test("Guardrails modal loads current config, submits updated config via POST /api/guardrails, and closes", async () => {
+	const { node, posts } = boot(
+		[session("A", true)],
+		undefined,
+		{},
+		{
+			guardrailsConfig: {
+				enabled: true,
+				maxStalledMinutes: 20,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 150,
+				maxActiveCap: 8,
+			},
+		},
+	);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+
+	const dialog = node("guardrails-dialog");
+	expect(dialog.hidden).toBe(false);
+	const enabledInput = dialog.byClass("gr-enabled")[0];
+	const stalledInput = dialog.byClass("gr-max-stalled")[0];
+	const autoStopInput = dialog.byClass("gr-auto-stop")[0];
+	const usdInput = dialog.byClass("gr-usd-threshold")[0];
+	const capInput = dialog.byClass("gr-max-active")[0];
+
+	expect(enabledInput?.checked).toBe(true);
+	expect(stalledInput?.value).toBe("20");
+	expect(autoStopInput?.checked).toBe(false);
+	expect(usdInput?.value).toBe("150");
+	expect(capInput?.value).toBe("8");
+
+	if (autoStopInput) autoStopInput.checked = true;
+	if (stalledInput) stalledInput.value = "12";
+	if (usdInput) usdInput.value = "90";
+	if (capInput) capInput.value = "4";
+
+	dialog.byClass("gr-save")[0]?.click();
+	await settle();
+
+	expect(dialog.hidden).toBe(true);
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/guardrails");
+	expect(posts[0]?.headers["Content-Type"]).toBe("application/json");
+	expect(posts[0]?.body).toEqual({
+		enabled: true,
+		maxStalledMinutes: 12,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 90,
+		maxActiveCap: 4,
+	});
+	expect(node("result-banner").textContent).toContain("Guardrails saved");
+});
+
+test("Guardrails modal Cancel closes without posting", async () => {
+	const { node, posts } = boot([session("A", true)]);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+	const dialog = node("guardrails-dialog");
+	expect(dialog.hidden).toBe(false);
+	dialog.byClass("gr-cancel")[0]?.click();
+	expect(dialog.hidden).toBe(true);
+	expect(posts).toEqual([]);
+});
+
+test("Guardrails modal displays configError notice when config file is corrupt and allows saving defaults", async () => {
+	const { node, posts } = boot(
+		[session("A", true)],
+		undefined,
+		{},
+		{
+			guardrailsConfig: {
+				enabled: false,
+				maxStalledMinutes: 15,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 100,
+				maxActiveCap: 10,
+				configError: "Unexpected token in JSON",
+			},
+		},
+	);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+	const dialog = node("guardrails-dialog");
+	expect(dialog.hidden).toBe(false);
+	const errNode = dialog.byClass("gr-error")[0];
+	expect(errNode?.hidden).toBe(false);
+	expect(errNode?.textContent).toContain("Unexpected token in JSON");
+
+	dialog.byClass("gr-save")[0]?.click();
+	await settle();
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/guardrails");
 });
 
 function bootInteractive(options: {

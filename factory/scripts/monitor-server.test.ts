@@ -15,6 +15,11 @@ import {
 	createCursorIdeProvider,
 } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
+import { CostSummary, SessionCostTelemetry } from "./monitor-cost";
+import {
+	DEFAULT_GUARDRAILS_CONFIG,
+	GuardrailsConfig,
+} from "./monitor-guardrails";
 import {
 	OpenSessionResult,
 	SessionPeek,
@@ -81,8 +86,12 @@ function fakeProvider(
 }
 
 function start(providers: SessionProvider[]): MonitorServerHandle {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
 	const handle = startMonitorServer({
-		repoRoot: tempRepo(),
+		repoRoot,
+		stateRoot,
+		guardrailsPath: join(stateRoot, "monitor-guardrails.json"),
 		providers,
 		port: 0,
 		now: () => NOW,
@@ -1737,4 +1746,611 @@ test("POST /api/sessions/:id/followup rejects invalid bodies, non-JSON, and non-
 	).toBe(403);
 	expect(await rawPost(handle.port, path, "evil.example")).toBe(403);
 	expect(called).toBe(0);
+});
+
+test("GET /api/sessions includes costSummary and per-session cost with live burn rate across polls", async () => {
+	let clock = Date.parse("2026-10-29T12:00:00.000Z");
+	let tokens = 10_000;
+	const provider: SessionProvider = {
+		id: "claude-code",
+		listSessions: async () => ({
+			mode: "available",
+			sessions: [
+				session("claude:1", {
+					provider: "claude-code",
+					startedAt: "2026-10-29T11:30:00.000Z",
+					durationSeconds: 1800,
+					tokens: {
+						available: true,
+						totalTokens: tokens,
+						inputTokens: tokens,
+					},
+					capabilities: {
+						canKill: true,
+						hasTokens: true,
+						hasLiveActivity: true,
+					},
+				}),
+			],
+		}),
+	};
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: join(stateRoot, "monitor-guardrails.json"),
+		providers: [provider],
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	const r1 = await (await fetch(`${handle.url}/api/sessions`)).json();
+	const summary1 = CostSummary.parse(r1.costSummary);
+	expect(summary1.month).toBe("2026-10");
+	expect(summary1.monthlyUsd).toBeCloseTo(0.03, 4);
+	const cost1 = SessionCostTelemetry.parse(r1.sessions[0].cost);
+	expect(cost1.estimatedUsd).toBeCloseTo(0.03, 4);
+
+	clock += 60_000;
+	tokens += 12_000;
+	const r2 = await (await fetch(`${handle.url}/api/sessions`)).json();
+	const cost2 = SessionCostTelemetry.parse(r2.sessions[0].cost);
+	expect(cost2.tokensPerMinute).toBe(12_000);
+	expect(r2.costSummary.activeTokensPerMinute).toBe(12_000);
+});
+
+test("GET /api/sessions derives costSummary.monthlyUsd from disk-backed monthlyTokens and trips monthly_usd_threshold", async () => {
+	const repoRoot = tempRepo();
+	const guardrailsPath = join(repoRoot, ".delivery", "monitor-guardrails.json");
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot: join(repoRoot, ".delivery"),
+		guardrailsPath,
+		providers: [],
+		monthlyTokensReader: {
+			read: () => ({
+				month: "2026-10",
+				monthLabel: "Oct 2026",
+				totalTokens: 10_000_000,
+				byProvider: [
+					{
+						provider: "claude-code",
+						totalTokens: 10_000_000,
+						inputTokens: 10_000_000, // $30.00
+						sessionCount: 5,
+					},
+				],
+			}),
+		},
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	await post(handle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: false,
+		monthlyUsdAlertThreshold: 25,
+		maxActiveCap: 10,
+	});
+
+	const body = await (await fetch(`${handle.url}/api/sessions`)).json();
+	expect(body.costSummary.month).toBe("2026-10");
+	expect(body.costSummary.monthlyUsd).toBeCloseTo(30.0, 4);
+	expect(body.guardrails.alerts).toContainEqual(
+		expect.objectContaining({ kind: "monthly_usd_threshold" }),
+	);
+});
+
+test("GET and POST /api/guardrails load defaults, validate, persist, and enforce loopback guards", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const guardrailsPath = join(stateRoot, "monitor-guardrails.json");
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const initial = await fetch(`${handle.url}/api/guardrails`);
+	expect(initial.status).toBe(200);
+	expect(initial.headers.get("cache-control")).toBe("no-store");
+	expect(GuardrailsConfig.parse(await initial.json())).toEqual(
+		DEFAULT_GUARDRAILS_CONFIG,
+	);
+
+	// Rejects non-loopback Host on GET
+	const badHostGet = await rawGet(
+		handle.port,
+		"/api/guardrails",
+		"evil.example",
+	);
+	expect(badHostGet.status).toBe(403);
+
+	// Rejects non-JSON Content-Type, non-loopback Origin, and non-loopback Host on POST
+	const validBody = {
+		enabled: true,
+		maxStalledMinutes: 12,
+		autoStopSpinning: false,
+		monthlyUsdAlertThreshold: 75,
+		maxActiveCap: 5,
+	};
+	expect(
+		(
+			await post(handle, "/api/guardrails", validBody, {
+				"Content-Type": "text/plain",
+				Origin: handle.url,
+				"X-Delivery-CSRF": handle.csrfToken,
+			})
+		).status,
+	).toBe(415);
+	expect(
+		(
+			await post(handle, "/api/guardrails", validBody, {
+				"Content-Type": "application/json",
+				Origin: "http://evil.example",
+			})
+		).status,
+	).toBe(403);
+	expect(await rawPost(handle.port, "/api/guardrails", "evil.example")).toBe(
+		403,
+	);
+
+	// Rejects invalid JSON and invalid schema
+	expect((await post(handle, "/api/guardrails", "{")).status).toBe(400);
+	expect(
+		(
+			await post(handle, "/api/guardrails", {
+				...validBody,
+				maxStalledMinutes: 0,
+			})
+		).status,
+	).toBe(400);
+
+	// Rejects missing CSRF token on POST
+	expect(
+		(
+			await post(handle, "/api/guardrails", validBody, {
+				"Content-Type": "application/json",
+				Origin: handle.url,
+			})
+		).status,
+	).toBe(403);
+
+	// Persists valid config to explicit guardrailsPath
+	const savedRes = await post(handle, "/api/guardrails", validBody, {
+		"Content-Type": "application/json",
+		Origin: handle.url,
+		"X-Delivery-CSRF": handle.csrfToken,
+	});
+	expect(savedRes.status).toBe(200);
+	expect(await savedRes.json()).toEqual(validBody);
+
+	const persisted = JSON.parse(readFileSync(guardrailsPath, "utf8"));
+	expect(persisted).toEqual(validBody);
+
+	const reloaded = await (await fetch(`${handle.url}/api/guardrails`)).json();
+	expect(reloaded).toEqual(validBody);
+});
+
+test("corrupt guardrails config recovers via GET /api/guardrails, alerts in GET /api/sessions, and repairs via POST", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const guardrailsPath = join(stateRoot, "monitor-guardrails.json");
+	mkdirSync(stateRoot, { recursive: true });
+	writeFileSync(guardrailsPath, "{ not valid json");
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const getRes = await fetch(`${handle.url}/api/guardrails`);
+	expect(getRes.status).toBe(200);
+	const getBody = await getRes.json();
+	expect(getBody).toMatchObject(DEFAULT_GUARDRAILS_CONFIG);
+	expect(typeof getBody.configError).toBe("string");
+	expect(getBody.configError.length).toBeGreaterThan(0);
+
+	const sessionsBody = await (await fetch(`${handle.url}/api/sessions`)).json();
+	expect(sessionsBody.guardrails.alerts).toContainEqual(
+		expect.objectContaining({
+			kind: "config_error",
+			severity: "critical",
+		}),
+	);
+
+	// Repair by saving a valid config
+	const repaired = { ...DEFAULT_GUARDRAILS_CONFIG, enabled: true };
+	const saveRes = await post(handle, "/api/guardrails", repaired);
+	expect(saveRes.status).toBe(200);
+	const afterRepair = await (
+		await fetch(`${handle.url}/api/guardrails`)
+	).json();
+	expect(afterRepair).toEqual(repaired);
+});
+
+test("GET /api/sessions is strictly read-only while POST /api/guardrails/enforce executes autoStopSpinning with lock and cooldown", async () => {
+	let clock = Date.parse("2026-10-29T12:00:00.000Z");
+	let tokens = 10_000;
+	const stops: string[] = [];
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const provider: SessionProvider = {
+		id: "fake",
+		listSessions: async () => ({
+			mode: "available",
+			sessions: [
+				killable("fake:spin", {
+					currentActivity: "Retrying same error",
+					tokens: { available: true, totalTokens: tokens },
+				}),
+				session("fake:ro-spin", {
+					currentActivity: "Retrying same error",
+					tokens: { available: true, totalTokens: tokens },
+				}),
+				killable("fake:self", {
+					currentActivity: "Retrying same error",
+					tokens: { available: true, totalTokens: tokens },
+				}),
+			],
+		}),
+		stopSession: async (id) => {
+			stops.push(id);
+			return { ok: true, message: "stopped" };
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: join(stateRoot, "monitor-guardrails.json"),
+		providers: [provider],
+		monitorSessionIds: new Set(["fake:self"]),
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	await post(handle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+
+	// Loopback Origin and Content-Type guards protect POST /api/guardrails/enforce
+	expect(
+		(
+			await post(
+				handle,
+				"/api/guardrails/enforce",
+				{},
+				{
+					"Content-Type": "text/plain",
+					Origin: handle.url,
+					"X-Delivery-CSRF": handle.csrfToken,
+				},
+			)
+		).status,
+	).toBe(415);
+	expect(
+		(
+			await post(
+				handle,
+				"/api/guardrails/enforce",
+				{},
+				{
+					"Content-Type": "application/json",
+					Origin: "http://evil.example",
+				},
+			)
+		).status,
+	).toBe(403);
+	expect(
+		await rawPost(handle.port, "/api/guardrails/enforce", "evil.example"),
+	).toBe(403);
+
+	// Poll 1, 2, 3 with high burn + identical activity across 2 minutes via GET /api/sessions
+	await fetch(`${handle.url}/api/sessions`);
+	clock += 60_000;
+	tokens += 10_000;
+	await fetch(`${handle.url}/api/sessions`);
+	clock += 60_000;
+	tokens += 10_000;
+	const getRes = await (await fetch(`${handle.url}/api/sessions`)).json();
+
+	// GET /api/sessions must NEVER call stopSession
+	expect(stops).toEqual([]);
+	expect(
+		getRes.guardrails.alerts.map((a: { kind: string }) => a.kind),
+	).toContain("spinning_session");
+	expect(getRes.guardrails.actions).toEqual([]);
+
+	// Explicit POST /api/guardrails/enforce triggers stop once and skips read-only & monitor self
+	const enforceRes = await post(handle, "/api/guardrails/enforce", {});
+	expect(enforceRes.status).toBe(200);
+	const enforceBody = await enforceRes.json();
+	expect(stops).toEqual(["fake:spin"]);
+	expect(enforceBody.actions).toEqual([
+		{ sessionId: "fake:spin", action: "stopped", reason: "stopped" },
+		{
+			sessionId: "fake:ro-spin",
+			action: "skipped",
+			reason: "Read-only session cannot be auto-stopped",
+		},
+		{
+			sessionId: "fake:self",
+			action: "skipped",
+			reason: "Monitor self-protection: cannot stop monitor",
+		},
+	]);
+
+	// Subsequent GET /api/sessions returns recent actions without triggering another stop
+	const afterGet = await (await fetch(`${handle.url}/api/sessions`)).json();
+	expect(stops).toEqual(["fake:spin"]);
+	expect(afterGet.guardrails.actions).toEqual(enforceBody.actions);
+
+	// Duplicate POST /api/guardrails/enforce within cooldown skips stopping fake:spin again
+	const dupRes = await (
+		await post(handle, "/api/guardrails/enforce", {})
+	).json();
+	expect(stops).toEqual(["fake:spin"]);
+	expect(dupRes.actions[0]).toMatchObject({
+		sessionId: "fake:spin",
+		action: "skipped",
+	});
+	expect(dupRes.actions[0].reason).toMatch(/cooldown/i);
+});
+
+test("overlapping POST /api/guardrails/enforce calls respect in-flight lock and sweep timer stops cleanly", async () => {
+	let clock = Date.parse("2026-10-29T12:00:00.000Z");
+	let tokens = 10_000;
+	let stopCalls = 0;
+	let releaseStop!: () => void;
+	const stopGate = new Promise<void>((resolve) => {
+		releaseStop = resolve;
+	});
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const provider: SessionProvider = {
+		id: "fake",
+		listSessions: async () => ({
+			mode: "available",
+			sessions: [
+				killable("fake:slow-spin", {
+					currentActivity: "Looping",
+					tokens: { available: true, totalTokens: tokens },
+				}),
+			],
+		}),
+		stopSession: async () => {
+			stopCalls += 1;
+			await stopGate;
+			return { ok: true, message: "stopped" };
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: join(stateRoot, "monitor-guardrails.json"),
+		providers: [provider],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	await post(handle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+
+	await fetch(`${handle.url}/api/sessions`);
+	clock += 60_000;
+	tokens += 10_000;
+	await fetch(`${handle.url}/api/sessions`);
+	clock += 60_000;
+	tokens += 10_000;
+	await fetch(`${handle.url}/api/sessions`);
+
+	// Trigger two overlapping enforcement requests concurrently
+	const [resA, resB] = await Promise.all([
+		post(handle, "/api/guardrails/enforce", {}),
+		(async () => {
+			await new Promise((r) => setTimeout(r, 10));
+			const r = await post(handle, "/api/guardrails/enforce", {});
+			releaseStop();
+			return r;
+		})(),
+	]);
+	const bodyA = await resA.json();
+	const bodyB = await resB.json();
+	expect(stopCalls).toBe(1);
+	const allActions = [...bodyA.actions, ...bodyB.actions];
+	expect(allActions).toContainEqual(
+		expect.objectContaining({ sessionId: "fake:slow-spin", action: "stopped" }),
+	);
+	expect(allActions).toContainEqual(
+		expect.objectContaining({
+			sessionId: "fake:slow-spin",
+			action: "skipped",
+			reason: "Stop already in flight",
+		}),
+	);
+
+	// Dedicated periodic sweep timer triggers enforcement and cleans up on stop()
+	let timerStops = 0;
+	const timerRoot = tempRepo();
+	const timerStateRoot = join(timerRoot, ".delivery");
+	let timerClock = Date.parse("2026-10-29T12:00:00.000Z");
+	let timerTokens = 10_000;
+	const timerProvider: SessionProvider = {
+		id: "fake",
+		listSessions: async () => ({
+			mode: "available",
+			sessions: [
+				killable("fake:timer-spin", {
+					currentActivity: "Looping",
+					tokens: { available: true, totalTokens: timerTokens },
+				}),
+			],
+		}),
+		stopSession: async () => {
+			timerStops += 1;
+			return { ok: true, message: "stopped" };
+		},
+	};
+	const timerHandle = startMonitorServer({
+		repoRoot: timerRoot,
+		stateRoot: timerStateRoot,
+		guardrailsPath: join(timerStateRoot, "monitor-guardrails.json"),
+		providers: [timerProvider],
+		guardrailSweepIntervalMs: 25,
+		guardrailCooldownMs: 1,
+		port: 0,
+		now: () => new Date(timerClock),
+	});
+	handles.push(timerHandle);
+
+	await post(timerHandle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+	await fetch(`${timerHandle.url}/api/sessions`);
+	timerClock += 60_000;
+	timerTokens += 10_000;
+	await fetch(`${timerHandle.url}/api/sessions`);
+	timerClock += 60_000;
+	timerTokens += 10_000;
+	await fetch(`${timerHandle.url}/api/sessions`);
+
+	await new Promise((r) => setTimeout(r, 70));
+	expect(timerStops).toBeGreaterThanOrEqual(1);
+	timerHandle.stop();
+	const callsAfterStop = timerStops;
+	await new Promise((r) => setTimeout(r, 70));
+	expect(timerStops).toBe(callsAfterStop);
+});
+
+test("guardrail sweep timer does not leak on bind failure, skips overlapping ticks, and skips polling when autoStopSpinning is false", async () => {
+	// 1. Bind failure must not leak sweepTimer
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const guardrailsFile = join(stateRoot, "monitor-guardrails.json");
+	const occupied = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: guardrailsFile,
+		providers: [],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+	});
+	handles.push(occupied);
+	await post(occupied, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+
+	let leakedPolls = 0;
+	const leakProvider: SessionProvider = {
+		id: "leak-check",
+		listSessions: async () => {
+			leakedPolls += 1;
+			return { mode: "available", sessions: [] };
+		},
+	};
+	expect(() =>
+		startMonitorServer({
+			repoRoot,
+			stateRoot,
+			guardrailsPath: guardrailsFile,
+			providers: [leakProvider],
+			guardrailSweepIntervalMs: 10,
+			port: occupied.port,
+		}),
+	).toThrow();
+	await new Promise((r) => setTimeout(r, 60));
+	expect(leakedPolls).toBe(0);
+
+	// 2. Overlapping sweep ticks are skipped while a slow sweep is in flight
+	let slowPolls = 0;
+	let releaseSlow!: () => void;
+	const slowGate = new Promise<void>((resolve) => {
+		releaseSlow = resolve;
+	});
+	const slowProvider: SessionProvider = {
+		id: "slow-poll",
+		listSessions: async () => {
+			slowPolls += 1;
+			await slowGate;
+			return { mode: "available", sessions: [] };
+		},
+	};
+	const slowHandle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: guardrailsFile,
+		providers: [slowProvider],
+		guardrailSweepIntervalMs: 10,
+		port: 0,
+	});
+	handles.push(slowHandle);
+	await new Promise((r) => setTimeout(r, 65));
+	expect(slowPolls).toBe(1);
+	releaseSlow();
+	slowHandle.stop();
+
+	// 3. Background sweep skips provider polling when enabled=true but autoStopSpinning=false
+	const alertOnlyRoot = tempRepo();
+	const alertOnlyState = join(alertOnlyRoot, ".delivery");
+	const alertOnlyFile = join(alertOnlyState, "monitor-guardrails.json");
+	let alertOnlyPolls = 0;
+	const alertOnlyProvider: SessionProvider = {
+		id: "alert-only",
+		listSessions: async () => {
+			alertOnlyPolls += 1;
+			return { mode: "available", sessions: [] };
+		},
+	};
+	const alertOnlyHandle = startMonitorServer({
+		repoRoot: alertOnlyRoot,
+		stateRoot: alertOnlyState,
+		guardrailsPath: alertOnlyFile,
+		providers: [alertOnlyProvider],
+		guardrailSweepIntervalMs: 10,
+		port: 0,
+	});
+	handles.push(alertOnlyHandle);
+	await post(alertOnlyHandle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: false,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+	await new Promise((r) => setTimeout(r, 60));
+	expect(alertOnlyPolls).toBe(0);
 });

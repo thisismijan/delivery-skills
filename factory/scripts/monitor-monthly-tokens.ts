@@ -435,6 +435,20 @@ export function summarizeSnapshotMonthlyTokens(
 			sessionCount: 0,
 		};
 		prev.totalTokens += s.tokens.totalTokens;
+		if (s.tokens.inputTokens !== undefined) {
+			prev.inputTokens = (prev.inputTokens ?? 0) + s.tokens.inputTokens;
+		}
+		if (s.tokens.outputTokens !== undefined) {
+			prev.outputTokens = (prev.outputTokens ?? 0) + s.tokens.outputTokens;
+		}
+		if (s.tokens.cacheReadTokens !== undefined) {
+			prev.cacheReadTokens =
+				(prev.cacheReadTokens ?? 0) + s.tokens.cacheReadTokens;
+		}
+		if (s.tokens.cacheWriteTokens !== undefined) {
+			prev.cacheWriteTokens =
+				(prev.cacheWriteTokens ?? 0) + s.tokens.cacheWriteTokens;
+		}
 		prev.sessionCount += 1;
 		byProviderMap.set(s.provider, prev);
 	}
