@@ -67,6 +67,7 @@ import {
 	readForgeChange,
 	readTrackerItem,
 } from "./providers";
+import { QUICK_GATE_INVOCATION } from "./quick-gate";
 import { SKIPPED_WORKERS } from "./record-skip";
 import {
 	REVIEW_MEMORY_FILTER_INVOCATION,
@@ -3747,5 +3748,85 @@ describe("worker dispatch gate documentation", () => {
 		expect(section).toMatch(/adapter file/);
 		expect(section).toMatch(/reinstall/);
 		expect(section).toMatch(/VERIFIED_RECONCILIATION_ADAPTERS/);
+	});
+});
+
+describe("ROAD-6 fast-track quick and debug workflow contracts", () => {
+	test("quick.md preserves safety floors, runs quick-gate and bar-guard, and never auto-lands", () => {
+		const quick = read("../skills/delivery/workflows/quick.md");
+		const flat = plain(quick);
+		expect(QUICK_GATE_INVOCATION).toBe(
+			"scripts/quick-gate.ts check <repoRoot> <base-sha> <head-sha>",
+		);
+		expect(quick).toContain("delivery step quick");
+		expect(quick).toContain("scripts/step-gate.ts");
+		expect(quick).toContain(".review/quick-<slug>/brief.md");
+		expect(quick).toContain("scripts/characterize.ts");
+		expect(quick).toContain("scripts/test-gate.ts");
+		expect(quick).toContain("scripts/bar-guard.ts");
+		expect(quick).toContain("scripts/quick-gate.ts");
+		expect(quick).toContain("holdout-reviewer");
+		expect(quick).toContain("scripts/review-route.ts");
+		expect(quick).toContain("scripts/forge-provider.ts");
+		expect(flat).toMatch(/exit 3/i);
+		expect(flat).toMatch(/escalat/i);
+		expect(flat).toMatch(
+			/never.*forge-provider\.ts land|never.*auto-?merge|never.*auto-?land/i,
+		);
+		const steps = quick.slice(quick.indexOf("## Steps"));
+		const barGuardAt = steps.indexOf("scripts/bar-guard.ts");
+		const quickGateAt = steps.indexOf("scripts/quick-gate.ts");
+		const holdoutAt = steps.indexOf("holdout-reviewer");
+		const publishAt = steps.indexOf("forge-provider.ts");
+		expect(barGuardAt).toBeGreaterThan(-1);
+		expect(quickGateAt).toBeGreaterThan(barGuardAt);
+		expect(holdoutAt).toBeGreaterThan(quickGateAt);
+		expect(publishAt).toBeGreaterThan(holdoutAt);
+		expect(
+			workflowQualityIssues(
+				{ file: "skills/delivery/workflows/quick.md", stepSections: ["Steps"] },
+				quick,
+			),
+		).toEqual([]);
+	});
+
+	test("debug.md enforces read-only-first hypothesis discipline and caps at 3 disproved hypotheses", () => {
+		const debug = read("../skills/delivery/workflows/debug.md");
+		const flat = plain(debug);
+		expect(flat).toMatch(/read-only/i);
+		expect(flat).toMatch(/reproduc/i);
+		expect(flat).toMatch(/3 hypotheses|at most 3/i);
+		expect(flat).toMatch(/discriminating/i);
+		expect(flat).toMatch(/disprov/i);
+		expect(debug).toContain("/delivery quick");
+		expect(debug).toContain("/delivery triage");
+		expect(
+			workflowQualityIssues(
+				{ file: "skills/delivery/workflows/debug.md", stepSections: ["Steps"] },
+				debug,
+			),
+		).toEqual([]);
+	});
+
+	test("SDLC constitution aligns fast-track quick with Commandments 2, 3, 5, 6, 7, 9, and 10 and forbids change-land", () => {
+		const constitutionMd = plain(
+			read("../skills/delivery/SDLC-CONSTITUTION.md"),
+		);
+		const constitutionJson = JSON.parse(
+			read("../skills/delivery/sdlc-constitution.json"),
+		) as {
+			stages: Record<string, { writes: string[] }>;
+		};
+		expect(constitutionMd).toMatch(
+			/quick.*Commandments 2, 3, 5, 6, 7, 9, and 10/i,
+		);
+		expect(constitutionMd).toMatch(/change-land/i);
+		expect(constitutionMd).toMatch(/sensitive surfaces/i);
+		expect(constitutionMd).toMatch(/red zones/i);
+		expect(constitutionJson.stages.quick).toBeDefined();
+		expect(constitutionJson.stages.quick?.writes).not.toContain("change-land");
+		expect(constitutionJson.stages.quick?.writes).not.toContain("board-status");
+		expect(constitutionJson.stages.debug).toBeDefined();
+		expect(constitutionJson.stages.debug?.writes).toEqual([]);
 	});
 });

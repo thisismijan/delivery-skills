@@ -308,6 +308,10 @@ describe("entry detection", () => {
 		["monitor", "Monitor"],
 		["monitor --port 4500", "Monitor"],
 		["monitor the production deploy", "Full epic"],
+		["quick fix date formatting typo", "Quick"],
+		["debug checkout returns 500 on empty cart", "Debug"],
+		["quickly add a new dashboard", "Full epic"],
+		["debugger configuration cleanup", "Full epic"],
 		["  ABC-1234  ", "Resume"],
 		["Add per-job cost limits to the factory", "Full epic"],
 		["status of the cost work", "Full epic"],
@@ -3455,5 +3459,27 @@ describe("monitor read-only entry and spec parity", () => {
 				).toBe(true);
 			}
 		});
+	});
+});
+
+describe("ROAD-6 fast-track quick and debug entries", () => {
+	test("reference/help.md lists /delivery quick and /delivery debug in host-neutral wording", () => {
+		expect(HELP).toContain("/delivery quick");
+		expect(HELP).toContain("/delivery debug");
+		expect(HELP).not.toMatch(
+			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+		);
+	});
+
+	test("reference/entries.md documents Entry — Quick and Entry — Debug", () => {
+		const quickEntry = section(ENTRIES, "## Entry — Quick");
+		expect(quickEntry).toContain("quick.md");
+		expect(quickEntry).toContain("quick-gate.ts");
+		expect(quickEntry).toMatch(/never.*land|never.*merge/i);
+
+		const debugEntry = section(ENTRIES, "## Entry — Debug");
+		expect(debugEntry).toContain("debug.md");
+		expect(debugEntry).toMatch(/read-only/i);
+		expect(debugEntry).toMatch(/mutation guard|work-item/i);
 	});
 });
