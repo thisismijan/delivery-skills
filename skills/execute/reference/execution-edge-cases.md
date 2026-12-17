@@ -1,6 +1,6 @@
 # Execution edge cases
 
-This applies when `/execute` hits one of the rare branches below: a characterization pass (step 3c), implementation model edge cases (step 6), a test contradicting the spec or held-out samples (step 8), or a non-approve holdout verdict route (step 11).
+This applies when `/execute` hits one of the rare branches below: a characterization pass (step 3c), implementation model edge cases (step 6), a test contradicting the spec or held-out samples (step 8), a lowered-bar guard failure (step 9), or a non-approve holdout verdict route (step 11).
 
 ## Characterization pass
 
@@ -52,6 +52,18 @@ stays green and the miss stays visible. Re-run the green gate and persist it as
 review. Never send a miss to the implementer: a rule fixed against held-out
 samples has made them samples it was written from. Name every miss under
 "What the checks do not prove" instead.
+
+## Lowered-bar guard failure
+
+This applies at step 9 when `bar-guard.ts` exits 3 (an undeclared `loweredBar` hit or a newly added `### Bar exemptions` entry in `design.md`).
+
+Count the failure against the `maxFixAttempts` repair budget. Rebuild the
+implementer's packet with `<reviewDir>/bar-guard.json` as evidence and dispatch
+the `implementer` to restore the weakened tests or remove the suppression or
+stub. Never permit the implementer to add or edit `### Bar exemptions` in
+`design.md`. Re-run the green gates (step 8) and `bar-guard.ts` (step 9). When
+the repair budget is exhausted, or when a legitimate exemption needs operator
+approval in `design.md`, stop and escalate (NEEDS_HUMAN) before holdout review.
 
 ## Verdict routes other than approve
 

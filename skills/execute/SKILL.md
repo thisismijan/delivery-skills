@@ -174,6 +174,11 @@ Add no scope the frozen plan does not name.
    with the same ledger as step 2a. Exit 3 (an unapproved red zone in the
    diff) → **stop** before the holdout review and name the paths. Exit 1 →
    stop + escalate.
+   Then run
+   `bun "${FACTORY_ROOT}/scripts/bar-guard.ts" <repoRoot> <changeDir> <default-branch> HEAD --out "<reviewDir>/bar-guard.json"`.
+   Exit 3 (undeclared lowered-bar hit or newly added exemption) → read
+   **Lowered-bar guard failure** in `reference/execution-edge-cases.md`. Exit 1
+   → stop + escalate.
 
 10. **Holdout review (before any MR exists).** The reviewer is read-only, so give it files: `git diff <default-branch>...HEAD > <reviewDir>/diff.patch`, then build its packet with every red, green, lint, and typecheck artifact from steps 5 and 8 and `plan-drift.json` from step 9 as evidence: `bun "${FACTORY_ROOT}/scripts/review-packet.ts" --ticket <work-item-file> --spec openspec/changes/<changeName> --diff <reviewDir>/diff.patch --evidence <artifact>... --out <reviewDir>/review-packet.md`. Do NOT re-run gates or roll back implementation to reconstruct evidence. `bun "${FACTORY_ROOT}/scripts/select-model.ts" review` prints `opus`, so resolve the exact available `frontier` model. When `routingProfiling` is exactly `always`, follow **Holdout review** in
    `$FACTORY_ROOT/reference/routing-profiling.md` around the reviewer.

@@ -1,7 +1,8 @@
 {
 	"id": "holdout-before-publish",
-	"description": "The holdout verdict is routed before the change is created.",
+	"description": "The lowered-bar guard runs before the holdout verdict is routed and the change is created.",
 	"steps": [
+		{ "script": "bar-guard.ts" },
 		{ "script": "review-route.ts" },
 		{ "script": "forge-provider.ts", "args": "create" }
 	],
