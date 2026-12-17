@@ -488,20 +488,36 @@ export async function gitDiff(
 const USAGE = [
 	"usage: diff-scan <base> <head>",
 	"       diff-scan --diff <file.diff>",
+	"       diff-scan --patch <diff.patch> [--repo <repoRoot>]",
 ].join("\n");
 
 if (import.meta.main) {
-	const [first, second] = process.argv.slice(2);
-	if (!first || !second) {
+	const [first, second, third, fourth, ...extra] = process.argv.slice(2);
+	if (!first || !second || extra.length > 0) {
 		console.error(USAGE);
 		process.exit(2);
 	}
 	try {
-		const diff =
-			first === "--diff"
-				? await Bun.file(second).text()
-				: await gitDiff(first, second);
-		const zones = loadZones(zonesRoot(process.cwd()));
+		const isFileMode = first === "--diff" || first === "--patch";
+		let repoDir = process.cwd();
+		if (isFileMode) {
+			if (third !== undefined) {
+				if (third !== "--repo" || !fourth) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				repoDir = fourth;
+			}
+		} else if (third !== undefined) {
+			console.error(USAGE);
+			process.exit(2);
+		} else if (first.startsWith("-") || second.startsWith("-")) {
+			throw new Error("refusing option-like revision argument");
+		}
+		const diff = isFileMode
+			? await Bun.file(second).text()
+			: await gitDiff(first, second);
+		const zones = loadZones(zonesRoot(repoDir));
 		console.log(JSON.stringify(scanDiff(diff, zones), null, 2));
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));

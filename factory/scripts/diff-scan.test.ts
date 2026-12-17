@@ -653,4 +653,76 @@ describe("cli", () => {
 			await rm(root, { recursive: true, force: true });
 		}
 	});
+
+	test("--patch scans auth surfaces and .delivery/zones red zones from a frozen patch file", async () => {
+		const root = await mkdtemp(join(tmpdir(), "diff-scan-patch-"));
+		try {
+			await git(root, "init", "-q", "-b", "main");
+			await write(root, ".delivery/zones", "red src/payments\nyellow src/ui\n");
+			const patch = diffOf(
+				{
+					path: "src/auth/session.ts",
+					added: ["export const token = verifyJwt(raw);"],
+				},
+				{
+					path: "src/payments/charge.ts",
+					added: ["export const amount = 10;"],
+				},
+				{
+					path: "src/ui/button.tsx",
+					added: ["export const label = 'Pay';"],
+				},
+			);
+			const patchPath = join(root, ".review", "local", "snap", "diff.patch");
+			await write(root, ".review/local/snap/diff.patch", patch);
+
+			const proc = Bun.spawn(["bun", script, "--patch", patchPath], {
+				cwd: root,
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [out, err, code] = await Promise.all([
+				new Response(proc.stdout).text(),
+				new Response(proc.stderr).text(),
+				proc.exited,
+			]);
+			expect(code).toBe(0);
+			expect(err).toBe("");
+			const scan = JSON.parse(out);
+			expect(scan.surfaces).toContain("auth");
+			expect(scan.zones).toEqual({
+				red: [{ path: "src/payments/charge.ts", pattern: "src/payments" }],
+				yellow: [{ path: "src/ui/button.tsx", pattern: "src/ui" }],
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("--patch fails closed on a missing or malformed patch file", async () => {
+		const root = await mkdtemp(join(tmpdir(), "diff-scan-patch-bad-"));
+		try {
+			const missingProc = Bun.spawn(
+				["bun", script, "--patch", join(root, "missing.patch")],
+				{ cwd: root, stdout: "pipe", stderr: "pipe" },
+			);
+			expect(await missingProc.exited).toBe(1);
+
+			await write(root, "bad.patch", "@@ -1 +1 @@\n+oops\n");
+			const badProc = Bun.spawn(
+				["bun", script, "--patch", join(root, "bad.patch")],
+				{ cwd: root, stdout: "pipe", stderr: "pipe" },
+			);
+			const [out, err, code] = await Promise.all([
+				new Response(badProc.stdout).text(),
+				new Response(badProc.stderr).text(),
+				badProc.exited,
+			]);
+			expect(code).toBe(1);
+			expect(out).toBe("");
+			expect(err).toContain("diff line before any file header");
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });

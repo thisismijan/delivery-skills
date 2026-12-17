@@ -1485,3 +1485,249 @@ describe("review-fanout coverage", () => {
 		});
 	});
 });
+
+describe("patch mode (--patch)", () => {
+	const DIFF_SCAN = join(import.meta.dir, "diff-scan.ts");
+
+	function writePatch(work: string, name: string, content: string): string {
+		const path = join(work, name);
+		mkdirSync(dirname(path), { recursive: true });
+		writeFileSync(path, content);
+		return path;
+	}
+
+	const samplePatch = [
+		"diff --git a/src/a.ts b/src/a.ts",
+		"index 1111111..2222222 100644",
+		"--- a/src/a.ts",
+		"+++ b/src/a.ts",
+		"@@ -1,1 +1,2 @@",
+		"-export const a = 1;",
+		"+export const a = 2;",
+		"+export const extra = 3;",
+		"diff --git a/src/b.ts b/src/b.ts",
+		"new file mode 100644",
+		"index 0000000..3333333",
+		"--- /dev/null",
+		"+++ b/src/b.ts",
+		"@@ -0,0 +1,1 @@",
+		"+export const b = 1;",
+		"diff --git a/assets/logo.png b/assets/logo.png",
+		"new file mode 100644",
+		"Binary files /dev/null and b/assets/logo.png differ",
+		"diff --git a/openspec/changes/x/proposal.md b/openspec/changes/x/proposal.md",
+		"new file mode 100644",
+		"--- /dev/null",
+		"+++ b/openspec/changes/x/proposal.md",
+		"@@ -0,0 +1,2 @@",
+		"+# spec",
+		"+text",
+		"",
+	].join("\n");
+
+	test("measure --patch counts reviewable files and lines while excluding non-code prefixes", () => {
+		const work = scratch("review-patch-measure-");
+		const patchPath = writePatch(work, "diff.patch", samplePatch);
+		const run = fanout(work, "measure", "--patch", patchPath);
+		expect(run.code).toBe(0);
+		expect(JSON.parse(run.out)).toEqual({
+			changedFiles: 3,
+			changedLines: 5,
+			paths: ["src/a.ts", "src/b.ts", "assets/logo.png"],
+			excluded: ["openspec/changes/x/proposal.md"],
+		});
+	});
+
+	test("paths --patch lists text paths separately from binaries and excludes non-code prefixes", () => {
+		const work = scratch("review-patch-paths-");
+		const patchPath = writePatch(work, "diff.patch", samplePatch);
+		const run = fanout(work, "paths", "--patch", patchPath);
+		expect(run.code).toBe(0);
+		expect(JSON.parse(run.out)).toEqual({
+			paths: ["src/a.ts", "src/b.ts"],
+			binary: ["assets/logo.png"],
+			carried: [],
+		});
+	});
+
+	test("coverage --patch enforces Examined files: lists and focused passes against the frozen patch", () => {
+		const work = scratch("review-patch-coverage-");
+		const patchPath = writePatch(work, "diff.patch", samplePatch);
+		const inputPath = join(work, "lens-coverage-input.json");
+		const outPath = join(work, "lens-coverage.json");
+
+		writeFileSync(
+			inputPath,
+			JSON.stringify(fullInput([report(CS, "src/a.ts"), report(TS)])),
+		);
+		const first = fanout(
+			work,
+			"coverage",
+			"--patch",
+			patchPath,
+			inputPath,
+			outPath,
+		);
+		expect(first.code).toBe(0);
+		const firstResult = JSON.parse(first.out);
+		expect(firstResult).toMatchObject({
+			status: "checked",
+			scope: "full",
+			from: "patch",
+			checkedFiles: 2,
+			binary: ["assets/logo.png"],
+			needsFocusedPass: ["src/b.ts"],
+			stillUnexamined: ["src/b.ts"],
+		});
+		expect(firstResult.head).toMatch(/^sha256:[0-9a-f]{64}$/);
+
+		// Focused pass completes coverage for src/b.ts against the same patch
+		writeFileSync(
+			inputPath,
+			JSON.stringify(
+				fullInput(
+					[report(CS, "src/a.ts"), report(TS)],
+					[returned("src/b.ts", "src/b.ts")],
+				),
+			),
+		);
+		const second = fanout(
+			work,
+			"coverage",
+			"--patch",
+			patchPath,
+			inputPath,
+			outPath,
+		);
+		expect(second.code).toBe(0);
+		expect(JSON.parse(second.out)).toMatchObject({
+			needsFocusedPass: [],
+			stillUnexamined: [],
+		});
+
+		// A different patch fails closed against the earlier artifact
+		const otherPatch = writePatch(
+			work,
+			"other.patch",
+			[
+				"diff --git a/src/a.ts b/src/a.ts",
+				"--- a/src/a.ts",
+				"+++ b/src/a.ts",
+				"@@ -1,1 +1,1 @@",
+				"-a",
+				"+changed",
+				"",
+			].join("\n"),
+		);
+		const mismatched = fanout(
+			work,
+			"coverage",
+			"--patch",
+			otherPatch,
+			inputPath,
+			outPath,
+		);
+		expect(mismatched.code).toBe(1);
+	});
+
+	test("a 1-line local patch touching an auth surface or a .delivery/zones red zone selects all four lenses", () => {
+		const repo = gitRepo();
+		repo.commit({ "README.md": "hello\n" });
+		mkdirSync(join(repo.root, ".delivery"), { recursive: true });
+		writeFileSync(join(repo.root, ".delivery", "zones"), "red src/payments\n");
+
+		const authPatch = writePatch(
+			repo.root,
+			".review/local/auth/diff.patch",
+			[
+				"diff --git a/src/auth/guard.ts b/src/auth/guard.ts",
+				"--- a/src/auth/guard.ts",
+				"+++ b/src/auth/guard.ts",
+				"@@ -1,1 +1,1 @@",
+				"-export const ok = false;",
+				"+export const ok = true;",
+				"",
+			].join("\n"),
+		);
+		const authScanProc = Bun.spawnSync(
+			["bun", DIFF_SCAN, "--patch", authPatch],
+			{ cwd: repo.root, stdout: "pipe", stderr: "pipe" },
+		);
+		expect(authScanProc.exitCode).toBe(0);
+		const authScan = JSON.parse(authScanProc.stdout.toString());
+		expect(authScan.surfaces).toContain("auth");
+
+		const authMeasure = JSON.parse(
+			fanout(repo.root, "measure", "--patch", authPatch).out,
+		);
+		const authPlan = planReviewFanout({
+			changedFiles: authMeasure.changedFiles,
+			changedLines: authMeasure.changedLines,
+			reversible: true,
+			classificationComplete: true,
+			surfaces: authScan.surfaces,
+			redZones: authScan.zones?.red.map((z: { path: string }) => z.path) ?? [],
+		});
+		expect(authPlan.mode).toBe("full");
+		expect(authPlan.lenses).toEqual([...REVIEW_LENSES]);
+
+		const redPatch = writePatch(
+			repo.root,
+			".review/local/red/diff.patch",
+			[
+				"diff --git a/src/payments/ledger.ts b/src/payments/ledger.ts",
+				"--- a/src/payments/ledger.ts",
+				"+++ b/src/payments/ledger.ts",
+				"@@ -1,1 +1,1 @@",
+				"-export const fee = 1;",
+				"+export const fee = 2;",
+				"",
+			].join("\n"),
+		);
+		const redScanProc = Bun.spawnSync(["bun", DIFF_SCAN, "--patch", redPatch], {
+			cwd: repo.root,
+			stdout: "pipe",
+			stderr: "pipe",
+		});
+		expect(redScanProc.exitCode).toBe(0);
+		const redScan = JSON.parse(redScanProc.stdout.toString());
+		expect(redScan.zones?.red).toEqual([
+			{ path: "src/payments/ledger.ts", pattern: "src/payments" },
+		]);
+
+		const redMeasure = JSON.parse(
+			fanout(repo.root, "measure", "--patch", redPatch).out,
+		);
+		const redPlan = planReviewFanout({
+			changedFiles: redMeasure.changedFiles,
+			changedLines: redMeasure.changedLines,
+			reversible: true,
+			classificationComplete: true,
+			surfaces: redScan.surfaces,
+			redZones: redScan.zones?.red.map((z: { path: string }) => z.path) ?? [],
+		});
+		expect(redPlan.mode).toBe("full");
+		expect(redPlan.lenses).toEqual([...REVIEW_LENSES]);
+	});
+
+	test("measure, paths, and coverage --patch fail closed on missing or malformed patch files", () => {
+		const work = scratch("review-patch-bad-");
+		const missing = join(work, "missing.patch");
+		const bad = writePatch(work, "bad.patch", "@@ -1 +1 @@\n+oops\n");
+		const inputPath = join(work, "input.json");
+		const outPath = join(work, "coverage.json");
+		writeFileSync(
+			inputPath,
+			JSON.stringify(fullInput([report(CS), report(TS)])),
+		);
+
+		for (const target of [missing, bad]) {
+			expect(fanout(work, "measure", "--patch", target).code).toBe(1);
+			expect(fanout(work, "paths", "--patch", target).code).toBe(1);
+			expect(
+				fanout(work, "coverage", "--patch", target, inputPath, outPath).code,
+			).toBe(1);
+			expect(existsSync(outPath)).toBe(false);
+		}
+	});
+});
