@@ -12,7 +12,11 @@ import {
 	pinnedBunOffPath,
 	samePath,
 } from "./binary-probe";
-import { bunRuntimeDetail, expectedBunVersion } from "./bun-runtime";
+import {
+	bunRuntimeDetail,
+	expectedBunVersion,
+	isCompatibleBunVersion,
+} from "./bun-runtime";
 import {
 	AGENT_SUMMARY_PRELOAD_RELATIVE,
 	claudeSettingsCarryPreload,
@@ -344,7 +348,7 @@ export function remoteProviderDoctorChecks(
 					),
 				);
 			} else {
-				const credentials = credentialState(name, env);
+				const credentials = credentialState(name, env, { which });
 				const label = `${providerLabel(name)} credential`;
 				checks.push(
 					credentials.ready
@@ -788,6 +792,18 @@ export async function constitutionSkewDoctorCheck(options: {
 	return setup("Constitution skew", details.join("; "));
 }
 
+export function legacyTokenMigrationDoctorCheck(
+	home: string,
+): DoctorCheck | null {
+	if (!home) return null;
+	const legacyPath = join(home, "token");
+	if (!existsSync(legacyPath)) return null;
+	return setup(
+		"Legacy token file",
+		`found legacy ${legacyPath}, which is no longer shared by GitHub and GitLab; move it to ~/github-token or ~/gitlab-token (or set GITHUB_TOKEN / GITLAB_TOKEN) and remove ~/token`,
+	);
+}
+
 export async function runDoctor(options: {
 	factoryRoot: string;
 	cwd: string;
@@ -796,6 +812,7 @@ export async function runDoctor(options: {
 	home?: string;
 	interactive?: boolean;
 	runningBunPath?: string;
+	bunVersion?: string;
 	isExecutable?: (path: string) => boolean;
 	versionOf?: (path: string) => string | null;
 }): Promise<DoctorReport> {
@@ -804,6 +821,7 @@ export async function runDoctor(options: {
 	const home = options.home ?? (env.HOME?.trim() || homedir());
 	const interactive = options.interactive ?? Boolean(process.stdout.isTTY);
 	const runningBunPath = options.runningBunPath ?? process.execPath;
+	const runningBunVersion = options.bunVersion ?? Bun.version;
 	const probeContext = {
 		env,
 		home,
@@ -826,26 +844,31 @@ export async function runDoctor(options: {
 	const versionOf = options.versionOf ?? defaultVersionOf;
 	const runningOnPath =
 		pathBun !== null &&
-		(samePath(pathBun, runningBunPath) || versionOf(pathBun) === Bun.version);
+		(samePath(pathBun, runningBunPath) ||
+			versionOf(pathBun) === runningBunVersion);
 	const guiLaunched = isGuiLaunchedHost(
 		env,
 		home,
 		interactive,
 		pathBun !== null,
 	);
-	const bun = bunRuntimeDetail(expectedBun, Bun.version, {
+	const bun = bunRuntimeDetail(expectedBun, runningBunVersion, {
 		guiLaunched,
 		installDir: bunInstallDir(env, home),
 		runningOnPath,
 		runningPath: runningBunPath,
 		pathBun: runningOnPath ? null : pathBun,
 		pinnedOffPath:
-			guiLaunched && expectedBun && Bun.version !== expectedBun
-				? pinnedBunOffPath(expectedBun, probeContext)
+			guiLaunched &&
+			expectedBun &&
+			!isCompatibleBunVersion(expectedBun, runningBunVersion)
+				? pinnedBunOffPath(expectedBun, probeContext, (found) =>
+						isCompatibleBunVersion(expectedBun, found),
+					)
 				: null,
 	});
 	checks.push(
-		bun.exact
+		bun.compatible
 			? ready("Bun runtime", bun.detail, true)
 			: setup("Bun runtime", bun.detail, !bun.present),
 	);
@@ -1030,6 +1053,8 @@ export async function runDoctor(options: {
 			runningOnPath ? undefined : dirname(runningBunPath),
 		),
 	);
+	const legacyToken = legacyTokenMigrationDoctorCheck(home);
+	if (legacyToken) checks.push(legacyToken);
 	checks.push(openspecDoctorCheck(which, probe));
 
 	for (const name of [

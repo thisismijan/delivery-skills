@@ -10,8 +10,10 @@ import {
 	doctorReadiness,
 	formatDoctorReport,
 	formatDoctorVerdict,
+	legacyTokenMigrationDoctorCheck,
 	mutationGuardDoctorCheck,
 	remoteProviderDoctorChecks,
+	runDoctor,
 	sessionToolDoctorChecks,
 	usageReadDoctorCheck,
 	workItemDoctorCheck,
@@ -812,5 +814,144 @@ test("usage.read doctor check reports ready when store is readable and non-block
 		});
 	} finally {
 		await rm(root, { recursive: true, force: true });
+	}
+});
+
+async function doctorSandbox(packageManager = "bun@1.4.2") {
+	const root = await mkdtemp(join(tmpdir(), "doctor-semver-"));
+	const home = join(root, "home");
+	const factory = join(root, "factory");
+	const repo = join(root, "repo");
+	const packRoot = join(import.meta.dir, "..", "..");
+	await mkdir(home, { recursive: true });
+	await mkdir(join(factory, "node_modules", "zod"), { recursive: true });
+	await mkdir(join(root, "skills", "delivery"), { recursive: true });
+	await mkdir(repo, { recursive: true });
+	await writeFile(
+		join(factory, "package.json"),
+		JSON.stringify({ name: "test", packageManager }),
+	);
+	await writeFile(
+		join(factory, "model-catalogue.json"),
+		await Bun.file(join(packRoot, "factory", "model-catalogue.json")).text(),
+	);
+	for (const name of ["SDLC-CONSTITUTION.md", "sdlc-constitution.json"]) {
+		await writeFile(
+			join(root, "skills", "delivery", name),
+			await Bun.file(join(packRoot, "skills", "delivery", name)).text(),
+		);
+	}
+	await writeFile(join(factory, ".mutation-guard-enforced"), "verified\n");
+	const runtime = overlayRuntimeManifest(
+		defaultRuntimeManifest(true),
+		parseRuntimeManifest({
+			version: 1,
+			capabilities: {
+				"mutation.guard": {
+					available: true,
+					mode: "native",
+					enforcement: "enforced",
+					invocation: "verified-hook",
+				},
+			},
+		}),
+	);
+	await writeFile(
+		join(factory, "runtime-manifest.json"),
+		JSON.stringify(runtime),
+	);
+	expect(await Bun.spawn(["git", "init", "-q", repo]).exited).toBe(0);
+	return { root, home, factory, repo };
+}
+
+test("newer compatible minor or patch Bun version passes doctor as Ready without blocking fullLifecycleReady", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	try {
+		for (const found of ["1.4.5", "1.6.0"]) {
+			const result = await runDoctor({
+				factoryRoot: box.factory,
+				cwd: box.repo,
+				env: { HOME: box.home, PATH: "/usr/bin:/bin" },
+				home: box.home,
+				interactive: true,
+				which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+				runningBunPath: "/usr/bin/bun",
+				bunVersion: found,
+			});
+			const bunCheck = result.checks.find((c) => c.name === "Bun runtime");
+			expect(bunCheck).toMatchObject({
+				category: "Ready now",
+				ok: true,
+			});
+			expect(bunCheck?.detail).toContain(found);
+			expect(result.fullLifecycleReady).toBe(true);
+		}
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("older or next-major Bun version fails closed in doctor as Needs setup with the exact install command", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	try {
+		for (const found of ["1.4.1", "2.0.0"]) {
+			const result = await runDoctor({
+				factoryRoot: box.factory,
+				cwd: box.repo,
+				env: { HOME: box.home, PATH: "/usr/bin:/bin" },
+				home: box.home,
+				interactive: true,
+				which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+				runningBunPath: "/usr/bin/bun",
+				bunVersion: found,
+			});
+			const bunCheck = result.checks.find((c) => c.name === "Bun runtime");
+			expect(bunCheck).toMatchObject({
+				category: "Needs setup",
+				ok: false,
+			});
+			expect(bunCheck?.detail).toContain(
+				'curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.2"',
+			);
+			expect(result.fullLifecycleReady).toBe(false);
+		}
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("doctor emits a non-secret migration notice when legacy ~/token exists", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	const secret = "glpat-super-secret-legacy-value";
+	try {
+		expect(legacyTokenMigrationDoctorCheck(box.home)).toBeNull();
+		await writeFile(join(box.home, "token"), `${secret}\n`);
+		const direct = legacyTokenMigrationDoctorCheck(box.home);
+		expect(direct).toMatchObject({
+			category: "Needs setup",
+			name: "Legacy token file",
+			ok: false,
+			required: false,
+		});
+		expect(direct?.detail).toContain("~/github-token");
+		expect(direct?.detail).toContain("~/gitlab-token");
+		expect(direct?.detail).not.toContain(secret);
+
+		const result = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: { HOME: box.home, PATH: "/usr/bin:/bin" },
+			home: box.home,
+			interactive: true,
+			which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+			runningBunPath: "/usr/bin/bun",
+		});
+		const output = formatDoctorReport(result);
+		expect(output).toContain("Legacy token file");
+		expect(output).toContain("~/github-token");
+		expect(output).toContain("~/gitlab-token");
+		expect(output).not.toContain(secret);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
 	}
 });

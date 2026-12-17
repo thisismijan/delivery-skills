@@ -11,12 +11,13 @@ adapter directory.
 | [`codex`](codex/README.md) | `adapters/codex/install.sh` | Enforced after setup verifies `hooks.json` (`PreToolUse`) and you trust it in `/hooks`. |
 | [`claude-desktop`](claude-desktop/README.md) | `adapters/claude-desktop/install.sh` | Read-only profile when no local Code hook file exists, with no daemon or preload step. Enforced after setup verifies the denial hook in the local Code hook file. |
 
-The Cursor, Claude Code, Claude Desktop, and Codex wrappers currently also pass `--provider gitlab` as a
-convenience. That is not the only supported stack. Extra arguments are
-forwarded to `install.sh`, so you can add another provider or replace GitLab:
+Host wrappers install the generic pack (`local-files` ready immediately) by
+default without forcing a remote forge provider. Extra arguments are forwarded
+to `install.sh`, so you can add any provider overlay explicitly:
 
 ```bash
 bash adapters/cursor/install.sh --provider github
+bash adapters/cursor/install.sh --provider gitlab
 bash adapters/cursor/install.sh --provider github --provider jira
 ```
 

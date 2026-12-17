@@ -99,7 +99,7 @@ export function gitlabTokenSource(
 ): string {
 	if (env.GITLAB_TOKEN?.trim()) return "GITLAB_TOKEN";
 	if (env.GL_TOKEN_FILE?.trim()) return "the file in GL_TOKEN_FILE";
-	return "~/token";
+	return "~/gitlab-token";
 }
 
 // GitLab answers 404, not 403, when a token cannot read a private project, so a missing merge
@@ -123,9 +123,11 @@ export async function resolveGitLabToken(
 	if (envToken) return envToken;
 	const tokenFile =
 		deps.env.GL_TOKEN_FILE?.trim() ||
-		(deps.env.HOME ? join(deps.env.HOME, "token") : "");
+		(deps.env.HOME ? join(deps.env.HOME, "gitlab-token") : "");
 	if (!tokenFile || !deps.fileExists(tokenFile)) {
-		fail("Set GITLAB_TOKEN, GL_TOKEN_FILE, or ~/token for GitLab access.");
+		fail(
+			"Set GITLAB_TOKEN, GL_TOKEN_FILE, or ~/gitlab-token for GitLab access.",
+		);
 	}
 	const raw = await deps.readFile(tokenFile).catch(() => {
 		fail("Could not read the GitLab token file.");

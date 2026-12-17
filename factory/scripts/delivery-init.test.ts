@@ -1,14 +1,19 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	detectOriginRemoteHint,
 	formatInitHandoff,
 	initializeTargetRepository,
 	withDeliveryIgnores,
 } from "./delivery-init";
 import { doctorReadiness } from "./doctor";
-import { defaultRuntimeManifest } from "./runtime-manifest";
+import {
+	defaultRuntimeManifest,
+	overlayRuntimeManifest,
+	parseRuntimeManifest,
+} from "./runtime-manifest";
 
 test("delivery ignore entries are idempotent", () => {
 	const once = withDeliveryIgnores("node_modules/\n");
@@ -108,4 +113,154 @@ test("init handoff reprints only unresolved doctor checks", () => {
 	expect(output).toContain("/delivery help");
 	expect(output).not.toContain("READY NOW");
 	expect(output).not.toContain("HUMAN-OWNED");
+});
+
+async function initSandbox(options?: {
+	remoteUrl?: string;
+	withGitHubTracker?: boolean;
+}) {
+	const root = await mkdtemp(join(tmpdir(), "delivery-init-quick-"));
+	const factory = join(root, "factory");
+	const repo = join(root, "repo");
+	const packRoot = join(import.meta.dir, "..", "..");
+	await mkdir(join(factory, "node_modules", "zod"), { recursive: true });
+	await mkdir(join(root, "skills", "delivery"), { recursive: true });
+	await mkdir(repo, { recursive: true });
+	await writeFile(
+		join(factory, "package.json"),
+		await Bun.file(join(packRoot, "factory", "package.json")).text(),
+	);
+	await writeFile(
+		join(factory, "model-catalogue.json"),
+		await Bun.file(join(packRoot, "factory", "model-catalogue.json")).text(),
+	);
+	for (const name of ["SDLC-CONSTITUTION.md", "sdlc-constitution.json"]) {
+		await writeFile(
+			join(root, "skills", "delivery", name),
+			await Bun.file(join(packRoot, "skills", "delivery", name)).text(),
+		);
+	}
+	const runtime = options?.withGitHubTracker
+		? overlayRuntimeManifest(
+				defaultRuntimeManifest(true),
+				parseRuntimeManifest({
+					version: 1,
+					capabilities: {
+						"tracker.item": {
+							available: true,
+							mode: "adapter",
+							invocation: "exec:/bin/github-tracker",
+							provider: "github",
+						},
+					},
+				}),
+			)
+		: defaultRuntimeManifest(true);
+	await writeFile(
+		join(factory, "runtime-manifest.json"),
+		JSON.stringify(runtime),
+	);
+	expect(await Bun.spawn(["git", "init", "-q", repo]).exited).toBe(0);
+	if (options?.remoteUrl) {
+		expect(
+			await Bun.spawn([
+				"git",
+				"-C",
+				repo,
+				"remote",
+				"add",
+				"origin",
+				options.remoteUrl,
+			]).exited,
+		).toBe(0);
+	}
+	return { root, factory, repo };
+}
+
+test("detectOriginRemoteHint parses GitHub and GitLab origins without mutating anything", async () => {
+	const box = await initSandbox({
+		remoteUrl: "https://github.com/acme/widget.git",
+	});
+	try {
+		expect(await detectOriginRemoteHint(box.repo)).toEqual({
+			providerId: "github",
+			host: "github.com",
+		});
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("quick init still requires explicit work-item confirmation and emits a non-authoritative remote hint", async () => {
+	const box = await initSandbox({
+		remoteUrl: "git@github.com:acme/widget.git",
+		withGitHubTracker: true,
+	});
+	try {
+		const proc = Bun.spawn(
+			["bun", join(import.meta.dir, "delivery-init.ts"), "--quick"],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode).not.toBe(0);
+		expect(`${stdout}\n${stderr}`).toContain("local-files");
+		expect(`${stdout}\n${stderr}`).toContain("(detected remote)");
+		expect(`${stdout}\n${stderr}`).toContain("--work-items");
+		expect(
+			await Bun.file(join(box.repo, ".delivery", "work-items.json")).exists(),
+		).toBe(false);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("quick init with explicit work-item choice completes in one step and skips optional setup", async () => {
+	const box = await initSandbox();
+	try {
+		const proc = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--quick",
+				"--work-items",
+				"local-files",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(await readFile(join(box.repo, ".gitignore"), "utf8")).toContain(
+			".delivery/\n.review/\n",
+		);
+		expect(
+			JSON.parse(
+				await readFile(join(box.repo, ".delivery", "work-items.json"), "utf8"),
+			),
+		).toMatchObject({
+			provider: { id: "local-files", kind: "local-files" },
+			confirmed: true,
+		});
+		expect(stdout).toContain("Skipped optional setup");
+		expect(stdout).toContain("/delivery init");
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
 });

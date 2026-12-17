@@ -72,22 +72,79 @@ function unknownAdvertisedCapabilities(provider: ProviderManifest): string[] {
 	];
 }
 
+export interface CredentialProbeOptions {
+	which?: (name: string) => string | null;
+	cliAuthenticated?: (
+		cli: "gh" | "glab",
+		env: Record<string, string | undefined>,
+	) => boolean;
+}
+
+const CLI_AUTH_TIMEOUT_MS = 2000;
+
+function cliAuthEnv(
+	env: Record<string, string | undefined>,
+): Record<string, string> {
+	const clean: Record<string, string> = {};
+	for (const [key, value] of Object.entries(env)) {
+		if (value !== undefined) clean[key] = value;
+	}
+	const home = env.HOME?.trim();
+	if (home) {
+		if (!clean.XDG_CONFIG_HOME) clean.XDG_CONFIG_HOME = join(home, ".config");
+		if (!clean.GH_CONFIG_DIR) clean.GH_CONFIG_DIR = join(home, ".config", "gh");
+		if (!clean.GLAB_CONFIG_DIR) {
+			clean.GLAB_CONFIG_DIR = join(home, ".config", "glab-cli");
+		}
+	}
+	return clean;
+}
+
+function defaultCliAuthenticated(
+	cli: "gh" | "glab",
+	env: Record<string, string | undefined>,
+	which?: (name: string) => string | null,
+): boolean {
+	if (!which && !env.PATH?.trim()) return false;
+	const binary = which ? which(cli) : Bun.which(cli, { PATH: env.PATH ?? "" });
+	if (!binary) return false;
+	try {
+		const result = Bun.spawnSync([binary, "auth", "status"], {
+			env: cliAuthEnv(env),
+			stdout: "ignore",
+			stderr: "ignore",
+			timeout: CLI_AUTH_TIMEOUT_MS,
+		});
+		return result.exitCode === 0;
+	} catch {
+		return false;
+	}
+}
+
 export function gitlabCredentialPresent(
 	env: Record<string, string | undefined>,
+	options?: CredentialProbeOptions,
 ): boolean {
 	if (env.GITLAB_TOKEN?.trim()) return true;
 	if (env.GL_TOKEN_FILE && existsSync(env.GL_TOKEN_FILE)) return true;
 	const home = env.HOME;
-	return Boolean(home && existsSync(join(home, "token")));
+	if (home && existsSync(join(home, "gitlab-token"))) return true;
+	return options?.cliAuthenticated
+		? options.cliAuthenticated("glab", env)
+		: defaultCliAuthenticated("glab", env, options?.which);
 }
 
 export function githubCredentialPresent(
 	env: Record<string, string | undefined>,
+	options?: CredentialProbeOptions,
 ): boolean {
 	if (env.GITHUB_TOKEN?.trim() || env.GH_TOKEN?.trim()) return true;
 	if (env.GH_TOKEN_FILE && existsSync(env.GH_TOKEN_FILE)) return true;
 	const home = env.HOME;
-	return Boolean(home && existsSync(join(home, "token")));
+	if (home && existsSync(join(home, "github-token"))) return true;
+	return options?.cliAuthenticated
+		? options.cliAuthenticated("gh", env)
+		: defaultCliAuthenticated("gh", env, options?.which);
 }
 
 // Settings a repository must record (delivery init --setting key=value) before a remote work-item
@@ -146,24 +203,27 @@ export function toolsForProvider(
 export function credentialState(
 	name: string,
 	env: Record<string, string | undefined>,
+	options?: CredentialProbeOptions,
 ): { ready: boolean; reasons: string[] } {
 	if (name === "gitlab") {
-		const ready = gitlabCredentialPresent(env);
-		return {
-			ready,
-			reasons: ready
-				? []
-				: ["set GITLAB_TOKEN, GL_TOKEN_FILE, or ~/token for GitLab access"],
-		};
-	}
-	if (name === "github") {
-		const ready = githubCredentialPresent(env);
+		const ready = gitlabCredentialPresent(env, options);
 		return {
 			ready,
 			reasons: ready
 				? []
 				: [
-						"set GITHUB_TOKEN, GH_TOKEN, GH_TOKEN_FILE, or ~/token for GitHub access",
+						"set GITLAB_TOKEN, GL_TOKEN_FILE, ~/gitlab-token, or authenticate with glab auth login for GitLab access",
+					],
+		};
+	}
+	if (name === "github") {
+		const ready = githubCredentialPresent(env, options);
+		return {
+			ready,
+			reasons: ready
+				? []
+				: [
+						"set GITHUB_TOKEN, GH_TOKEN, GH_TOKEN_FILE, ~/github-token, or authenticate with gh auth login for GitHub access",
 					],
 		};
 	}
@@ -243,7 +303,7 @@ export function evaluateProvider(
 	const bunReady = Boolean(which("bun"));
 	if (!bunReady) reasons.push("bun is not on PATH");
 
-	const credentials = credentialState(provider.name, env);
+	const credentials = credentialState(provider.name, env, { which });
 	reasons.push(...credentials.reasons);
 
 	const needed = [

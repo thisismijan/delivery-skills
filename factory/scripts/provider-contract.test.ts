@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { evaluateProvider } from "./provider-contract";
+import {
+	credentialState,
+	evaluateProvider,
+	githubCredentialPresent,
+	gitlabCredentialPresent,
+} from "./provider-contract";
 
 const gitlab = {
 	name: "gitlab",
@@ -412,6 +417,68 @@ test("OpenSpec readiness follows the installed CLI without inventing a runtime c
 		);
 		expect(openspec.ready).toBe(true);
 		expect(openspec.runtime.capabilities).toEqual({});
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("legacy ~/token does not satisfy either GitHub or GitLab credentials and dedicated files isolate them", async () => {
+	const home = await mkdtemp(join(tmpdir(), "provider-contract-tokens-"));
+	try {
+		await writeFile(join(home, "token"), "ambiguous-secret\n");
+		expect(githubCredentialPresent({ HOME: home })).toBe(false);
+		expect(gitlabCredentialPresent({ HOME: home })).toBe(false);
+
+		const ghMissing = credentialState("github", { HOME: home });
+		expect(ghMissing.ready).toBe(false);
+		expect(ghMissing.reasons.join("\n")).toContain("~/github-token");
+		expect(ghMissing.reasons.join("\n")).not.toContain("~/token");
+
+		const glMissing = credentialState("gitlab", { HOME: home });
+		expect(glMissing.ready).toBe(false);
+		expect(glMissing.reasons.join("\n")).toContain("~/gitlab-token");
+		expect(glMissing.reasons.join("\n")).not.toContain("~/token");
+
+		await writeFile(join(home, "github-token"), "gh-only\n");
+		expect(githubCredentialPresent({ HOME: home })).toBe(true);
+		expect(gitlabCredentialPresent({ HOME: home })).toBe(false);
+
+		await writeFile(join(home, "gitlab-token"), "gl-only\n");
+		expect(githubCredentialPresent({ HOME: home })).toBe(true);
+		expect(gitlabCredentialPresent({ HOME: home })).toBe(true);
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
+
+test("authenticated gh and glab CLI sessions satisfy credential detection without leaking secrets", async () => {
+	const root = await mkdtemp(join(tmpdir(), "provider-contract-cli-auth-"));
+	try {
+		const bin = join(root, "bin");
+		await mkdir(bin, { recursive: true });
+		const gh = join(bin, "gh");
+		const glab = join(bin, "glab");
+		await writeFile(
+			gh,
+			'#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi\nexit 1\n',
+		);
+		await writeFile(
+			glab,
+			'#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 1; fi\nexit 1\n',
+		);
+		await chmod(gh, 0o755);
+		await chmod(glab, 0o755);
+		const env = { HOME: root, PATH: bin };
+		const which = (name: string) =>
+			name === "gh" ? gh : name === "glab" ? glab : null;
+		expect(githubCredentialPresent(env, { which })).toBe(true);
+		expect(gitlabCredentialPresent(env, { which })).toBe(false);
+
+		await writeFile(
+			glab,
+			'#!/bin/sh\nif [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi\nexit 1\n',
+		);
+		expect(gitlabCredentialPresent(env, { which })).toBe(true);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}

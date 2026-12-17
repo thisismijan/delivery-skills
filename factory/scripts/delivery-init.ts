@@ -89,32 +89,110 @@ export async function initializeTargetRepository(
 	return root;
 }
 
+export interface OriginRemoteHint {
+	providerId: "github" | "gitlab";
+	host: string;
+}
+
+export function parseOriginRemoteHint(
+	remoteUrl: string,
+): OriginRemoteHint | null {
+	const trimmed = remoteUrl.trim();
+	if (!trimmed) return null;
+	let host = "";
+	try {
+		if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+			host = new URL(trimmed).hostname.toLowerCase();
+		} else {
+			const scp = trimmed.match(/^(?:[^@]+@)?([^:/]+):/);
+			host = (scp?.[1] ?? "").toLowerCase();
+		}
+	} catch {
+		return null;
+	}
+	if (!host) return null;
+	if (
+		host === "github.com" ||
+		host.endsWith(".github.com") ||
+		host.includes("github")
+	) {
+		return { providerId: "github", host };
+	}
+	if (
+		host === "gitlab.com" ||
+		host.endsWith(".gitlab.com") ||
+		host.includes("gitlab")
+	) {
+		return { providerId: "gitlab", host };
+	}
+	return null;
+}
+
+export async function detectOriginRemoteHint(
+	repositoryRootPath: string,
+): Promise<OriginRemoteHint | null> {
+	const proc = Bun.spawn(safeGitArgv(["remote", "get-url", "origin"]), {
+		cwd: repositoryRootPath,
+		stdout: "pipe",
+		stderr: "ignore",
+	});
+	const [stdout, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		proc.exited,
+	]);
+	if (code !== 0) return null;
+	return parseOriginRemoteHint(stdout);
+}
+
 export function formatInitHandoff(options: {
 	root: string;
 	selection: WorkItemSelectionStatus;
 	runtime: RuntimeManifest;
 	doctor: DoctorReport;
 	mcpProviders?: readonly string[];
+	quick?: boolean;
+	remoteHint?: OriginRemoteHint | null;
 }): string {
 	const unresolved = formatDoctorReport(options.doctor, {
 		onlyUnresolved: true,
 	});
+	const available = workItemOptions(options.runtime, options.mcpProviders);
+	const hint = options.remoteHint ?? null;
+	const hintMatched =
+		hint !== null && available.some((option) => option.id === hint.providerId);
+	const header =
+		options.quick && options.selection.state === "ready"
+			? `Target repository initialized (quick): ${options.root}`
+			: `Target repository initialized: ${options.root}`;
 	return [
 		unresolved,
 		"",
-		`Target repository initialized: ${options.root}`,
+		header,
 		options.selection.state === "ready" && options.selection.selection
 			? `Work-item provider: ${describeSelection(options.selection.selection)}`
 			: "Work-item provider confirmation required:",
 		...(options.selection.state === "ready"
-			? []
-			: workItemOptions(options.runtime, options.mcpProviders).map(
-					(option) => `  ${option.id}: ${option.label}`,
-				)),
-		...(options.selection.state === "ready"
-			? []
+			? options.quick
+				? [
+						"Skipped optional setup (placement settings, board map, worktree files, sandbox). Run /delivery init later to configure them.",
+					]
+				: []
 			: [
-					"Run again with --work-items <provider-id> after confirming the choice.",
+					...available.map((option) => {
+						const tag =
+							hint && option.id === hint.providerId ? " (detected remote)" : "";
+						return `  ${option.id}: ${option.label}${tag}`;
+					}),
+					...(hint
+						? [
+								hintMatched
+									? `Remote hint (not auto-selected): origin points to ${hint.providerId} (${hint.host}).`
+									: `Remote hint (not auto-selected): origin points to ${hint.providerId} (${hint.host}); install --provider ${hint.providerId} to enable it, or confirm local-files.`,
+							]
+						: []),
+					options.quick
+						? "Run again with --quick --work-items <provider-id> after confirming the choice."
+						: "Run again with --work-items <provider-id> after confirming the choice.",
 				]),
 		"First commands:",
 		"  /delivery help",
@@ -126,6 +204,7 @@ export function formatInitHandoff(options: {
 if (import.meta.main) {
 	try {
 		const args = process.argv.slice(2);
+		const quick = args.includes("--quick");
 		const providerIndex = args.indexOf("--work-items");
 		const providerId = providerIndex >= 0 ? args[providerIndex + 1] : undefined;
 		if (providerIndex >= 0 && !providerId) {
@@ -136,17 +215,23 @@ if (import.meta.main) {
 		const runtime = await loadRuntimeManifest(
 			join(factoryRoot, "runtime-manifest.json"),
 		);
-		const root = await initializeTargetRepository(
-			process.cwd(),
-			providerId
-				? {
-						providerId,
-						runtime,
-						replace: args.includes("--replace"),
-						settings: parseSettingArguments(args),
-					}
-				: undefined,
-		);
+		const repoRoot = await repositoryRoot(process.cwd());
+		const currentSelection = await workItemSelectionStatus(repoRoot, runtime);
+		const remoteHint = quick ? await detectOriginRemoteHint(repoRoot) : null;
+		const root =
+			quick && !providerId && currentSelection.state !== "ready"
+				? repoRoot
+				: await initializeTargetRepository(
+						process.cwd(),
+						providerId
+							? {
+									providerId,
+									runtime,
+									replace: args.includes("--replace"),
+									settings: parseSettingArguments(args),
+								}
+							: undefined,
+					);
 		const selection = await workItemSelectionStatus(root, runtime);
 		const doctor = await runDoctor({
 			factoryRoot,
@@ -163,6 +248,8 @@ if (import.meta.main) {
 						await loadMcpInventory(root, resolveHostId({ runtime })),
 					),
 				),
+				quick,
+				remoteHint,
 			}),
 		);
 		process.exit(doctor.readOnlyReady && selection.state === "ready" ? 0 : 1);

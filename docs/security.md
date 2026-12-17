@@ -97,8 +97,8 @@ blocks merge, close, force-push, and tracker writes for every caller regardless.
 
 | Provider | Sources (never argv) |
 |----------|----------------------|
-| GitHub | `GITHUB_TOKEN`, `GH_TOKEN`, `GH_TOKEN_FILE`, `~/token` |
-| GitLab | `GITLAB_TOKEN`, `GL_TOKEN_FILE`, `~/token` |
+| GitHub | `GITHUB_TOKEN`, `GH_TOKEN`, `GH_TOKEN_FILE`, `~/github-token`, or authenticated `gh auth status` |
+| GitLab | `GITLAB_TOKEN`, `GL_TOKEN_FILE`, `~/gitlab-token`, or authenticated `glab auth status` |
 | Jira Cloud | `JIRA_EMAIL` + `JIRA_API_TOKEN` or `JIRA_TOKEN`, or `JIRA_TOKEN_FILE`, or `~/jira-token` |
 
 Restrict token files to the operator (`chmod 600`). Least privilege:

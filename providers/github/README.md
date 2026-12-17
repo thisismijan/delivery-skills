@@ -14,8 +14,8 @@ Add that bin directory to `PATH`. Mix with Jira by repeating `--provider`:
 ./install.sh --skills-dir <path> --provider github --provider jira
 ```
 
-Host wrappers default to GitLab; pass `--provider github` after the wrapper
-to replace it. See [`adapters/README.md`](../../adapters/README.md).
+Host wrappers install the generic pack by default; pass `--provider github`
+after the wrapper to enable GitHub. See [`adapters/README.md`](../../adapters/README.md).
 
 ## Protocol
 
@@ -23,8 +23,9 @@ Both executables take one operation argument and a version-1 JSON request on
 stdin. Host and repository come from git origin, with `GH_HOST` /
 `GITHUB_HOST` and `GH_REPO` / `GITHUB_REPOSITORY` overrides for GitHub
 Enterprise. Credentials come from `GITHUB_TOKEN`, `GH_TOKEN`,
-`GH_TOKEN_FILE`, or `~/token` and never from argv. Prefer an env token over
-`~/token` if GitLab might also use that file.
+`GH_TOKEN_FILE`, `~/github-token`, or an authenticated `gh auth status` session
+and never from argv. Legacy `~/token` is not used so GitHub and GitLab
+credentials never collide.
 
 `github-forge` operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`,
 `discussions`, `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`,

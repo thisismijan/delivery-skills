@@ -35,7 +35,7 @@ cannot open a pull request until you add a forge provider.
 ## GitHub pull requests and GitHub issues
 
 ```bash
-export GITHUB_TOKEN="ghp_…"   # or GH_TOKEN / GH_TOKEN_FILE / ~/token
+export GITHUB_TOKEN="ghp_…"   # or GH_TOKEN / GH_TOKEN_FILE / ~/github-token / gh auth login
 bash adapters/cursor/install.sh --provider github
 export FACTORY_ROOT="${CURSOR_SKILLS_DIR:-$HOME/.cursor/skills}/_factory"
 bun "$FACTORY_ROOT/scripts/doctor.ts"

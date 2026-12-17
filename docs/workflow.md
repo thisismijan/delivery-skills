@@ -12,25 +12,35 @@ live cheat-sheet is `/delivery help`, from
 ## Path
 
 1. **Install and doctor.** [Getting started](getting-started.md).
-2. **Init.** Confirm one work-item provider. Local files need no service.
+2. **Init.** Confirm one work-item provider. Use `/delivery init --quick`
+   (`delivery-init.ts --quick --work-items <id>`) for single-confirmation setup
+   or `/delivery init` for full placement, board-map, worktree-file, and
+   sandbox setup. Local files need no service.
 3. **Shape.** `/delivery <idea>` or `/delivery discover` / `groom` until the
    atomic ticket plan is honest. Discovery runs a solution-shape check
    (splitting deterministic steps for plain code from judgment steps), checks
    external build-readiness prerequisites (stopping at `Not ready` when
    unaccepted gaps remain), and records `## Baseline` and `## Readiness` in the
    one-pager.
-4. **Approve the plan.** That is the single routine authorization for the run.
-   It does not authorize an ungated merge, closing tickets, risk acceptance,
-   or skill install. Tickets move forward on the confirmed board map as stages finish.
+4. **Approve the plan.** That is the single routine delivery authorization for
+   the run. It authorizes landing a change only through the land gate: a person
+   approved it on the forge, its pipeline passed, readiness gave GO, and
+   reviewers have settled, all at the same commit. It never authorizes any other
+   merge, closing work items, release-risk acceptance, bypassing a gate, or
+   installing a skill candidate. Tickets move forward on the confirmed board map
+   as stages finish.
 5. **Auto.** `/delivery auto <key>` creates approved items, fans out
-   independent tickets into isolated worktrees (at most `maxParallelWorktrees`
-   at a time, default 4, 2 at `min` and 8 at `max`, override with
-   `MAX_PARALLEL_WORKTREES`) using the host's `worker.dispatch` capability
-   (`local-worktree` host-managed worktrees on the same machine; `remote-worker`
-   fails closed unless a verified remote reconciliation adapter is registered),
-   then drafts, builds, and reviews each ticket as
-   [Review loop](#review-loop) describes, and monitors the exact-head
-   pipeline without polling.
+   independent tickets concurrently (one isolated git worktree and worker per
+   ticket, at most `maxParallelWorktrees` at a time, default 4, 2 at `min` and 8
+   at `max`, override with `MAX_PARALLEL_WORKTREES`) using the host's
+   `worker.dispatch` capability (`local-worktree` host-managed worktrees on the
+   same machine; `remote-worker` fails closed unless a verified remote
+   reconciliation adapter is registered), then drafts, builds, and reviews each
+   ticket as [How one ticket moves](#how-one-ticket-moves) and
+   [Review loop](#review-loop) describe, and monitors the exact-head pipeline
+   without polling. It does not ask whether to proceed between stages, and
+   decides simple, reversible, and discoverable work itself. Worker journals live
+   at `.delivery/workers/<run>/<key>.md`.
 6. **You approve; auto lands.** Approve the change on the forge. Under
    `/delivery auto`, delivery squash-merges it once readiness gave GO and the
    pipeline passed at that same commit. Outside auto, you merge. Delivery never
@@ -46,6 +56,143 @@ live cheat-sheet is `/delivery help`, from
 
 Resume with `/delivery <KEY>` or `/delivery auto <key>`. Do not skip a failed
 gate.
+
+## SDLC
+
+Approval of the final groomed plan authorizes routine progression through
+delivery, including landing changes a person approved. Independent tickets run
+concurrently. Policy lives in
+[`skills/delivery/SDLC-CONSTITUTION.md`](../skills/delivery/SDLC-CONSTITUTION.md)
+(the policy kernel) and frozen scope lives at
+`.delivery/runs/<id>.run-contract.json`.
+
+```mermaid
+flowchart TD
+  start["/delivery"] --> detect["Detect entry"]
+  detect --> ledger["Reconcile ledger in .delivery/runs/"]
+
+  ledger --> discover["discover"]
+  ledger --> triage["triage"]
+  ledger --> groom["groom"]
+  ledger --> draft["draft"]
+  ledger --> execute["execute"]
+  ledger --> review["review"]
+  ledger --> address["address-comments"]
+  ledger --> ship["ship"]
+  ledger --> archive["archive"]
+  ledger --> verify["verify"]
+  ledger --> retro["retro"]
+  ledger --> improve["improve"]
+
+  discover -->|"operator yes on one-pager"| groom
+  triage -->|"ready brief"| draft
+  groom -->|"one plan approval"| wave["Ready tickets"]
+  wave -->|"independent"| worktrees["Parallel isolated worktrees"]
+  wave -->|"true blockers"| draft
+  worktrees --> draft
+
+  draft --> assess["Assess ticket and size"]
+  assess -->|"too large"| split["Split required; human creates tickets"]
+  assess --> feasible["Feasibility"]
+  feasible --> seams["Select the smallest complete test seams"]
+  seams --> spec["Author change contract, tests-first"]
+  spec --> challenge["Challenge the approach"]
+  challenge -->|"sound, or gaps added as scenarios"| drafted["Contract linked"]
+  challenge -->|"first rethink: revise"| spec
+  challenge -->|"second rethink"| approachStop["Person chooses the approach"]
+
+  drafted --> execute
+  execute --> resume["Reconcile MR, tests, gates, dirty tree"]
+  resume --> red["Write tests, prove red"]
+  red --> green["Implement; green, lint, typecheck in parallel"]
+  green --> holdout["Independent holdout review"]
+  holdout -->|"approve"| mr["Open one draft MR"]
+  holdout -->|"fix twice on same premise"| premise["State premise, one observation"]
+  premise -->|"no third fix until then"| holdout
+
+  mr --> review
+  review --> scope["Whole change, or only what changed since the last review"]
+  scope --> maxPass["correctness review pass"]
+  maxPass -->|"pinned to change head"| mrReview["mr-review"]
+  mrReview -->|"ready"| ship
+  mrReview -->|"blocked"| address
+  address -->|"cumulative gates, no review"| review
+  address -->|"same assumption again"| reexamine["Re-examine the approach"]
+  reexamine -->|"new approach"| review
+  reexamine -->|"still repeats"| escalate
+
+  ship -->|"GO"| changePipeline["Exact-head pipeline"]
+  ship -->|"NO-GO"| address
+  changePipeline -->|"passed"| mergeWait["Human approves; auto lands"]
+  changePipeline -->|"repairable"| address
+  mergeWait --> mergedPipeline["Exact merged-revision pipeline"]
+  mergedPipeline -->|"passed"| archive
+  mergedPipeline -->|"repairable"| recovery["New reviewed recovery change"]
+  recovery --> review
+  mergedPipeline -->|"ambiguous or exhausted"| escalate["Escalate with evidence"]
+  archive --> verify
+  verify --> retro["retro: learning postmortem"]
+  retro -->|"accepted delivery lesson"| improve
+  improve -->|"isolated candidate"| applyWait["Operator apply, reject, or rollback"]
+
+  classDef human fill:#fff4ce,stroke:#8a6d1d
+  classDef stop fill:#f3f3f3,stroke:#666
+  class split,mergeWait,applyWait,escalate,approachStop human
+  class start,ledger stop
+```
+
+### How one ticket moves
+
+1. **Draft.** Writes the OpenSpec change and selects the smallest complete
+   test seams. Then a read-only frontier reviewer tries to break the planned
+   approach: gaps become scenarios or out-of-scope notes; a failed approach is
+   revised once, then stops for a person. Tickets rated low complexity skip
+   this check.
+2. **Build.** Commits characterization tests for planned existing files no test
+   references, then writes failing tests, implements, and runs tests, lint, and
+   typecheck. Plan drift and red zones are checked before one independent
+   holdout review approves opening a draft change request.
+3. **First review.** `/code-review-max` runs up to four lenses over the whole
+   change, then `/mr-review` judges the approach. Findings are posted as
+   comments; unprovable candidates become needs-validation items.
+4. **Address comments.** Each comment is classified. A bug gets a failing test
+   commit and a fix commit. The round runs tests, lint, and typecheck across
+   the whole branch, and no review of its own. A repeated broken assumption
+   triggers a premise re-examination; breaking it again stops the run.
+5. **Later reviews.** Reads only what changed since the last review when safe;
+   otherwise runs a full review again, repeating until ready up to the level's
+   review-round limit.
+6. **Readiness and landing.** Release readiness reads the whole change and
+   gives GO or NO-GO with a rollback plan. Once a person approves on the forge
+   and the exact-head pipeline passes, auto squash-merges it.
+
+## Learning while the factory runs
+
+The factory is meant to make the operator a stronger engineer, even when they
+are not writing the code.
+
+- **The factory takes simple decisions.** Facts, one viable path, and cheap
+  reversible defaults are decided, logged as agent-owned, and not asked.
+- **Escalate only what you must own.** Product intent, irreversible trade-offs,
+  approving a change, release risk, and skill install stop for you. Everything
+  else continues.
+- **When it does stop, decide before you see a preferred answer.** The brief
+  opens with evidence, options, and trade-offs. When a host renders the options
+  in a clickable choice widget, neither the widget nor the surrounding text
+  shows a recommended label, default, pre-selected choice, or leading phrasing
+  before you pick. The recommendation comes after you pick (in the next turn),
+  followed by a keep-or-switch confirmation whenever a widget pick or a
+  disagreement occurred.
+- **Ground every trade-off in this codebase.** An escalated question names the
+  module, file, or domain term the choice will touch.
+- **Keep a decision log.** Grooming writes `decisions.md` for both agent-owned
+  decisions and your picks. Retro reads it when it reconstructs the engineering
+  story.
+- **Look back as a case study.** After merge, retro writes an engineering
+  postmortem covering the problem, attempted models, counterexamples, design
+  evolution, final invariants, DSA complexity, and system-design trade-offs.
+
+A failed gate is never dressed up as an option.
 
 ## Review loop
 
@@ -119,12 +266,22 @@ Choose how much a run spends with one word after the verb: `min`,
 
 Use `min` for small, low-risk tickets where cost matters more than time, and
 `max` for urgent or intricate work where time matters more than cost. The
-level is frozen with the approved plan; resuming at another level stops until
-you approve a new plan version. `MAX_PARALLEL_WORKTREES`, `MAX_FIX_ATTEMPTS`,
-and `MAX_REVIEW_ROUNDS` still override one setting. No level changes holdout,
-the review chain, the frontier reviewer, every lens on a risky change,
-release readiness, the land gate, or any human decision. The root
-[README](../README.md#levels) has the full guide.
+level is frozen with the approved plan; resuming at another level stops with
+"this run was approved at the min level" until you approve a new plan version.
+`MAX_PARALLEL_WORKTREES`, `MAX_FIX_ATTEMPTS`, and `MAX_REVIEW_ROUNDS` still
+override one setting.
+
+No level changes:
+
+- Holdout review, the `/code-review-max` and `/mr-review` chain, and the
+  frontier model for review.
+- Every review lens on a change that touches a sensitive surface (Data,
+  Contract, Config, Auth, Crypto, Infra), changes a dependency, is one-way, or
+  was not fully classified.
+- Release-readiness lenses, the readiness GO and its rollback plan, and the
+  land gate.
+- Fast models stay evaluation-only.
+- Every decision that belongs to a person.
 
 ## Run spend budget
 
@@ -142,15 +299,39 @@ carry on (soft or unmeasured only), raise the limit, or stop. It never kills the
 `raise-ceiling`, `confirm`, and `estimate`. See
 [Reference](reference.md#cost-control-scripts).
 
-## Model spend
+## Cost controls and model spend
 
-Live dispatch still uses the required capability, then the catalogue, then an
-exact advertised model. Diagnostic shadow profiling defaults off. Set
-`ROUTING_PROFILING=always` only when collecting evaluation evidence; a cheaper
-shadow recommendation is recorded, never dispatched. Scripted skipped workers
-are still recorded, and the run scorecard counts them without estimating
-tokens saved. Run spend budget checkpoints are separate from this diagnostic
-path.
+Live dispatch reads the exact model identifiers the runtime advertises into
+`.delivery/routing/model-inventory.json`, then resolves the required capability
+through `factory/model-catalogue.json`. Diagnostic shadow profiling defaults
+off. Set `ROUTING_PROFILING=always` only when collecting evaluation evidence; a
+cheaper shadow recommendation is recorded, never dispatched. Each recorded task
+captures wall time automatically, overlays host token and cost figures when the
+runtime writes them, and otherwise stores character counts of named artifacts.
+Scripted skipped workers are still recorded, and the run scorecard counts them
+and never estimates tokens saved. Run spend budget checkpoints are separate from
+this diagnostic path.
+
+Fast catalogue models stay evaluation-only until representative-run scores for
+that exact candidate clear the 90 percent bar with at least five reversible
+cases and no critical misses, followed by `fast-dispatch.ts promote` with an
+exact operator promotion approval. Safety floors keep auth, crypto, migration,
+concurrency, distributed-state, weak-verification, holdout review, and
+irreversible work on the frontier recommendation. Public rankings, unscored
+fixtures, and test-repo stand-in rewrites never promote.
+
+A bounded rename, import-only, or format-only unit is classified by
+`mechanical-edit.ts` before any extra worker, and `apply-mechanical-edit.ts`
+applies it without a model when it can prove the rewrite for TypeScript,
+JavaScript, Python, Java, Go, C#, or Kotlin (including a Python function,
+class, parameter, or local, a unique Java field or matching `From.java` type,
+and a unique TypeScript, Python, Java, Go, C#, or Kotlin missing import).
+Unproven units sit in `mechanical-edit-scoring.ts` and are exercised by
+`mechanical-edit-test-repos.ts` (`test-repo-stand-in` never promotes) and live
+model-run captures via `mechanical-edit-model-runs.ts`.
+
+`/execute` skips the test-writer, red gate, and implementer on a proven
+mechanical edit while keeping green, lint, typecheck, and holdout.
 
 The retro's token cost review reads cost drivers every run already writes
 (review rounds, repairs, packet sizes), so it costs nothing extra. Profiling
@@ -343,7 +524,7 @@ only, without editing repository documentation during retro. See
 | `/delivery sessions [KEY \| all]` | Current sessions, subagents by stage, models, and tokens (read-only) |
 | `/delivery monitor [--port <port>]` | Localhost agent session monitor UI on `127.0.0.1` (read-only; default port `4319`) |
 | `/delivery doctor` | Live readiness |
-| `/delivery init` | Target bootstrap and work-item confirmation |
+| `/delivery init` / `/delivery init --quick` | Target bootstrap and work-item confirmation (full or single-confirmation express) |
 | `/delivery discover` / `triage` / `groom` | Shape work |
 | `/delivery draft` / `execute` | Spec then build (execute is the build approval) |
 | `/delivery review` / `address` / `ship` | Review and go/no-go |

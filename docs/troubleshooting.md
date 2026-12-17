@@ -141,11 +141,12 @@ Delivery does not fall back to local files. Reinstall the provider, restore
 credentials, or `delivery-init.ts --work-items <id> --replace` after an
 explicit choice. Selection does not migrate existing items.
 
-## `~/token` used by two forges
+## Legacy `~/token` file detected
 
-GitHub and GitLab both fall back to `~/token`. Prefer `GITHUB_TOKEN` /
-`GITLAB_TOKEN` or dedicated `GH_TOKEN_FILE` / `GL_TOKEN_FILE` so the files
-cannot collide.
+GitHub and GitLab no longer share `~/token`. Move the credential to a
+dedicated `~/github-token` or `~/gitlab-token` file (or use `GITHUB_TOKEN` /
+`GITLAB_TOKEN`, `GH_TOKEN_FILE` / `GL_TOKEN_FILE`, or `gh`/`glab auth login`)
+and delete `~/token` to clear the `Legacy token file` doctor notice.
 
 ## Truncated GitHub diffs
 

@@ -49,7 +49,7 @@ test("a GitLab 404 names the request and the token, and says it may be missing a
 		"POST /projects/acme/app/merge_requests. Either it does not exist, or the token from the file in GL_TOKEN_FILE",
 	);
 	expect(gitlabNotFoundMessage("GET", url, {})).toContain(
-		"the token from ~/token",
+		"the token from ~/gitlab-token",
 	);
 });
 

@@ -1587,6 +1587,14 @@ describe("portable dynamic orchestration", () => {
 checkoutOnly("portable factory pack", () => {
 	const packRoot = join(ROOT, "..", "..");
 	const readme = readFileSync(join(packRoot, "README.md"), "utf8");
+	const workflowDocs = readFileSync(
+		join(packRoot, "docs", "workflow.md"),
+		"utf8",
+	);
+	const referenceDocs = readFileSync(
+		join(packRoot, "docs", "reference.md"),
+		"utf8",
+	);
 
 	test("install --all skips an unwritable Cloud Agent store", () => {
 		const compat = readFileSync(
@@ -1604,9 +1612,9 @@ checkoutOnly("portable factory pack", () => {
 		expect(readme).toContain("./install.sh --skills-dir");
 	});
 
-	test("the README SDLC names every stage skill and every human gate", () => {
-		expect(readme).toContain("```mermaid");
-		expect(readme).toContain("flowchart TD");
+	test("the workflow SDLC names every stage skill and every human gate", () => {
+		expect(workflowDocs).toContain("```mermaid");
+		expect(workflowDocs).toContain("flowchart TD");
 		for (const node of [
 			"groom",
 			"one plan approval",
@@ -1623,18 +1631,21 @@ checkoutOnly("portable factory pack", () => {
 			"improve",
 			"Operator apply, reject, or rollback",
 		]) {
-			expect(readme).toContain(node);
+			expect(workflowDocs).toContain(node);
 		}
-		expect(readme).toContain(
+		const flowingWorkflow = workflowDocs.replace(/\s+/g, " ");
+		expect(flowingWorkflow).toContain(
 			"Approval of the final groomed plan authorizes routine",
 		);
-		expect(readme).toContain("Independent tickets run concurrently");
+		expect(flowingWorkflow).toContain("Independent tickets run concurrently");
+		expect(workflowDocs).toContain("SDLC-CONSTITUTION.md");
+		expect(workflowDocs).toContain("policy kernel");
+		expect(workflowDocs).toContain(".delivery/runs/<id>.run-contract.json");
 		expect(readme).toContain("SDLC-CONSTITUTION.md");
-		expect(readme).toContain("policy kernel");
-		expect(readme).toContain(".delivery/runs/<id>.run-contract.json");
+		expect(readme).toContain("docs/workflow.md");
 	});
 
-	test("the README explains constitutional precedence and frozen scope", () => {
+	test("the operator reference explains constitutional precedence and frozen scope", () => {
 		const constitution = readFileSync(
 			join(packRoot, "skills", "delivery", "sdlc-constitution.json"),
 			"utf8",
@@ -1643,9 +1654,14 @@ checkoutOnly("portable factory pack", () => {
 			precedence: string[];
 			humanOwned: string[];
 		};
-		const sectionStart = readme.indexOf("## Constitution and run contracts");
-		const sectionEnd = readme.indexOf("\n## SDLC", sectionStart);
-		const docs = readme.slice(sectionStart, sectionEnd);
+		const sectionStart = referenceDocs.indexOf(
+			"## Constitution and run contracts",
+		);
+		const sectionEnd = referenceDocs.indexOf(
+			"\n## Capability prerequisites",
+			sectionStart,
+		);
+		const docs = referenceDocs.slice(sectionStart, sectionEnd);
 		expect(sectionStart).toBeGreaterThan(-1);
 		expect(docs).toContain("sdlc-constitution.json");
 		expect(docs).toContain("highest precedence");
@@ -1660,17 +1676,18 @@ checkoutOnly("portable factory pack", () => {
 			expect(normalizedDocs).toContain(action.replaceAll("-", " "));
 		}
 		expect(policy.precedence[0]).toBe("constitution");
+		expect(readme).toContain("docs/reference.md");
 	});
 
-	test("the README explains one-approval continuous delivery from live contracts", () => {
-		expect(readme).toContain("## Continuous delivery");
-		expect(readme).toContain("/delivery <idea-or-PRD>");
-		expect(readme).toContain(
-			"single routine delivery\nauthorization for the run",
+	test("the workflow doc explains one-approval continuous delivery from live contracts", () => {
+		expect(workflowDocs).toContain("## Path");
+		expect(workflowDocs).toContain("/delivery <idea>");
+		const flowing = workflowDocs.replace(/\s+/g, " ");
+		expect(flowing).toContain(
+			"single routine delivery authorization for the run",
 		);
-		expect(readme).toContain("one isolated git worktree and");
-		expect(readme).toContain("It does not ask whether to proceed");
-		const flowing = readme.replace(/\s+/g, " ");
+		expect(flowing).toContain("one isolated git worktree and worker");
+		expect(flowing).toContain("It does not ask whether to proceed");
 		expect(flowing).toContain("only through the land gate");
 		for (const boundary of [
 			"any other merge",
@@ -1680,16 +1697,16 @@ checkoutOnly("portable factory pack", () => {
 		]) {
 			expect(flowing).toContain(boundary);
 		}
-		expect(readme).toContain(".delivery/workers/<run>/<key>.md");
-		expect(readme).toMatch(
+		expect(workflowDocs).toContain(".delivery/workers/<run>/<key>.md");
+		expect(flowing).toMatch(
 			/decides simple, reversible, and discoverable work itself/i,
 		);
 	});
 
-	test("the README teaches agent-owned defaults and informed escalations", () => {
-		const start = readme.indexOf("## Learning while the factory runs");
-		const end = readme.indexOf("\n## Cost controls", start);
-		const learning = readme.slice(start, end);
+	test("the workflow doc teaches agent-owned defaults and informed escalations", () => {
+		const start = workflowDocs.indexOf("## Learning while the factory runs");
+		const end = workflowDocs.indexOf("\n## Review loop", start);
+		const learning = workflowDocs.slice(start, end);
 		expect(start).toBeGreaterThan(-1);
 		expect(learning).toContain("The factory takes simple decisions");
 		expect(learning).toContain("logged as agent-owned, and not asked");
@@ -1698,34 +1715,35 @@ checkoutOnly("portable factory pack", () => {
 		expect(learning).toContain("The recommendation comes after");
 	});
 
-	test("the README describes runtime model inventory and shadow routing", () => {
-		expect(readme).toContain("model-inventory.json");
-		expect(readme).toContain("evaluation-only");
-		expect(readme).toContain("ROUTING_PROFILING=always");
-		expect(readme).toContain("defaults off");
-		expect(readme).toContain("90 percent");
-		expect(readme).toContain("recorded, never dispatched");
-		expect(readme).toContain("factory/model-catalogue.json");
-		expect(readme).toContain("representative-run");
-		expect(readme).toContain("promotion approval");
-		expect(readme).toContain("distributed-state");
-		expect(readme).toContain("weak-verification");
-		expect(readme).toContain("Public rankings");
-		expect(readme).toContain("wall time automatically");
-		expect(readme).toContain("host token and cost");
-		expect(readme).toContain("review-fanout.ts");
-		expect(readme).toContain("mechanical-edit.ts");
-		expect(readme).toContain("apply-mechanical-edit.ts");
-		expect(readme).toContain("mechanical-edit-scoring.ts");
-		expect(readme).toContain("mechanical-edit-test-repos.ts");
-		expect(readme).toContain("test-repo-stand-in");
-		expect(readme).toContain("mechanical-edit-model-runs.ts");
-		expect(readme).toContain("model-run");
-		expect(readme).toContain("TypeScript");
-		expect(readme).toContain("Python");
-		expect(readme).toContain("Java");
-		expect(readme).toContain("Cost controls");
-		expect(readme).toMatch(/reply-only round/i);
+	test("the workflow doc describes runtime model inventory and shadow routing", () => {
+		const flowingWorkflow = workflowDocs.replace(/\s+/g, " ");
+		expect(flowingWorkflow).toContain("model-inventory.json");
+		expect(flowingWorkflow).toContain("evaluation-only");
+		expect(flowingWorkflow).toContain("ROUTING_PROFILING=always");
+		expect(flowingWorkflow).toContain("defaults off");
+		expect(workflowDocs).toContain("90 percent");
+		expect(workflowDocs).toContain("recorded, never dispatched");
+		expect(workflowDocs).toContain("factory/model-catalogue.json");
+		expect(workflowDocs).toContain("representative-run");
+		expect(workflowDocs).toContain("promotion approval");
+		expect(workflowDocs).toContain("distributed-state");
+		expect(workflowDocs).toContain("weak-verification");
+		expect(workflowDocs).toContain("Public rankings");
+		expect(workflowDocs).toContain("wall time automatically");
+		expect(workflowDocs).toContain("host token and cost");
+		expect(workflowDocs).toContain("review-fanout.ts");
+		expect(workflowDocs).toContain("mechanical-edit.ts");
+		expect(workflowDocs).toContain("apply-mechanical-edit.ts");
+		expect(workflowDocs).toContain("mechanical-edit-scoring.ts");
+		expect(workflowDocs).toContain("mechanical-edit-test-repos.ts");
+		expect(workflowDocs).toContain("test-repo-stand-in");
+		expect(workflowDocs).toContain("mechanical-edit-model-runs.ts");
+		expect(workflowDocs).toContain("model-run");
+		expect(workflowDocs).toContain("TypeScript");
+		expect(workflowDocs).toContain("Python");
+		expect(workflowDocs).toContain("Java");
+		expect(workflowDocs).toContain("Cost controls");
+		expect(workflowDocs).toMatch(/reply-only round/i);
 	});
 
 	test("factory skills and runtime ship beside the conductor", () => {

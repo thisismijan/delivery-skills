@@ -980,3 +980,162 @@ test("installer rejects an invalid adapter name before any adapter setup runs", 
 		}
 	});
 });
+
+test("install.sh accepts compatible newer Bun versions and fails closed on older or next-major versions", async () => {
+	await withInstallRoot(async (root) => {
+		const realBun = Bun.which("bun");
+		if (!realBun) throw new Error("bun must be on PATH");
+
+		const makeShim = async (name: string, reportedVersion: string) => {
+			const shimDir = join(root, `shim-${name}`);
+			await mkdir(shimDir, { recursive: true });
+			const bunShim = join(shimDir, "bun");
+			await writeFile(
+				bunShim,
+				`#!/usr/bin/env bash
+if [[ "\${1:-}" == "--version" ]]; then
+  echo "${reportedVersion}"
+  exit 0
+fi
+exec "${realBun}" "$@"
+`,
+			);
+			await chmod(bunShim, 0o755);
+			return shimDir;
+		};
+
+		for (const bad of ["1.4.1", "2.0.0"]) {
+			const shimDir = await makeShim(`bad-${bad}`, bad);
+			const dest = join(root, `skills-${bad}`);
+			const { stdout, stderr, exitCode } = await runInstaller(
+				["--skills-dir", dest],
+				{
+					DELIVERY_BIN_DIR: join(root, "bin"),
+					DELIVERY_INSTALL_SKIP_BUN: "",
+					PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+				},
+			);
+			expect(exitCode).not.toBe(0);
+			expect(`${stdout}\n${stderr}`).toContain("bun-v1.4.2");
+			expect(await pathExists(dest)).toBe(false);
+		}
+
+		const goodShim = await makeShim("good-1.4.5", "1.4.5");
+		const goodDest = join(root, "skills-1.4.5");
+		const good = await runInstaller(["--skills-dir", goodDest], {
+			DELIVERY_BIN_DIR: join(root, "bin"),
+			DELIVERY_INSTALL_SKIP_BUN: "",
+			PATH: `${goodShim}:${process.env.PATH ?? ""}`,
+		});
+		expect(good.exitCode, good.stderr).toBe(0);
+		expect(good.stderr).not.toContain("doctor will keep this as a setup item");
+	});
+});
+
+test("host adapter wrappers install the generic pack without forcing gitlab when --provider is omitted", async () => {
+	await withInstallRoot(async (root) => {
+		const bin = join(root, "bin");
+		const cases = [
+			{
+				name: "cursor",
+				script: join(rootDir, "adapters", "cursor", "install.sh"),
+				dest: join(root, "cursor-skills"),
+				env: {
+					CURSOR_SKILLS_DIR: join(root, "cursor-skills"),
+					CURSOR_HOOKS_FILE: join(root, "cursor-hooks.json"),
+				},
+			},
+			{
+				name: "cursor-plugin",
+				script: join(rootDir, "adapters", "cursor", "install-plugin.sh"),
+				dest: join(root, "cursor-plugin", "skills"),
+				env: {
+					CURSOR_PLUGIN_DIR: join(root, "cursor-plugin"),
+					CURSOR_HOOKS_FILE: join(root, "cursor-plugin-hooks.json"),
+				},
+			},
+			{
+				name: "claude-code",
+				script: join(rootDir, "adapters", "claude-code", "install.sh"),
+				dest: join(root, "claude-skills"),
+				env: {
+					CLAUDE_SKILLS_DIR: join(root, "claude-skills"),
+					CLAUDE_SETTINGS_FILE: join(root, "claude-settings.json"),
+					CLAUDE_AGENTS_DIR: join(root, "claude-agents"),
+				},
+			},
+			{
+				name: "claude-desktop",
+				script: join(rootDir, "adapters", "claude-desktop", "install.sh"),
+				dest: join(root, "claude-desktop-skills"),
+				env: {
+					DELIVERY_DESKTOP_SKILLS_DIR: join(root, "claude-desktop-skills"),
+					CLAUDE_DESKTOP_HOOKS_FILE: join(root, "missing-desktop-hooks.json"),
+				},
+			},
+			{
+				name: "codex",
+				script: join(rootDir, "adapters", "codex", "install.sh"),
+				dest: join(root, "codex-skills"),
+				env: {
+					CODEX_SKILLS_DIR: join(root, "codex-skills"),
+					CODEX_HOOKS_FILE: join(root, "codex-hooks.json"),
+					CODEX_AGENTS_DIR: join(root, "codex-agents"),
+				},
+			},
+		];
+
+		for (const item of cases) {
+			const proc = Bun.spawn(["bash", item.script], {
+				cwd: rootDir,
+				env: {
+					...process.env,
+					DELIVERY_INSTALL_SKIP_BUN: "1",
+					DELIVERY_BIN_DIR: bin,
+					GITLAB_TOKEN: "present-but-must-not-force-gitlab",
+					...item.env,
+				},
+				stdout: "pipe",
+				stderr: "pipe",
+			});
+			const [stdout, stderr, exitCode] = await Promise.all([
+				new Response(proc.stdout).text(),
+				new Response(proc.stderr).text(),
+				proc.exited,
+			]);
+			expect(exitCode, `${item.name}: ${stderr}`).toBe(0);
+			const manifest = JSON.parse(
+				await readFile(
+					join(item.dest, "_factory", "runtime-manifest.json"),
+					"utf8",
+				),
+			) as {
+				capabilities: Record<string, { available: boolean; provider?: string }>;
+			};
+			expect(
+				manifest.capabilities["forge.change"]?.provider,
+				item.name,
+			).toBeUndefined();
+			expect(manifest.capabilities["forge.change"]?.available, item.name).toBe(
+				false,
+			);
+			expect(
+				manifest.capabilities["review.publish"]?.provider,
+				item.name,
+			).toBeUndefined();
+			expect(
+				manifest.capabilities["tracker.item"]?.provider,
+				item.name,
+			).toBeUndefined();
+			expect(stdout, item.name).toContain("--provider github");
+		}
+	});
+});
+
+test("README is a concise landing page linking to docs", () => {
+	const lines = readme.split("\n").length;
+	expect(lines).toBeLessThanOrEqual(250);
+	expect(readme).toContain("docs/workflow.md");
+	expect(readme).toContain("docs/reference.md");
+	expect(readme).toContain("--quick");
+});
