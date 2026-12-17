@@ -177,6 +177,15 @@ adjudication continues, and a later delta review carries forward files still
 unexamined. The lists are the lenses' own reports, so the check shows a file
 was reported as examined, not that it was read.
 
+For pre-push review before opening a merge request, `/code-review-max --local`
+(staged, unstaged, and untracked non-ignored working-tree changes) or
+`/code-review-max <base>..<head>` freezes an immutable snapshot under
+`.review/local/<slug>/` via `local-review.ts` and runs the same `diff-scan.ts`,
+`review-fanout.ts`, parallel lenses, coverage check, and adjudication using
+`--patch` without any forge credentials. Local reviews end with
+`<!-- code-review-max:local=<slug> digest=<sha256> -->` and never satisfy
+`/mr-review` or release readiness for a forge change.
+
 `/address-comments` still classifies every in-scope comment. Resolved, empty,
 acknowledgement-only, mention-only, URL-only, and emoji-only notes, and a
 suggestion already in the file, never start the comment assessor. A

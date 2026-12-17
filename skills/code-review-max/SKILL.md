@@ -5,7 +5,7 @@ description: First-pass correctness review at a pinned head using read-only lens
 
 # Code review max
 
-Target: the skill arguments, a change ref or its user-facing MR iid alias (`840` or `!840`).
+Target: `840` / `!840` (forge MR), `--local`, or `<base>..<head>` (local).
 
 Resolve this SKILL.md to its real path, load the first existing runtime of
 `../_factory/RUNTIME.md` (Cloud store), `../../factory/RUNTIME.md` (clone), or
@@ -26,11 +26,8 @@ nothing.
 
 Stop at the first failure:
 
-1. Parse the skill arguments as a change ref, accepting `840` or `!840` and nothing else. Strip a leading `!`. That value is `<ref>`, the user's alias for the change reference.
-2. Write `.review/mr-<ref>/read-input.json` for `<ref>` and run `read` (see
-   `forge-provider.ts --help` for input shapes). Before requesting any review
-   evidence, add the full `headRevision` from `read` to that file, then run the
-   rest in this order. Every one must succeed:
+1. Parse arguments: for `--local` or `<base>..<head>`, follow `reference/local-mode.md` (no forge calls; stops on bad refs/empty diff; `local=` stamp never satisfies forge readiness). Else accept `840` or `!840`, strip `!`, as `<ref>`.
+2. Write `.review/mr-<ref>/read-input.json` for `<ref>` and run `read` (`forge-provider.ts --help` for shapes). Add `headRevision` from `read` to that file, then run in order; every command must succeed:
    ```
    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" read ".review/mr-<ref>/read-input.json"
    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" files ".review/mr-<ref>/read-input.json"
@@ -377,7 +374,7 @@ the publish checkpoint.
 
 ## Never
 
-- Review the current working tree instead of the pinned change head.
+- Review the live working tree instead of the pinned head or frozen local snapshot.
 - Treat reviewer consensus as proof.
 - Manufacture findings to look thorough.
 - Make code changes.

@@ -41,3 +41,5 @@ idea, work-item reference, MR iid, or `auto`? Recommended: if the
 conversation already has a clear reference or iid, use that.
 
 To show run status, a code review, or a readiness brief in a visual artifact surface, read `reference/artifact-views.md`.
+
+For pre-push local review without a forge MR, run `/code-review-max --local` or `/code-review-max <base>..<head>` (local stamps never satisfy forge MR readiness).
