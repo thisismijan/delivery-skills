@@ -764,7 +764,7 @@ test("CLI rejects missing credentials without putting secrets on argv", async ()
 test("token files are used when GITHUB_TOKEN is absent", async () => {
 	const root = await mkdtemp(join(tmpdir(), "github-forge-token-"));
 	try {
-		const tokenPath = join(root, "token");
+		const tokenPath = join(root, "github-token");
 		await writeFile(tokenPath, `${TOKEN}\n`);
 		const { deps, requests } = recordingDeps((request) => {
 			if (request.url.includes("/status"))

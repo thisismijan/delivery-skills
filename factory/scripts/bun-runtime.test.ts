@@ -3,6 +3,7 @@ import {
 	bunInstallCommand,
 	bunRuntimeDetail,
 	expectedBunVersion,
+	isCompatibleBunVersion,
 } from "./bun-runtime";
 
 test("reads the pinned bun version from packageManager", () => {
@@ -16,15 +17,61 @@ test("install command names the exact pinned version", () => {
 	);
 });
 
-test("a present but unpinned runtime is usable and still names the install command", () => {
+test("isCompatibleBunVersion accepts same-major >= minimum and rejects older, next-major, and malformed versions", () => {
+	expect(isCompatibleBunVersion("1.4.2", "1.4.2")).toBe(true);
+	expect(isCompatibleBunVersion("1.4.2", "1.4.5")).toBe(true);
+	expect(isCompatibleBunVersion("1.4.2", "1.6.0")).toBe(true);
+	expect(isCompatibleBunVersion("1.4.2", "1.10.0")).toBe(true);
+	expect(isCompatibleBunVersion("1.4.2", "1.4.1")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "1.3.14")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "2.0.0")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "0.9.9")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "1.4")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "v1.4.2")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "1.4.2-canary.1")).toBe(false);
+	expect(isCompatibleBunVersion("1.4.2", "not-a-version")).toBe(false);
+	expect(isCompatibleBunVersion("", "1.4.2")).toBe(false);
+});
+
+test("newer compatible minor or patch Bun versions are compatible while older and next-major versions fail closed", () => {
+	const patch = bunRuntimeDetail("1.4.2", "1.4.5");
+	expect(patch.present).toBe(true);
+	expect(patch.exact).toBe(false);
+	expect(patch.compatible).toBe(true);
+	expect(patch.detail).toContain("1.4.5");
+	expect(patch.detail).toContain("1.4.2");
+
+	const minor = bunRuntimeDetail("1.4.2", "1.6.0");
+	expect(minor.present).toBe(true);
+	expect(minor.exact).toBe(false);
+	expect(minor.compatible).toBe(true);
+	expect(minor.detail).toContain("1.6.0");
+
+	const older = bunRuntimeDetail("1.4.2", "1.4.1");
+	expect(older.present).toBe(true);
+	expect(older.exact).toBe(false);
+	expect(older.compatible).toBe(false);
+	expect(older.detail).toContain(bunInstallCommand("1.4.2"));
+
+	const nextMajor = bunRuntimeDetail("1.4.2", "2.0.0");
+	expect(nextMajor.present).toBe(true);
+	expect(nextMajor.exact).toBe(false);
+	expect(nextMajor.compatible).toBe(false);
+	expect(nextMajor.detail).toContain(bunInstallCommand("1.4.2"));
+});
+
+test("a present but incompatible runtime is usable and still names the install command", () => {
 	const mismatch = bunRuntimeDetail("1.4.2", "1.3.14");
 	expect(mismatch.present).toBe(true);
 	expect(mismatch.exact).toBe(false);
+	expect(mismatch.compatible).toBe(false);
 	expect(mismatch.detail).toContain("bun-v1.4.2");
 	expect(mismatch.detail).toContain("1.3.14");
 	expect(bunRuntimeDetail("1.4.2", "1.4.2")).toEqual({
 		present: true,
 		exact: true,
+		compatible: true,
 		detail: "1.4.2",
 	});
 });
@@ -98,6 +145,7 @@ test("a CLI shell keeps the existing text with or without a context", () => {
 	expect(bunRuntimeDetail("1.4.2", "1.4.2", cli)).toEqual({
 		present: true,
 		exact: true,
+		compatible: true,
 		detail: "1.4.2",
 	});
 });

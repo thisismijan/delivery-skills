@@ -181,7 +181,7 @@ export function githubTokenSource(
 	if (env.GITHUB_TOKEN?.trim()) return "GITHUB_TOKEN";
 	if (env.GH_TOKEN?.trim()) return "GH_TOKEN";
 	if (env.GH_TOKEN_FILE?.trim()) return "the file in GH_TOKEN_FILE";
-	return "~/token";
+	return "~/github-token";
 }
 
 // GitHub answers 404, not 403, when a token cannot read a private repository, so a missing pull
@@ -199,10 +199,10 @@ export async function resolveGitHubToken(deps: GitHubDeps): Promise<string> {
 	if (envToken) return envToken;
 	const tokenFile =
 		deps.env.GH_TOKEN_FILE?.trim() ||
-		(deps.env.HOME ? join(deps.env.HOME, "token") : "");
+		(deps.env.HOME ? join(deps.env.HOME, "github-token") : "");
 	if (!tokenFile || !deps.fileExists(tokenFile)) {
 		fail(
-			"Set GITHUB_TOKEN, GH_TOKEN, GH_TOKEN_FILE, or ~/token for GitHub access.",
+			"Set GITHUB_TOKEN, GH_TOKEN, GH_TOKEN_FILE, or ~/github-token for GitHub access.",
 		);
 	}
 	const raw = await deps.readFile(tokenFile).catch(() => {

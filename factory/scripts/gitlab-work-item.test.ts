@@ -772,7 +772,7 @@ test("CLI rejects missing credentials without putting secrets on argv or stderr 
 test("token files are used when GITLAB_TOKEN is absent", async () => {
 	const root = await mkdtemp(join(tmpdir(), "gitlab-work-item-token-"));
 	try {
-		const tokenPath = join(root, "token");
+		const tokenPath = join(root, "gitlab-token");
 		await writeFile(tokenPath, `${TOKEN}\n`);
 		const { deps, requests } = recordingDeps(issueGraphHandler());
 		deps.env = { HOME: root, GITLAB_TOKEN: "" };

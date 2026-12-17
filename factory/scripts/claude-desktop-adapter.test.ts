@@ -164,9 +164,14 @@ function install(
 	box: Box,
 	extra: Record<string, string> = {},
 	packRoot = PACK_ROOT,
+	args: string[] = [],
 ): Promise<Run> {
 	return spawn(
-		["bash", join(packRoot, "adapters", "claude-desktop", "install.sh")],
+		[
+			"bash",
+			join(packRoot, "adapters", "claude-desktop", "install.sh"),
+			...args,
+		],
 		{ ...baseEnv(), ...box.env, ...extra },
 		packRoot,
 	);
@@ -620,9 +625,14 @@ describe("a failed install leaves the hook file and the host as they were", () =
 			await writeHooks(box, original);
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const result = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const result = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(result.exitCode).not.toBe(0);
 			expect(result.stderr).toContain("Restored the local Code hook file");
 			expect(await readFile(box.hooks, "utf8")).toBe(original);
@@ -641,9 +651,14 @@ describe("a failed install leaves the hook file and the host as they were", () =
 			await writeHooks(box, original);
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const result = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const result = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(result.exitCode).not.toBe(0);
 			expect(await readFile(box.hooks, "utf8")).toBe(original);
 			expect(await exists(join(box.factory, ".mutation-guard-enforced"))).toBe(
@@ -661,9 +676,14 @@ describe("a failed install leaves the hook file and the host as they were", () =
 			await chmod(box.hooks, 0o644);
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const result = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const result = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(result.exitCode).not.toBe(0);
 			expect(await readFile(box.hooks, "utf8")).toBe(original);
 			expect((await lstat(box.hooks)).mode & 0o777).toBe(0o644);
@@ -677,13 +697,19 @@ describe("a failed install leaves the hook file and the host as they were", () =
 			const fail = { DELIVERY_BIN_DIR: join(blocker, "bin") };
 
 			await writeHooks(box, "{}\n");
-			const fresh = await install(box, fail);
+			const fresh = await install(box, fail, PACK_ROOT, [
+				"--provider",
+				"gitlab",
+			]);
 			expect(fresh.exitCode).not.toBe(0);
 			expect(await exists(box.agents)).toBe(false);
 
 			await mkdir(box.agents, { recursive: true });
 			await writeFile(join(box.agents, "mine.md"), "mine\n");
-			const withOwn = await install(box, fail);
+			const withOwn = await install(box, fail, PACK_ROOT, [
+				"--provider",
+				"gitlab",
+			]);
 			expect(withOwn.exitCode).not.toBe(0);
 			expect(await readdir(box.agents)).toEqual(["mine.md"]);
 
@@ -693,7 +719,10 @@ describe("a failed install leaves the hook file and the host as they were", () =
 				join(box.agents, "implementer.md"),
 				"locally edited, still managed\n",
 			);
-			const upgrade = await install(box, fail);
+			const upgrade = await install(box, fail, PACK_ROOT, [
+				"--provider",
+				"gitlab",
+			]);
 			expect(upgrade.exitCode).not.toBe(0);
 			expect((await readdir(box.agents)).sort()).toEqual(installed);
 			expect(await readFile(join(box.agents, "implementer.md"), "utf8")).toBe(
@@ -711,9 +740,14 @@ describe("a failed install leaves the hook file and the host as they were", () =
 			await symlink(real, box.hooks);
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const result = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const result = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(result.exitCode).not.toBe(0);
 			expect((await lstat(box.hooks)).isSymbolicLink()).toBe(true);
 			expect(await readlink(box.hooks)).toBe(real);
@@ -802,9 +836,14 @@ describe("a failed install leaves the hook file and the host as they were", () =
 
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const upgrade = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const upgrade = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(upgrade.exitCode).not.toBe(0);
 			expect((await lstat(box.agents)).isSymbolicLink()).toBe(true);
 			expect(await readlink(box.agents)).toBe(real);
@@ -898,9 +937,14 @@ describe("a stale agent-summary preload from the other Claude adapter", () => {
 			await writeHooks(box, original);
 			const blocker = join(box.root, "not-a-directory");
 			await writeFile(blocker, "file");
-			const result = await install(box, {
-				DELIVERY_BIN_DIR: join(blocker, "bin"),
-			});
+			const result = await install(
+				box,
+				{
+					DELIVERY_BIN_DIR: join(blocker, "bin"),
+				},
+				PACK_ROOT,
+				["--provider", "gitlab"],
+			);
 			expect(result.exitCode).not.toBe(0);
 			expect(await readFile(box.hooks, "utf8")).toBe(original);
 		});

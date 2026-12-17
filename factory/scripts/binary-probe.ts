@@ -162,13 +162,16 @@ export function createBinaryProbe(context: ProbeContext): BinaryProbe {
 export function pinnedBunOffPath(
 	expectedVersion: string,
 	context: ProbeContext,
+	matches: (foundVersion: string) => boolean = (foundVersion) =>
+		foundVersion === expectedVersion,
 ): { path: string; dir: string; shadowed: boolean } | null {
 	const isExecutable = context.isExecutable ?? defaultIsExecutable;
 	const versionOf = context.versionOf ?? defaultVersionOf;
 	for (const dir of userBinaryDirs(context.env, context.home)) {
 		const path = join(dir, "bun");
 		if (!isExecutable(path)) continue;
-		if (versionOf(path) === expectedVersion) {
+		const foundVersion = versionOf(path);
+		if (foundVersion && matches(foundVersion)) {
 			return { path, dir, shadowed: pathHoldsDir(context.env, dir) };
 		}
 	}

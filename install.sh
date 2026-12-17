@@ -127,6 +127,21 @@ while IFS= read -r line; do
 done < "$root/factory/package.json"
 bun_install_cmd="curl -fsSL https://bun.sh/install | bash -s \"bun-v${expected_bun}\""
 
+is_compatible_bun() {
+  local min="$1" found="$2"
+  local semver_re='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  [[ "$min" =~ $semver_re ]] || return 1
+  local min_maj="${BASH_REMATCH[1]}" min_min="${BASH_REMATCH[2]}" min_pat="${BASH_REMATCH[3]}"
+  [[ "$found" =~ $semver_re ]] || return 1
+  local cur_maj="${BASH_REMATCH[1]}" cur_min="${BASH_REMATCH[2]}" cur_pat="${BASH_REMATCH[3]}"
+  (( cur_maj == min_maj )) || return 1
+  if (( cur_min != min_min )); then
+    (( cur_min > min_min ))
+    return $?
+  fi
+  (( cur_pat >= min_pat ))
+}
+
 if [[ -z "${DELIVERY_INSTALL_SKIP_BUN:-}" ]]; then
   if ! command -v bun >/dev/null 2>&1; then
     echo "Bun ${expected_bun} is required before install." >&2
@@ -136,12 +151,12 @@ if [[ -z "${DELIVERY_INSTALL_SKIP_BUN:-}" ]]; then
     exit 1
   fi
   found_bun="$(bun --version)"
-  if [[ "$found_bun" != "$expected_bun" ]]; then
-    echo "Pinned Bun runtime is ${expected_bun}; found ${found_bun}." >&2
+  if ! is_compatible_bun "$expected_bun" "$found_bun"; then
+    echo "Compatible Bun runtime is >=${expected_bun} (same major); found ${found_bun}." >&2
     echo "Install the pinned runtime:" >&2
     echo "  ${bun_install_cmd}" >&2
     echo "If an older bun is earlier on PATH, put ~/.bun/bin first or uninstall that package." >&2
-    echo "Continuing with ${found_bun}; doctor will keep this as a setup item." >&2
+    exit 1
   fi
   bun_install_lock="$root/factory/.delivery-bun-install.lock"
   bun_install_lock_acquired=0

@@ -25,9 +25,19 @@ fi
 # copy the result in place, then point the mutation hook at the store copy.
 local_dir="$(mktemp -d)"
 trap 'rm -rf -- "$local_dir"' EXIT
+has_provider=0
+for arg in "$@"; do
+  if [[ "$arg" == "--provider" || "$arg" == --provider=* ]]; then
+    has_provider=1
+    break
+  fi
+done
 CURSOR_HOOKS_FILE="$local_dir/hooks.json" \
-  bash "$root/install.sh" --skills-dir "$local_dir/skills" --adapter cursor --provider gitlab "$@"
+  bash "$root/install.sh" --skills-dir "$local_dir/skills" --adapter cursor "$@"
 bun "$root/factory/scripts/store-sync.ts" "$local_dir/skills" "$store"
 DELIVERY_FACTORY_ROOT="$store/_factory" bash "$here/setup.sh"
 echo "Agent store -> $store"
 echo "Factory -> $store/_factory"
+if [[ "$has_provider" -eq 0 ]]; then
+  echo "Optional remote providers: rerun with --provider github, --provider gitlab, or --provider jira"
+fi
