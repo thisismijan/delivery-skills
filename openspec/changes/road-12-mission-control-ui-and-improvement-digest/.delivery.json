@@ -1,0 +1,12 @@
+{
+  "workItemKey": "ROAD-12",
+  "complexitySignal": "high",
+  "frontierJustification": "Upgrades the localhost monitor into an interactive Delivery Mission Control with run DAG visualization, live budget gauges, CSRF/token-guarded human-in-the-loop approval inbox writing audited ledger Approvals via CAS, pause notifications, and a cross-run improvement digest.",
+  "affectedAreas": [
+    "factory/scripts/monitor-server.ts",
+    "factory/scripts/monitor-ui.ts",
+    "factory/scripts/monitor-runs.ts",
+    "factory/scripts/improvement-digest.ts",
+    "factory/scripts/ledger-store.ts"
+  ]
+}

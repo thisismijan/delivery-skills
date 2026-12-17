@@ -1,0 +1,15 @@
+{
+  "workItemKey": "ROAD-6",
+  "complexitySignal": "high",
+  "frontierJustification": "Introduces a new fast-track SDLC lane (/delivery quick) with deterministic automatic escalation into the full factory when diff-scan detects sensitive surfaces, red zones, or scope growth, plus a standalone /delivery debug root-cause workflow.",
+  "affectedAreas": [
+    "factory/scripts/quick-gate.ts",
+    "factory/scripts/next-action.ts",
+    "skills/delivery/SKILL.md",
+    "skills/delivery/workflows/quick.md",
+    "skills/delivery/workflows/debug.md",
+    "skills/delivery/reference/help.md",
+    "skills/delivery/SDLC-CONSTITUTION.md",
+    "skills/delivery/sdlc-constitution.json"
+  ]
+}

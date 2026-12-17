@@ -1,0 +1,14 @@
+{
+  "workItemKey": "ROAD-11",
+  "complexitySignal": "high",
+  "frontierJustification": "Introduces a local stdio MCP server exposing core deterministic factory operations as schema-validated tools across any MCP-capable host while enforcing every fail-closed constitution, note-jail, and human-owned action boundary.",
+  "affectedAreas": [
+    "factory/scripts/delivery-mcp.ts",
+    "factory/bin/delivery.ts",
+    "factory/RUNTIME.md",
+    "adapters/cursor/README.md",
+    "adapters/claude-code/README.md",
+    "adapters/codex/README.md",
+    "docs/getting-started.md"
+  ]
+}

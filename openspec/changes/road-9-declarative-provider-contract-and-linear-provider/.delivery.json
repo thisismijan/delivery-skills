@@ -1,0 +1,19 @@
+{
+  "workItemKey": "ROAD-9",
+  "complexitySignal": "high",
+  "frontierJustification": "Refactors core provider-contract.ts and doctor.ts from hardcoded github/gitlab/jira tables to a declarative v2 provider.json registry and proves the extensibility contract by shipping a full Linear work-item provider.",
+  "affectedAreas": [
+    "factory/scripts/provider-contract.ts",
+    "factory/scripts/doctor.ts",
+    "factory/scripts/work-item-config.ts",
+    "factory/scripts/mcp-catalogues.ts",
+    "providers/github/provider.json",
+    "providers/gitlab/provider.json",
+    "providers/jira/provider.json",
+    "providers/linear/provider.json",
+    "providers/linear/linear-tracker.ts",
+    "providers/linear/setup.sh",
+    "providers/linear/README.md",
+    "docs/extending.md"
+  ]
+}
