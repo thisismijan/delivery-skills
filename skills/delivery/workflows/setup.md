@@ -8,6 +8,14 @@
   and print its complete Ready now, Needs setup, Host limitation, and
   Human-owned report. Doctor treats authenticated session tools as a live
   forge or tracker transport when they map the portable operations.
+- **Quick initialize (`/delivery init --quick`)** gates `init`, runs
+  `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --quick` to list work-item
+  options (any remote hint is informational, never auto-selected), waits for
+  explicit confirmation, then runs
+  `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --quick --work-items <provider-id>`
+  to update `.gitignore` and `.delivery/work-items.json` and skip optional
+  placement, board-map, worktree-file, and sandbox prompts until `/delivery init`
+  is run later.
 - **Initialize** is an explicit local mutation. First gate `init` with
   `${FACTORY_ROOT}/runtime-manifest.json`. Run `work-item-config.ts options`,
   explain the available choices with the Human decision brief (`reference/decision-brief.md`), and wait for
