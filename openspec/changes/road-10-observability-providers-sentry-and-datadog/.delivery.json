@@ -1,0 +1,18 @@
+{
+  "workItemKey": "ROAD-10",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/runtime-manifest.ts",
+    "factory/scripts/observability-provider.ts",
+    "providers/sentry/provider.json",
+    "providers/sentry/sentry-signals.ts",
+    "providers/sentry/setup.sh",
+    "providers/sentry/README.md",
+    "providers/datadog/provider.json",
+    "providers/datadog/datadog-signals.ts",
+    "providers/datadog/setup.sh",
+    "providers/datadog/README.md",
+    "skills/delivery/workflows/intake.md",
+    "skills/delivery/workflows/post-merge-verify.md"
+  ]
+}
