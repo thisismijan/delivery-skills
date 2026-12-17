@@ -13,6 +13,7 @@ import {
 	mutationGuardDoctorCheck,
 	remoteProviderDoctorChecks,
 	sessionToolDoctorChecks,
+	usageReadDoctorCheck,
 	workItemDoctorCheck,
 } from "./doctor";
 import {
@@ -732,6 +733,81 @@ test("an empty CURSOR_HOOKS_FILE makes doctor read the home hook file", async ()
 		await proc.exited;
 		expect(JSON.parse(stdout)).toMatchObject({
 			category: "Ready now",
+			ok: true,
+		});
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("usage.read doctor check reports ready when store is readable and non-blocking setup when missing", async () => {
+	const root = await mkdtemp(join(tmpdir(), "doctor-usage-read-"));
+	try {
+		const factory = join(root, "factory");
+		await mkdir(join(factory, "scripts"), { recursive: true });
+		await writeFile(
+			join(factory, "scripts", "host-usage-reader.ts"),
+			"// stub\n",
+		);
+		const runtime = overlayRuntimeManifest(
+			defaultRuntimeManifest(true),
+			parseRuntimeManifest({
+				version: 1,
+				adapter: "claude-code",
+				capabilities: {
+					"usage.read": {
+						available: true,
+						mode: "native",
+						invocation: "scripts/host-usage-reader.ts",
+					},
+				},
+			}),
+		);
+
+		const missingCheck = await usageReadDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env: { CLAUDE_CONFIG_DIR: join(root, "does-not-exist") },
+			home: root,
+		});
+		expect(missingCheck).toMatchObject({
+			category: "Needs setup",
+			name: "Host usage telemetry",
+			required: false,
+			ok: false,
+		});
+		const readiness = doctorReadiness([
+			{
+				category: "Ready now",
+				name: "Runtime manifest",
+				detail: "valid",
+				required: true,
+				ok: true,
+			},
+			{
+				category: "Ready now",
+				name: "Mutation guard",
+				detail: "verified",
+				required: false,
+				ok: true,
+			},
+			missingCheck as NonNullable<typeof missingCheck>,
+		]);
+		expect(readiness.readOnlyReady).toBe(true);
+		expect(readiness.fullLifecycleReady).toBe(true);
+
+		const claudeDir = join(root, ".claude");
+		await mkdir(claudeDir, { recursive: true });
+		const readyCheck = await usageReadDoctorCheck({
+			factoryRoot: factory,
+			runtime,
+			env: { CLAUDE_CONFIG_DIR: claudeDir },
+			home: root,
+		});
+		expect(readyCheck).toMatchObject({
+			category: "Ready now",
+			name: "Host usage telemetry",
+			required: false,
 			ok: true,
 		});
 	} finally {

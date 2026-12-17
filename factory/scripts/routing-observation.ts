@@ -7,6 +7,8 @@ export const Usage = z
 		source: z.enum(["tokens", "characters", "unavailable"]),
 		inputTokens: z.number().int().nonnegative().optional(),
 		outputTokens: z.number().int().nonnegative().optional(),
+		cachedInputTokens: z.number().int().nonnegative().optional(),
+		totalTokens: z.number().int().nonnegative().optional(),
 		inputChars: z.number().int().nonnegative().optional(),
 		outputChars: z.number().int().nonnegative().optional(),
 		costUsd: z.number().finite().nonnegative().optional(),
@@ -18,7 +20,9 @@ export const Usage = z
 		if (
 			usage.source === "tokens" &&
 			usage.inputTokens === undefined &&
-			usage.outputTokens === undefined
+			usage.outputTokens === undefined &&
+			usage.cachedInputTokens === undefined &&
+			usage.totalTokens === undefined
 		) {
 			ctx.addIssue({
 				code: "custom",

@@ -867,8 +867,10 @@ read-only even when its mutation guard is enforced. No value can raise a host
 to full lifecycle; only a verified mutation guard does that. A reinstall with
 `install.sh` or `adapters/sync-hosts.sh` keeps the declaration.
 
-`usage.read` is optional. Cursor, Claude Code, and Codex list it with
-`available: false` until a host can fill it in. When it is unavailable, spend
+`usage.read` is optional. Cursor, Claude Code, and Codex advertise it with
+`available: true`, `mode: "native"`, and `invocation: "scripts/host-usage-reader.ts"`,
+reading local session stores read-only and degrading to `source: "unavailable"`
+when no unambiguous session token record exists. When it is unavailable, spend
 recording falls back to a labelled dispatch estimate, and an `enforce` budget
 in `usd` or `tokens` pauses at the next check.
 

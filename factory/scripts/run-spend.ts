@@ -4,10 +4,16 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import type { HostUsage } from "./capture-usage";
+import {
+	type HostUsageResult,
+	HostUsageSnapshotSchema,
+	readHostUsage,
+} from "./host-usage-reader";
 import { resolveStateRoot } from "./improvement-state";
 import {
 	CONCURRENCY_CONFLICT_EXIT_CODE,
 	ConcurrencyConflict,
+	resolveActiveHost,
 } from "./ledger-store";
 import { type DeliveryLevel, LEVEL_SETTINGS } from "./levels";
 import type { Usage } from "./routing-observation";
@@ -39,6 +45,7 @@ export const SpendEntry = z
 		tier: z.enum(DISPATCH_TIERS),
 		amount: z.number().nonnegative(),
 		source: z.enum(["host-cost", "host-tokens", "dispatch-estimate"]),
+		usageSource: z.enum(["tokens", "characters", "unavailable"]).optional(),
 		label: z.string().min(1),
 	})
 	.strict();
@@ -195,7 +202,7 @@ function mergeSource(
 }
 
 export function amountFromUsage(input: {
-	usage?: Usage | HostUsage;
+	usage?: Usage | HostUsage | HostUsageResult;
 	tier: DispatchTier;
 	unit: BudgetUnit;
 	prices?: OperatorPriceTable;
@@ -215,15 +222,25 @@ export function amountFromUsage(input: {
 			};
 		}
 	}
+	const totalTokens =
+		usage && "totalTokens" in usage ? usage.totalTokens : undefined;
 	const inputTokens =
 		usage && "inputTokens" in usage ? usage.inputTokens : undefined;
 	const outputTokens =
 		usage && "outputTokens" in usage ? usage.outputTokens : undefined;
-	const tokens =
-		(typeof inputTokens === "number" ? inputTokens : 0) +
-		(typeof outputTokens === "number" ? outputTokens : 0);
+	const cachedInputTokens =
+		usage && "cachedInputTokens" in usage ? usage.cachedInputTokens : undefined;
 	const hasTokens =
-		typeof inputTokens === "number" || typeof outputTokens === "number";
+		typeof totalTokens === "number" ||
+		typeof inputTokens === "number" ||
+		typeof outputTokens === "number" ||
+		typeof cachedInputTokens === "number";
+	const tokens =
+		typeof totalTokens === "number" && Number.isFinite(totalTokens)
+			? totalTokens
+			: (typeof inputTokens === "number" ? inputTokens : 0) +
+				(typeof outputTokens === "number" ? outputTokens : 0) +
+				(typeof cachedInputTokens === "number" ? cachedInputTokens : 0);
 	if (hasTokens) {
 		if (input.unit === "tokens") {
 			return {
@@ -260,9 +277,10 @@ export function appendUsage(
 	record: SpendRecord,
 	input: {
 		tier: DispatchTier;
-		usage?: Usage | HostUsage;
+		usage?: Usage | HostUsage | HostUsageResult;
 		prices?: OperatorPriceTable;
 		at?: string;
+		usageSource?: "tokens" | "characters" | "unavailable";
 	},
 ): SpendRecord {
 	const { amount, source, label } = amountFromUsage({
@@ -271,11 +289,17 @@ export function appendUsage(
 		unit: record.unit,
 		prices: input.prices,
 	});
+	const derivedUsageSource =
+		input.usageSource ??
+		(input.usage && "source" in input.usage ? input.usage.source : undefined);
 	const entry: SpendEntry = {
 		at: input.at ?? new Date().toISOString(),
 		tier: input.tier,
 		amount,
 		source,
+		...(derivedUsageSource !== undefined
+			? { usageSource: derivedUsageSource }
+			: {}),
 		label,
 	};
 	const dispatchesByTier = { ...record.dispatchesByTier };
@@ -885,7 +909,36 @@ if (import.meta.main) {
 			process.exit(0);
 		}
 		if (command === "record") {
-			const [repoRoot, runId, tier, usagePath] = rest;
+			const args = [...rest];
+			const takeFlag = (flag: string): string | undefined => {
+				const idx = args.indexOf(flag);
+				if (idx < 0) return undefined;
+				const value = args[idx + 1];
+				if (!value || value.startsWith("--")) {
+					throw new Error(`${flag} requires a value`);
+				}
+				args.splice(idx, 2);
+				return value;
+			};
+			const takeBool = (flag: string): boolean => {
+				const idx = args.indexOf(flag);
+				if (idx < 0) return false;
+				args.splice(idx, 1);
+				return true;
+			};
+			const fromHost = takeBool("--from-host");
+			const hostFlag = takeFlag("--host");
+			const sessionId = takeFlag("--session");
+			const sinceIso = takeFlag("--since");
+			const startSnapshotPath = takeFlag("--start-snapshot");
+			const manifestPath = takeFlag("--manifest");
+			const unknownFlag = args.find((arg) => arg.startsWith("-"));
+			if (unknownFlag) {
+				console.error(`unknown flag '${unknownFlag}'`);
+				console.error(`usage: ${RUN_SPEND_RECORD_INVOCATION}`);
+				process.exit(2);
+			}
+			const [repoRoot, runId, tier, usagePath] = args;
 			if (!repoRoot || !runId || !tier) {
 				console.error(`usage: ${RUN_SPEND_RECORD_INVOCATION}`);
 				process.exit(2);
@@ -913,15 +966,39 @@ if (import.meta.main) {
 				console.error("spend record could not be created");
 				process.exit(1);
 			}
-			let usage: Usage | HostUsage | undefined;
+			let usage: Usage | HostUsage | HostUsageResult | undefined;
+			let usageSource: "tokens" | "characters" | "unavailable" | undefined;
 			if (usagePath) {
 				usage = JSON.parse(await readFile(usagePath, "utf8")) as
 					| Usage
 					| HostUsage;
+			} else if (fromHost) {
+				const resolvedHost =
+					hostFlag ??
+					resolveActiveHost({
+						manifestPath,
+						env: process.env,
+					});
+				const startSnapshot = startSnapshotPath
+					? HostUsageSnapshotSchema.parse(
+							JSON.parse(await readFile(startSnapshotPath, "utf8")),
+						)
+					: undefined;
+				const hostResult = await readHostUsage({
+					host: resolvedHost,
+					repoRoot,
+					sessionId,
+					sinceIso,
+					startSnapshot,
+					env: process.env,
+				});
+				usage = hostResult;
+				usageSource = hostResult.source;
 			}
 			const updated = appendUsage(record, {
 				tier: parsedTier.data,
 				usage,
+				...(usageSource !== undefined ? { usageSource } : {}),
 			});
 			const written = await writeSpend(
 				stateRoot,
@@ -929,14 +1006,17 @@ if (import.meta.main) {
 				record.generation,
 				updated,
 			);
-			// Append only. Stage-boundary `check` / `preflight-batch` own pauses.
 			const gate = checkBudget(written, config.budgetMode);
+			const applied = fromHost
+				? await applyGateAndPersist(stateRoot, runId, written, gate)
+				: { gate, record: written };
 			console.log(
 				JSON.stringify({
-					...gate,
+					...applied.gate,
 					recorded: true,
-					spent: written.spent,
-					brief: formatSpendBrief(gate),
+					spent: applied.record.spent,
+					...(usageSource !== undefined ? { usageSource } : {}),
+					brief: formatSpendBrief(applied.gate),
 				}),
 			);
 			process.exit(0);

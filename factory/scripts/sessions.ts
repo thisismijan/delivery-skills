@@ -5,6 +5,12 @@ import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
 import { findChange } from "./find-change";
+import {
+	HostUsageSnapshotSchema,
+	normalizeUsageHost,
+	readHostUsage,
+	snapshotFromHostUsage,
+} from "./host-usage-reader";
 import { sanitizeHumanText } from "./human-text";
 import { resolveStateRoot } from "./improvement-state";
 import {
@@ -22,6 +28,7 @@ import {
 	loadModelCatalogue,
 	normalizeModelSlug,
 } from "./model-catalogue";
+import type { SessionProvider } from "./monitor-types";
 import { loadRunObservations } from "./record-routing";
 import {
 	type SkippedDispatch,
@@ -118,6 +125,7 @@ export const SessionUsageSchema = z
 		outputTokens: z.number().int().nonnegative().optional(),
 		cachedInputTokens: z.number().int().nonnegative().optional(),
 		reasoningTokens: z.number().int().nonnegative().optional(),
+		totalTokens: z.number().int().nonnegative().optional(),
 		inputChars: z.number().int().nonnegative().optional(),
 		outputChars: z.number().int().nonnegative().optional(),
 		costUsd: z.number().finite().nonnegative().optional(),
@@ -131,7 +139,8 @@ export const SessionUsageSchema = z
 			usage.inputTokens !== undefined ||
 			usage.outputTokens !== undefined ||
 			usage.cachedInputTokens !== undefined ||
-			usage.reasoningTokens !== undefined;
+			usage.reasoningTokens !== undefined ||
+			usage.totalTokens !== undefined;
 		if (usage.source === "tokens" && !hasTokens) {
 			ctx.addIssue({
 				code: "custom",
@@ -158,6 +167,7 @@ const RawUsageInputSchema = z
 		outputTokens: z.number().int().nonnegative().optional(),
 		cachedInputTokens: z.number().int().nonnegative().optional(),
 		reasoningTokens: z.number().int().nonnegative().optional(),
+		totalTokens: z.number().int().nonnegative().optional(),
 		inputChars: z.number().int().nonnegative().optional(),
 		outputChars: z.number().int().nonnegative().optional(),
 		costUsd: z.number().finite().nonnegative().optional(),
@@ -173,7 +183,8 @@ export function normalizeSessionUsage(raw: unknown): SessionUsage {
 		parsed.inputTokens !== undefined ||
 		parsed.outputTokens !== undefined ||
 		parsed.cachedInputTokens !== undefined ||
-		parsed.reasoningTokens !== undefined;
+		parsed.reasoningTokens !== undefined ||
+		parsed.totalTokens !== undefined;
 	const hasChars =
 		parsed.inputChars !== undefined || parsed.outputChars !== undefined;
 	const source =
@@ -202,6 +213,7 @@ export const SessionDispatchRecordSchema = z
 		endedAt: z.string().datetime().optional(),
 		wallTimeMs: z.number().int().nonnegative().optional(),
 		usage: SessionUsageSchema.optional(),
+		startUsageSnapshot: HostUsageSnapshotSchema.optional(),
 		taskId: SafePathSegment.optional(),
 		note: z.string().trim().min(1).optional(),
 	})
@@ -219,6 +231,7 @@ export const SessionStartInputSchema = z
 		host: ValidHostId.optional(),
 		sessionId: z.string().trim().min(1).optional(),
 		startedAt: z.string().datetime().optional(),
+		startUsageSnapshot: HostUsageSnapshotSchema.optional(),
 		taskId: SafePathSegment.optional(),
 		note: z.string().trim().min(1).optional(),
 	})
@@ -500,6 +513,8 @@ export async function startSessionDispatch(
 		manifestPath?: string;
 		env?: Record<string, string | undefined>;
 		now?: () => Date;
+		repoRoot?: string;
+		hostProviders?: readonly SessionProvider[];
 	} = {},
 ): Promise<{ record: SessionDispatchRecord; path: string }> {
 	const parsed = SessionStartInputSchema.parse(input);
@@ -518,6 +533,29 @@ export async function startSessionDispatch(
 				env: options.env,
 			}),
 		);
+	const startedAt = parsed.startedAt ?? now.toISOString();
+	let startUsageSnapshot = parsed.startUsageSnapshot;
+	if (
+		startUsageSnapshot === undefined &&
+		options.repoRoot !== undefined &&
+		normalizeUsageHost(resolvedHost) !== undefined
+	) {
+		try {
+			const baseline = await readHostUsage({
+				host: resolvedHost as string,
+				repoRoot: options.repoRoot,
+				sessionId: parsed.sessionId,
+				env: options.env,
+				now,
+				providers: options.hostProviders,
+			});
+			if (baseline.source === "tokens") {
+				startUsageSnapshot = snapshotFromHostUsage(baseline, startedAt);
+			}
+		} catch {
+			// Baseline snapshot is opportunistic; start never fails on an unreadable host store.
+		}
+	}
 	const record = SessionDispatchRecordSchema.parse({
 		version: 1,
 		id,
@@ -530,7 +568,8 @@ export async function startSessionDispatch(
 		...(resolvedHost !== undefined ? { host: resolvedHost } : {}),
 		...(parsed.sessionId !== undefined ? { sessionId: parsed.sessionId } : {}),
 		status: "running",
-		startedAt: parsed.startedAt ?? now.toISOString(),
+		startedAt,
+		...(startUsageSnapshot !== undefined ? { startUsageSnapshot } : {}),
 		...(parsed.taskId !== undefined ? { taskId: parsed.taskId } : {}),
 		...(parsed.note !== undefined
 			? { note: sanitizeHumanText(parsed.note) }
@@ -566,6 +605,13 @@ export async function finishSessionDispatch(
 	options: {
 		factoryRoot?: string;
 		now?: () => Date;
+		fromHost?: boolean;
+		repoRoot?: string;
+		host?: string;
+		sessionId?: string;
+		manifestPath?: string;
+		env?: Record<string, string | undefined>;
+		hostProviders?: readonly SessionProvider[];
 	} = {},
 ): Promise<{ record: SessionDispatchRecord; path: string }> {
 	const parsed = SessionFinishInputSchema.parse(input);
@@ -594,13 +640,58 @@ export async function finishSessionDispatch(
 		0,
 		Date.parse(endedAt) - Date.parse(existing.startedAt),
 	);
-	const usage = parsed.usage
+	let resolvedUsageInput = parsed.usage;
+	let matchedSessionId = existing.sessionId;
+	if (options.fromHost && resolvedUsageInput === undefined) {
+		const resolvedHost =
+			options.host ??
+			existing.host ??
+			resolveActiveHost({
+				manifestPath: options.manifestPath,
+				env: options.env,
+			});
+		const lookupSessionId =
+			options.sessionId ??
+			existing.sessionId ??
+			existing.startUsageSnapshot?.sessionId;
+		const sinceIso =
+			lookupSessionId === undefined ? existing.startedAt : undefined;
+		const hostResult = await readHostUsage({
+			host: resolvedHost,
+			repoRoot: options.repoRoot ?? stateRoot,
+			sessionId: lookupSessionId,
+			sinceIso,
+			startSnapshot: existing.startUsageSnapshot,
+			env: options.env,
+			now,
+			providers: options.hostProviders,
+		});
+		if (hostResult.source === "tokens") {
+			matchedSessionId = matchedSessionId ?? hostResult.sessionId;
+			resolvedUsageInput = {
+				source: "tokens",
+				totalTokens: hostResult.totalTokens,
+				...(hostResult.inputTokens !== undefined
+					? { inputTokens: hostResult.inputTokens }
+					: {}),
+				...(hostResult.outputTokens !== undefined
+					? { outputTokens: hostResult.outputTokens }
+					: {}),
+				...(hostResult.cachedInputTokens !== undefined
+					? { cachedInputTokens: hostResult.cachedInputTokens }
+					: {}),
+			};
+		} else {
+			resolvedUsageInput = { source: "unavailable" };
+		}
+	}
+	const usage = resolvedUsageInput
 		? normalizeSessionUsage({
-				...parsed.usage,
-				startedAt: parsed.usage.startedAt ?? existing.startedAt,
-				endedAt: parsed.usage.endedAt ?? endedAt,
+				...resolvedUsageInput,
+				startedAt: resolvedUsageInput.startedAt ?? existing.startedAt,
+				endedAt: resolvedUsageInput.endedAt ?? endedAt,
 				wallTimeMs:
-					parsed.usage.wallTimeMs ??
+					resolvedUsageInput.wallTimeMs ??
 					parsed.wallTimeMs ??
 					(Number.isFinite(computedWall) ? computedWall : undefined),
 			})
@@ -611,6 +702,7 @@ export async function finishSessionDispatch(
 		(Number.isFinite(computedWall) ? computedWall : undefined);
 	const updated = SessionDispatchRecordSchema.parse({
 		...existing,
+		...(matchedSessionId !== undefined ? { sessionId: matchedSessionId } : {}),
 		status: parsed.status ?? "completed",
 		endedAt,
 		...(wallTimeMs !== undefined ? { wallTimeMs } : {}),
@@ -911,7 +1003,8 @@ function hasTokens(usage: SessionUsage | null | undefined): boolean {
 		usage.inputTokens !== undefined ||
 		usage.outputTokens !== undefined ||
 		usage.cachedInputTokens !== undefined ||
-		usage.reasoningTokens !== undefined
+		usage.reasoningTokens !== undefined ||
+		usage.totalTokens !== undefined
 	);
 }
 
@@ -920,6 +1013,7 @@ function sumTokens(dispatches: readonly SessionDispatchView[]): TokenTotals {
 	let output = 0;
 	let cachedInput = 0;
 	let reasoning = 0;
+	let total = 0;
 	let hasInput = false;
 	let hasOutput = false;
 	let hasCached = false;
@@ -949,13 +1043,16 @@ function sumTokens(dispatches: readonly SessionDispatchView[]): TokenTotals {
 			reasoning += usage.reasoningTokens;
 			hasReasoning = true;
 		}
+		total +=
+			usage?.totalTokens ??
+			(usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0);
 	}
 	return {
 		input: hasInput ? input : null,
 		output: hasOutput ? output : null,
 		cachedInput: hasCached ? cachedInput : null,
 		reasoning: hasReasoning ? reasoning : null,
-		total: measuredCount > 0 ? input + output : null,
+		total: measuredCount > 0 ? total : null,
 		measuredCount,
 		unmeasuredCount,
 	};
@@ -1873,7 +1970,9 @@ function fmtSingleDispatchTokens(dispatch: SessionDispatchView): string {
 	if (u?.inputTokens !== undefined) parts.push(`${fmtInt(u.inputTokens)} in`);
 	if (u?.outputTokens !== undefined)
 		parts.push(`${fmtInt(u.outputTokens)} out`);
-	const total = (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0);
+	const total =
+		u?.totalTokens ?? (u?.inputTokens ?? 0) + (u?.outputTokens ?? 0);
+	if (parts.length === 0) return `${fmtInt(total)} total`;
 	return `${parts.join(" / ")} (${fmtInt(total)} total)`;
 }
 
@@ -3528,6 +3627,7 @@ export async function runSessionsCli(
 					manifestPath,
 					env,
 					now: options.now,
+					repoRoot,
 				},
 			);
 			return {
@@ -3540,6 +3640,10 @@ export async function runSessionsCli(
 		if (command === "finish") {
 			const status = takeFlagValue(rawArgs, "--status");
 			const usageFile = takeFlagValue(rawArgs, "--usage");
+			const fromHost = takeBoolFlag(rawArgs, "--from-host");
+			const host = takeFlagValue(rawArgs, "--host");
+			const sessionId = takeFlagValue(rawArgs, "--session");
+			const manifestPath = takeFlagValue(rawArgs, "--manifest");
 			const inputTokens = parseNonNegInt(
 				takeFlagValue(rawArgs, "--input-tokens"),
 				"--input-tokens",
@@ -3609,6 +3713,12 @@ export async function runSessionsCli(
 				{
 					factoryRoot: options.factoryRoot,
 					now: options.now,
+					fromHost,
+					repoRoot,
+					host,
+					sessionId,
+					manifestPath,
+					env,
 				},
 			);
 			return {

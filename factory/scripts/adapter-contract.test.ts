@@ -316,3 +316,21 @@ test("an adapter without the worker dispatch entry stays valid", () => {
 	expect(runtime.capabilities["worker.dispatch"]).toBeUndefined();
 	expect(ADAPTER_CAPABILITY_IDS).not.toContain("worker.dispatch");
 });
+
+test("cursor, claude-code, and codex adapters advertise native usage.read backed by host-usage-reader", () => {
+	expect(
+		existsSync(join(packRoot, "factory", "scripts", "host-usage-reader.ts")),
+	).toBe(true);
+	for (const name of ["cursor", "claude-code", "codex"] as const) {
+		const raw = JSON.parse(
+			readFileSync(join(adaptersRoot, name, "adapter.json"), "utf8"),
+		) as unknown;
+		expect(validateAdapterManifest(raw, name)).toEqual([]);
+		const runtime = parseRuntimeManifest(adapterRuntimeManifest(raw, name));
+		expect(runtime.capabilities["usage.read"]).toEqual({
+			available: true,
+			mode: "native",
+			invocation: "scripts/host-usage-reader.ts",
+		});
+	}
+});
