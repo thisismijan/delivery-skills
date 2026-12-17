@@ -519,3 +519,456 @@ test("renders Needs input and Unviewed attention states, filters them, and dismi
 	expect(node("kpi-attention").textContent).toBe("1");
 	expect(node("kpi-sessions").textContent).toBe("0");
 });
+
+function bootMissionControl(options: {
+	csrfToken?: string;
+	sessions?: AgentSession[];
+	runsSnapshots?: unknown[];
+	digest?: unknown;
+	onPost?: (post: Posted) => { ok?: boolean; status?: number; body: unknown };
+	notificationPermission?: "default" | "granted" | "denied";
+}) {
+	const csrfToken = options.csrfToken ?? "a".repeat(64);
+	const html = renderMonitorHtml(csrfToken);
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const n = new FakeNode("div");
+		if (id === "notify-pauses") n.checked = false;
+		nodes.set(id, n);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	const posts: Posted[] = [];
+	const notifications: { title: string; options?: unknown }[] = [];
+	let runsPollIndex = 0;
+
+	class FakeNotification {
+		static permission = options.notificationPermission ?? "granted";
+		static async requestPermission() {
+			return FakeNotification.permission;
+		}
+		constructor(title: string, opts?: unknown) {
+			notifications.push({ title, options: opts });
+		}
+	}
+
+	const document = {
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+		createElementNS: (_ns: string, tag: string) => new FakeNode(tag),
+	};
+	const sessions = options.sessions ?? [];
+	const fakeFetch = async (url: string, init?: RequestInit) => {
+		if (init?.method === "POST") {
+			const post: Posted = {
+				url,
+				body: JSON.parse(String(init.body)),
+				headers: init.headers as Record<string, string>,
+			};
+			posts.push(post);
+			const result = options.onPost?.(post) ?? {
+				ok: true,
+				status: 200,
+				body: { ok: true, generation: 5 },
+			};
+			return {
+				ok: result.ok ?? true,
+				status: result.status ?? 200,
+				json: async () => result.body,
+			};
+		}
+		if (url.startsWith("/api/runs")) {
+			const list = options.runsSnapshots ?? [
+				{
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					stateRoot: "/tmp/.delivery",
+					runs: [],
+					unreadable: [],
+					summary: {
+						totalRuns: 0,
+						activeRuns: 0,
+						waitingRuns: 0,
+						pausedRuns: 0,
+						completedRuns: 0,
+						pendingInboxCount: 0,
+					},
+				},
+			];
+			const snap = list[Math.min(runsPollIndex, list.length - 1)];
+			runsPollIndex += 1;
+			return { ok: true, status: 200, json: async () => snap };
+		}
+		if (url.startsWith("/api/digest")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () =>
+					options.digest ?? {
+						generatedAt: "2026-10-29T12:00:00.000Z",
+						runsAnalyzed: 0,
+						totalPapercuts: 0,
+						clusters: [],
+						stageHotspots: [],
+						spendSummaries: [],
+						costTrends: {
+							measuredRuns: 0,
+							unmeasuredRuns: 0,
+							averages: {},
+							trends: [],
+						},
+						seedCommands: [],
+						summary: ["No runs recorded yet."],
+						warnings: [],
+					},
+			};
+		}
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{
+						provider: "delivery",
+						mode: "available",
+						sessionCount: sessions.length,
+					},
+				],
+				sessions,
+			}),
+		};
+	};
+
+	new Function(
+		"document",
+		"fetch",
+		"Notification",
+		"setInterval",
+		"clearInterval",
+		script,
+	)(
+		document,
+		fakeFetch,
+		FakeNotification,
+		() => 1,
+		() => undefined,
+	);
+
+	return {
+		node: (id: string) => nodes.get(id) as FakeNode,
+		posts,
+		notifications,
+		html,
+		script,
+	};
+}
+
+test("Mission Control tabs render Runs & Inbox DAG, budget gauge, verdict drawer, typed CAS approval with CSRF, and Digest", async () => {
+	const csrfToken = "b".repeat(64);
+	const hostile = '<img src=x onerror="alert(1)">';
+	const runsSnapshot = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		stateRoot: "/tmp/.delivery",
+		runs: [
+			{
+				runId: "run-mc",
+				file: "run-mc.md",
+				title: "Wave 1 Delivery",
+				created: "2026-10-29T10:00:00Z",
+				generation: 4,
+				level: "max",
+				continuousDelivery: true,
+				status: "waiting",
+				pauseReason: "[waiting: red-zone abc-1-auth]",
+				tickets: [
+					{
+						key: "ABC-1",
+						title: "Auth core",
+						stage: "execute",
+						mr: "!12",
+						blockedBy: [],
+						status: "[waiting: red-zone abc-1-auth]",
+						wave: 0,
+						change: "abc-1-auth",
+						holdoutVerdict: {
+							satisfied: "changes_requested",
+							specFaithful: true,
+							testsMeaningful: true,
+							codeMatchesSpec: false,
+							readyForMain: false,
+							findings: [`Finding ${hostile}`],
+							shouldEscalate: false,
+							summary: `Summary ${hostile}`,
+						},
+						diffExcerpt: {
+							text: `+const safe = "${hostile}";`,
+							truncated: false,
+							totalChars: 30,
+						},
+					},
+					{
+						key: "ABC-2",
+						title: "Follow-up",
+						stage: "draft",
+						mr: null,
+						blockedBy: ["ABC-1"],
+						status: "[pending]",
+						wave: 1,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [
+					{ wave: 0, keys: ["ABC-1"], status: "waiting" },
+					{ wave: 1, keys: ["ABC-2"], status: "pending" },
+				],
+				budget: {
+					spent: 60,
+					ceiling: 100,
+					limit: 100,
+					unit: "tokens",
+					source: "host-tokens",
+					softFraction: 0.5,
+					softArmed: true,
+					generation: 2,
+					percent: 60,
+					unmeasuredDispatches: 0,
+					dispatchesByTier: { standard: 2, frontier: 1, lens: 0 },
+					paused: false,
+				},
+				inboxItems: [
+					{
+						id: "red-zone:abc-1-auth",
+						kind: "red-zone",
+						targetId: "abc-1-auth",
+						requiredPhrase: "red-zone abc-1-auth",
+						summary: "Touches auth middleware",
+						key: "ABC-1",
+					},
+				],
+			},
+		],
+		unreadable: [],
+		summary: {
+			totalRuns: 1,
+			activeRuns: 0,
+			waitingRuns: 1,
+			pausedRuns: 0,
+			completedRuns: 0,
+			pendingInboxCount: 1,
+		},
+	};
+
+	const digestPayload = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		runsAnalyzed: 3,
+		totalPapercuts: 3,
+		clusters: [
+			{
+				scriptOrSkill: "execute",
+				count: 2,
+				severities: { friction: 1, bug: 1, docs: 0 },
+				affectedRuns: ["r1", "r2"],
+				ids: ["pc-1", "pc-2"],
+				samples: [
+					{
+						id: "pc-1",
+						runId: "r1",
+						stage: "execute",
+						expected: "pass",
+						actual: "retry",
+						suggestedFix: "clear cache",
+						severity: "friction",
+					},
+				],
+				seedCommand: "/delivery improve all",
+			},
+		],
+		stageHotspots: [
+			{
+				stage: "execute",
+				dispatches: 6,
+				failed: 1,
+				stopped: 0,
+				greenGateAttempts: 4,
+				reviewRounds: 0,
+				voidedVerdicts: 0,
+			},
+		],
+		spendSummaries: [
+			{
+				runId: "r1",
+				spent: 12,
+				ceiling: 50,
+				unit: "dispatches",
+				source: "dispatch-estimate",
+				unmeasuredDispatches: 0,
+				entriesCount: 4,
+			},
+		],
+		costTrends: {
+			measuredRuns: 0,
+			unmeasuredRuns: 3,
+			averages: {
+				reviewRounds: { value: 1, runs: 3 },
+				greenGateRepairs: { value: 1.5, runs: 3 },
+				papercuts: { value: 1, runs: 3 },
+				tokens: { value: null, runs: 0 },
+				costUsd: { value: null, runs: 0 },
+			},
+			trends: [],
+		},
+		seedCommands: ["/delivery improve all"],
+		summary: ["3 runs read; 0 of 3 runs recorded token counts."],
+		warnings: [],
+	};
+
+	const { node, posts } = bootMissionControl({
+		csrfToken,
+		runsSnapshots: [runsSnapshot],
+		digest: digestPayload,
+		onPost: () => ({
+			ok: true,
+			status: 200,
+			body: {
+				ok: true,
+				generation: 5,
+				line: "- 2026-10-29T12:00:00Z red-zone abc-1-auth",
+			},
+		}),
+	});
+	await settle();
+
+	// Switch to Runs & Inbox tab
+	node("tab-runs").click();
+	await settle();
+
+	expect(node("panel-sessions").hidden).toBe(true);
+	expect(node("panel-runs").hidden).toBe(false);
+	expect(node("panel-digest").hidden).toBe(true);
+
+	const runsText = node("runs-list").textContent;
+	expect(runsText).toContain("run-mc");
+	expect(runsText).toContain("ABC-1");
+	expect(runsText).toContain("ABC-2");
+	expect(runsText).toContain("60 / 100 tokens");
+	expect(runsText).toContain("red-zone abc-1-auth");
+	expect(node("runs-list").find((n) => n.tag === "svg").length).toBeGreaterThan(
+		0,
+	);
+
+	// Open read-only holdout verdict/diff inspector drawer
+	const inspectBtn = node("runs-list").byClass("inspect-btn")[0];
+	expect(inspectBtn).toBeDefined();
+	inspectBtn?.click();
+	expect(node("verdict-drawer").hidden).toBe(false);
+	expect(node("verdict-drawer").textContent).toContain(hostile);
+
+	// Approval input must NOT be pre-filled with canned words
+	const wordsInput = node("runs-list").byClass("approval-words")[0];
+	expect(wordsInput).toBeDefined();
+	if (!wordsInput) throw new Error("expected approval-words input");
+	expect(wordsInput.value).toBe("");
+	wordsInput.value = "Reviewed auth scope; red-zone abc-1-auth";
+	const submitBtn = node("runs-list").byClass("approval-submit")[0];
+	expect(submitBtn).toBeDefined();
+	submitBtn?.click();
+	await settle();
+
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/runs/run-mc/approve");
+	expect(posts[0]?.headers["X-Delivery-CSRF"]).toBe(csrfToken);
+	expect(posts[0]?.body).toMatchObject({
+		kind: "red-zone",
+		expectedGeneration: 4,
+		targetId: "abc-1-auth",
+		operatorWords: "Reviewed auth scope; red-zone abc-1-auth",
+	});
+
+	// Switch to Digest tab
+	node("tab-digest").click();
+	await settle();
+	expect(node("panel-digest").hidden).toBe(false);
+	const digestText = node("digest-view").textContent;
+	expect(digestText).toContain("execute");
+	expect(digestText).toContain("/delivery improve all");
+	expect(digestText).toContain("not measured");
+});
+
+test("opt-in pause notifications fire only when enabled and a run transitions into waiting or paused", async () => {
+	const activeRunItem = {
+		runId: "run-watch",
+		file: "run-watch.md",
+		title: "Watch Run",
+		created: "2026-10-29T10:00:00Z",
+		generation: 1,
+		level: "standard",
+		continuousDelivery: false,
+		status: "active",
+		pauseReason: null,
+		tickets: [],
+		waves: [],
+		budget: null,
+		inboxItems: [],
+	};
+	const activeRun = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		stateRoot: "/tmp/.delivery",
+		runs: [activeRunItem],
+		unreadable: [],
+		summary: {
+			totalRuns: 1,
+			activeRuns: 1,
+			waitingRuns: 0,
+			pausedRuns: 0,
+			completedRuns: 0,
+			pendingInboxCount: 0,
+		},
+	};
+	const pausedRun = {
+		...activeRun,
+		runs: [
+			{
+				...activeRunItem,
+				status: "paused",
+				pauseReason: "[paused: budget]",
+				inboxItems: [
+					{
+						id: "budget-raise:run-watch",
+						kind: "budget-raise",
+						targetId: "run-watch",
+						requiredPhrase: "raise budget ceiling",
+						summary: "Budget paused",
+					},
+				],
+			},
+		],
+		summary: {
+			...activeRun.summary,
+			activeRuns: 0,
+			pausedRuns: 1,
+			pendingInboxCount: 1,
+		},
+	};
+
+	const { node, notifications } = bootMissionControl({
+		runsSnapshots: [activeRun, pausedRun],
+		notificationPermission: "granted",
+	});
+	await settle();
+	expect(notifications).toHaveLength(0);
+
+	// Opt in to pause notifications
+	const toggle = node("notify-pauses");
+	toggle.checked = true;
+	for (const fn of toggle.listeners.change ?? []) fn({ target: toggle });
+
+	// Trigger refresh -> run transitions from active to paused
+	node("refresh").click();
+	await settle();
+
+	expect(notifications).toHaveLength(1);
+	expect(notifications[0]?.title).toContain("run-watch");
+});

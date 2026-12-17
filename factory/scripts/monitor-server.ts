@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createClaudeCodeProvider } from "./claude-code-provider";
@@ -7,6 +8,8 @@ import { createCursorCliProvider } from "./cursor-cli-provider";
 import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import { createCursorIdeProvider } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
+import { buildImprovementDigest } from "./improvement-digest";
+import { ConcurrencyConflict } from "./ledger-store";
 import {
 	type EmergencyStopExecutor,
 	EmergencyStopRequest,
@@ -18,6 +21,14 @@ import {
 	createMonthlyTokenReader,
 	summarizeSnapshotMonthlyTokens,
 } from "./monitor-monthly-tokens";
+import {
+	ALLOWED_APPROVAL_KINDS,
+	type ApprovalKind,
+	InboxNotFoundError,
+	InboxValidationError,
+	aggregateRuns,
+	applyInboxApproval,
+} from "./monitor-runs";
 import {
 	type AgentSession,
 	type SessionFilter,
@@ -37,6 +48,7 @@ export interface MonitorServerHandle {
 	url: string;
 	port: number;
 	hostname: "127.0.0.1";
+	csrfToken: string;
 	stop(): void;
 }
 
@@ -51,11 +63,21 @@ const HTML_HEADERS = {
 	"X-Content-Type-Options": "nosniff",
 };
 
-const LOOPBACK_ORIGIN = /^http:\/\/127\.0\.0\.1(:\d+)?$/;
 const MAX_KILL_TARGETS = 500;
 const KillAllBody = z.object({
 	targetIds: z.array(z.string().min(1).max(500)).max(MAX_KILL_TARGETS),
 });
+
+const ApproveBody = z
+	.object({
+		kind: z.enum(ALLOWED_APPROVAL_KINDS),
+		expectedGeneration: z.number().int().nonnegative(),
+		targetId: z.string().min(1).max(128),
+		operatorWords: z.string().max(1000),
+		newCeiling: z.number().finite().positive().optional(),
+		mr: z.string().min(1).max(32).optional(),
+	})
+	.strict();
 
 type KillStatus = "stopped" | "skipped" | "failed";
 interface KillResult {
@@ -63,6 +85,19 @@ interface KillResult {
 	ok: boolean;
 	status: KillStatus;
 	message: string;
+}
+
+function validCsrfToken(provided: string | null, expected: string): boolean {
+	if (!provided) return false;
+	const left = Buffer.from(provided, "utf8");
+	const right = Buffer.from(expected, "utf8");
+	return left.length === right.length && timingSafeEqual(left, right);
+}
+
+function validLoopbackOrigin(origin: string | null, port: number): boolean {
+	if (origin === null) return false;
+	if (origin === `http://${LOOPBACK}:${port}`) return true;
+	return port === 80 && origin === `http://${LOOPBACK}`;
 }
 
 async function killSession(
@@ -153,6 +188,7 @@ export function startMonitorServer(options: {
 			`The monitor binds only to the ${LOOPBACK} loopback address, not '${host}'.`,
 		);
 	}
+	const csrfToken = randomBytes(32).toString("hex");
 	const providers =
 		options.providers ??
 		defaultProviders({
@@ -170,6 +206,8 @@ export function startMonitorServer(options: {
 		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
 
+	let boundPort = options.port ?? DEFAULT_PORT;
+
 	const server = Bun.serve({
 		hostname: LOOPBACK,
 		port: options.port ?? DEFAULT_PORT,
@@ -181,13 +219,103 @@ export function startMonitorServer(options: {
 			const url = new URL(request.url);
 			if (request.method === "POST") {
 				const origin = request.headers.get("origin");
-				if (origin !== null && !LOOPBACK_ORIGIN.test(origin)) {
+				if (!validLoopbackOrigin(origin, boundPort)) {
 					return json({ error: "Forbidden origin" }, 403);
+				}
+				if (
+					!validCsrfToken(request.headers.get("x-delivery-csrf"), csrfToken)
+				) {
+					return json({ error: "Missing or invalid CSRF token" }, 403);
 				}
 				const type = request.headers.get("content-type") ?? "";
 				if (type.split(";")[0]?.trim().toLowerCase() !== "application/json") {
 					return json({ error: "Content-Type must be application/json" }, 415);
 				}
+
+				const approveMatch = /^\/api\/runs\/([^/]+)\/approve$/.exec(
+					url.pathname,
+				);
+				if (approveMatch) {
+					let runId: string;
+					try {
+						runId = decodeURIComponent(approveMatch[1] as string);
+					} catch {
+						return json({ error: "Invalid run id" }, 400);
+					}
+					let rawBody: unknown;
+					try {
+						rawBody = await request.json();
+					} catch {
+						return json({ error: "Invalid JSON body" }, 400);
+					}
+					if (
+						typeof rawBody !== "object" ||
+						rawBody === null ||
+						Array.isArray(rawBody)
+					) {
+						return json({ error: "Request body must be a JSON object" }, 400);
+					}
+					const rawKind = (rawBody as Record<string, unknown>).kind;
+					if (
+						typeof rawKind !== "string" ||
+						!(ALLOWED_APPROVAL_KINDS as readonly string[]).includes(rawKind)
+					) {
+						return json(
+							{
+								error: `Forbidden or unsupported approval kind '${String(rawKind)}'. Only red-zone, needs-validation, and budget-raise are permitted.`,
+							},
+							400,
+						);
+					}
+					const parsed = ApproveBody.safeParse(rawBody);
+					if (!parsed.success) {
+						return json(
+							{
+								error:
+									parsed.error.issues[0]?.message ?? "Invalid approval payload",
+							},
+							400,
+						);
+					}
+					try {
+						const result = await applyInboxApproval({
+							repoRoot: options.repoRoot,
+							...(options.stateRoot === undefined
+								? {}
+								: { stateRoot: options.stateRoot }),
+							runId,
+							kind: parsed.data.kind as ApprovalKind,
+							expectedGeneration: parsed.data.expectedGeneration,
+							targetId: parsed.data.targetId,
+							operatorWords: parsed.data.operatorWords,
+							...(parsed.data.newCeiling === undefined
+								? {}
+								: { newCeiling: parsed.data.newCeiling }),
+							...(parsed.data.mr === undefined ? {} : { mr: parsed.data.mr }),
+							now: now(),
+						});
+						return json(result, 200, { "Cache-Control": "no-store" });
+					} catch (error) {
+						if (error instanceof ConcurrencyConflict) {
+							return json({ error: error.message }, 409);
+						}
+						if (error instanceof InboxNotFoundError) {
+							return json({ error: error.message }, 404);
+						}
+						if (error instanceof InboxValidationError) {
+							return json({ error: error.message }, 400);
+						}
+						return json(
+							{
+								error: sanitizeMessage(
+									error instanceof Error ? error.message : String(error),
+								),
+							},
+							500,
+						);
+					}
+				}
+
 				if (url.pathname === "/api/emergency-stop") {
 					let body: unknown;
 					try {
@@ -293,7 +421,40 @@ export function startMonitorServer(options: {
 				return json({ error: "Not found" }, 404);
 			}
 			if (request.method === "GET" && url.pathname === "/") {
-				return new Response(renderMonitorHtml(), { headers: HTML_HEADERS });
+				return new Response(renderMonitorHtml(csrfToken), {
+					headers: HTML_HEADERS,
+				});
+			}
+			if (request.method === "GET" && url.pathname === "/api/runs") {
+				const runId = url.searchParams.get("runId") || undefined;
+				const runsSnapshot = await aggregateRuns({
+					repoRoot: options.repoRoot,
+					...(options.stateRoot === undefined
+						? {}
+						: { stateRoot: options.stateRoot }),
+					...(runId === undefined ? {} : { runId }),
+					now: now(),
+				});
+				return json(runsSnapshot, 200, { "Cache-Control": "no-store" });
+			}
+			if (request.method === "GET" && url.pathname === "/api/digest") {
+				const limitParam = url.searchParams.get("limit");
+				let limit: number | undefined;
+				if (limitParam !== null && limitParam !== "") {
+					if (!/^[1-9]\d*$/.test(limitParam)) {
+						return json({ error: "limit must be a positive integer" }, 400);
+					}
+					limit = Number.parseInt(limitParam, 10);
+				}
+				const digest = await buildImprovementDigest({
+					repoRoot: options.repoRoot,
+					...(options.stateRoot === undefined
+						? {}
+						: { stateRoot: options.stateRoot }),
+					...(limit === undefined ? {} : { limit }),
+					now: now(),
+				});
+				return json(digest, 200, { "Cache-Control": "no-store" });
 			}
 			if (request.method === "GET" && url.pathname === "/api/sessions") {
 				const filter: SessionFilter = {};
@@ -326,11 +487,12 @@ export function startMonitorServer(options: {
 		},
 	});
 
-	const port = server.port as number;
+	boundPort = server.port as number;
 	return {
-		url: `http://${LOOPBACK}:${port}`,
-		port,
+		url: `http://${LOOPBACK}:${boundPort}`,
+		port: boundPort,
 		hostname: LOOPBACK,
+		csrfToken,
 		stop: () => {
 			server.stop(true);
 		},

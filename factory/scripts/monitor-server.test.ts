@@ -367,11 +367,15 @@ const post = (
 	handle: MonitorServerHandle,
 	path: string,
 	body: unknown,
-	headers: Record<string, string> = { "Content-Type": "application/json" },
+	headers?: Record<string, string>,
 ) =>
 	fetch(`${handle.url}${path}`, {
 		method: "POST",
-		headers,
+		headers: headers ?? {
+			"Content-Type": "application/json",
+			Origin: handle.url,
+			"X-Delivery-CSRF": handle.csrfToken,
+		},
 		body: typeof body === "string" ? body : JSON.stringify(body),
 	});
 
@@ -529,10 +533,27 @@ test("POST routes reject non-JSON content types and non-loopback Origin and Host
 
 	for (const path of ["/api/sessions/fake:1/kill", "/api/sessions/kill-all"]) {
 		const body = { targetIds: ["fake:1"] };
+		const auth = {
+			Origin: handle.url,
+			"X-Delivery-CSRF": handle.csrfToken,
+		};
 		expect(
-			(await post(handle, path, body, { "Content-Type": "text/plain" })).status,
+			(
+				await post(handle, path, body, {
+					...auth,
+					"Content-Type": "text/plain",
+				})
+			).status,
 		).toBe(415);
-		expect((await post(handle, path, body, {})).status).toBe(415);
+		expect((await post(handle, path, body, auth)).status).toBe(415);
+		expect(
+			(
+				await post(handle, path, body, {
+					"Content-Type": "application/json",
+					Origin: handle.url,
+				})
+			).status,
+		).toBe(403);
 		for (const origin of [
 			"http://evil.example",
 			"http://localhost:3000",
@@ -542,6 +563,7 @@ test("POST routes reject non-JSON content types and non-loopback Origin and Host
 			const res = await post(handle, path, body, {
 				"Content-Type": "application/json",
 				Origin: origin,
+				"X-Delivery-CSRF": handle.csrfToken,
 			});
 			expect(res.status).toBe(403);
 		}
@@ -549,6 +571,7 @@ test("POST routes reject non-JSON content types and non-loopback Origin and Host
 		const okOrigin = await post(handle, path, body, {
 			"Content-Type": "application/json; charset=utf-8",
 			Origin: handle.url,
+			"X-Delivery-CSRF": handle.csrfToken,
 		});
 		expect(okOrigin.status).toBe(200);
 		stops.length = 0;
@@ -806,4 +829,508 @@ test("POST /api/emergency-stop stops killable sessions and selected system targe
 	expect(body.failed).toBe(0);
 	expect(stops).toEqual(["fake:live"]);
 	expect(systemCalls).toHaveLength(1);
+});
+
+test("GET /api/runs aggregates ticket DAG, budget gauge, and pending inbox items read-only", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "runs"), { recursive: true });
+	const ledgerPath = join(stateRoot, "runs", "run-1.md");
+	const originalLedger = [
+		"# Delivery Run — Mission Control",
+		"",
+		"Created: 2026-10-29T10:00:00Z",
+		"Generation: 4",
+		"",
+		"## Keys",
+		"",
+		"| Key | Title | Stage | MR | Blocked by | Status |",
+		"|-----|-------|-------|----|------------|--------|",
+		"| MC-1 | Core API | review | !7 | - | [waiting: needs-validation NV-deadbeef] |",
+		"| MC-2 | UI wiring | draft | - | MC-1 | [pending] |",
+		"",
+		"## Approvals",
+		"",
+		"## Stops",
+		"",
+		"- 2026-10-29T11:00:00Z !7 — needs-validation NV-deadbeef — missing fact: rate limit — owner check: verify prod tier",
+		"",
+	].join("\n");
+	writeFileSync(ledgerPath, originalLedger);
+	const spendPath = join(stateRoot, "runs", "run-1.spend.json");
+	const originalSpend = JSON.stringify(
+		{
+			version: 1,
+			runId: "run-1",
+			generation: 1,
+			limit: 50,
+			unit: "dispatches",
+			softFraction: 0.5,
+			spent: 15,
+			source: "dispatch-estimate",
+			dispatchesByTier: { standard: 15, frontier: 0, lens: 0 },
+			checkpoints: [],
+			approvedCeiling: 50,
+			softArmed: true,
+			entries: [],
+		},
+		null,
+		2,
+	);
+	writeFileSync(spendPath, originalSpend);
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const res = await fetch(`${handle.url}/api/runs`);
+	expect(res.status).toBe(200);
+	expect(res.headers.get("cache-control")).toBe("no-store");
+	const data = (await res.json()) as {
+		runs: {
+			runId: string;
+			generation: number;
+			tickets: { key: string; blockedBy: string[]; wave: number }[];
+			budget: { spent: number; ceiling: number; unit: string } | null;
+			inboxItems: { kind: string; targetId: string; requiredPhrase: string }[];
+		}[];
+	};
+
+	expect(data.runs).toHaveLength(1);
+	const run = data.runs[0];
+	expect(run).toBeDefined();
+	if (!run) throw new Error("expected run");
+	expect(run.runId).toBe("run-1");
+	expect(run.generation).toBe(4);
+	expect(
+		run.tickets.map((t) => ({
+			key: t.key,
+			blockedBy: t.blockedBy,
+			wave: t.wave,
+		})),
+	).toEqual([
+		{ key: "MC-1", blockedBy: [], wave: 0 },
+		{ key: "MC-2", blockedBy: ["MC-1"], wave: 1 },
+	]);
+	expect(run.budget).toMatchObject({
+		spent: 15,
+		ceiling: 50,
+		unit: "dispatches",
+	});
+	expect(run.inboxItems).toContainEqual(
+		expect.objectContaining({
+			kind: "needs-validation",
+			targetId: "NV-deadbeef",
+			requiredPhrase: "acknowledged needs-validation NV-deadbeef",
+		}),
+	);
+
+	// Verify read-only guarantee: files under .delivery/ are byte-for-byte unchanged
+	expect(readFileSync(ledgerPath, "utf8")).toBe(originalLedger);
+	expect(readFileSync(spendPath, "utf8")).toBe(originalSpend);
+
+	// Host header enforcement also applies to /api/runs
+	const badHost = await rawGet(handle.port, "/api/runs", "evil.example");
+	expect(badHost.status).toBe(403);
+});
+
+test("POST /api/runs/:runId/approve writes red-zone approval via CAS and rejects stale generation replay with 409", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "runs"), { recursive: true });
+	const ledgerPath = join(stateRoot, "runs", "run-auth.md");
+	writeFileSync(
+		ledgerPath,
+		[
+			"# Delivery Run — Auth",
+			"",
+			"Created: 2026-10-29T10:00:00Z",
+			"Generation: 4",
+			"",
+			"## Keys",
+			"",
+			"| Key | Title | Stage | MR | Blocked by | Status |",
+			"|-----|-------|-------|----|------------|--------|",
+			"| ABC-1 | Auth change | execute | - | - | [waiting: red-zone abc-1-auth] |",
+			"",
+			"## Approvals",
+			"",
+			'- 2026-10-29T10:15:00Z plan approved — operator — "proceed"',
+			"",
+			"## Stops",
+			"",
+			"- 2026-10-29T11:00:00Z ABC-1 execute — red-zone abc-1-auth — touches auth middleware",
+			"",
+		].join("\n"),
+	);
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const payload = {
+		kind: "red-zone",
+		expectedGeneration: 4,
+		targetId: "abc-1-auth",
+		operatorWords: "Reviewed auth diff; approving red-zone abc-1-auth",
+	};
+
+	const first = await post(handle, "/api/runs/run-auth/approve", payload);
+	expect(first.status).toBe(200);
+	const firstBody = (await first.json()) as {
+		ok: boolean;
+		generation: number;
+		line: string;
+	};
+	expect(firstBody.ok).toBe(true);
+	expect(firstBody.generation).toBe(5);
+	expect(firstBody.line).toContain("red-zone abc-1-auth");
+
+	const afterFirst = readFileSync(ledgerPath, "utf8");
+	expect(afterFirst).toContain("Generation: 5");
+	expect(afterFirst).toContain("red-zone abc-1-auth");
+	expect(afterFirst).toContain("plan approved");
+
+	// Stale replay with expectedGeneration: 4 must fail with 409 Conflict and leave ledger unchanged
+	const replay = await post(handle, "/api/runs/run-auth/approve", payload);
+	expect(replay.status).toBe(409);
+	expect(readFileSync(ledgerPath, "utf8")).toBe(afterFirst);
+});
+
+test("POST /api/runs/:runId/approve supports needs-validation and budget-raise via CAS", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "runs"), { recursive: true });
+	const ledgerPath = join(stateRoot, "runs", "run-nv-bud.md");
+	writeFileSync(
+		ledgerPath,
+		[
+			"# Delivery Run — NV & Budget",
+			"",
+			"Created: 2026-10-29T10:00:00Z",
+			"Generation: 2",
+			"",
+			"## Keys",
+			"",
+			"| Key | Title | Stage | MR | Blocked by | Status |",
+			"|-----|-------|-------|----|------------|--------|",
+			"| NB-1 | Payments | review | !9 | - | [paused: budget] |",
+			"",
+			"## Approvals",
+			"",
+			"## Stops",
+			"",
+			"- 2026-10-29T11:00:00Z !9 — needs-validation NV-cafebabe — missing fact: retry cap — owner check: verify ops",
+			"",
+		].join("\n"),
+	);
+	writeFileSync(
+		join(stateRoot, "runs", "run-nv-bud.spend.json"),
+		JSON.stringify(
+			{
+				version: 1,
+				runId: "run-nv-bud",
+				generation: 0,
+				limit: 10,
+				unit: "dispatches",
+				softFraction: 0.5,
+				spent: 10,
+				source: "dispatch-estimate",
+				dispatchesByTier: { standard: 10, frontier: 0, lens: 0 },
+				checkpoints: [],
+				approvedCeiling: 10,
+				softArmed: true,
+				entries: [],
+			},
+			null,
+			2,
+		),
+	);
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const nvRes = await post(handle, "/api/runs/run-nv-bud/approve", {
+		kind: "needs-validation",
+		expectedGeneration: 2,
+		targetId: "NV-cafebabe",
+		operatorWords:
+			"Verified ops runbook; acknowledged needs-validation NV-cafebabe",
+	});
+	expect(nvRes.status).toBe(200);
+	const nvBody = (await nvRes.json()) as { generation: number; line: string };
+	expect(nvBody.generation).toBe(3);
+	expect(nvBody.line).toContain(
+		"!9 — acknowledged needs-validation NV-cafebabe",
+	);
+
+	const budgetRes = await post(handle, "/api/runs/run-nv-bud/approve", {
+		kind: "budget-raise",
+		expectedGeneration: 3,
+		targetId: "run-nv-bud",
+		newCeiling: 25,
+		operatorWords: "Raise budget ceiling to 25 for final review wave",
+	});
+	expect(budgetRes.status).toBe(200);
+	const budgetBody = (await budgetRes.json()) as {
+		generation: number;
+		approvedCeiling: number;
+	};
+	expect(budgetBody.generation).toBe(4);
+	expect(budgetBody.approvedCeiling).toBe(25);
+
+	// Stale generation 3 replay rejected with 409
+	const stale = await post(handle, "/api/runs/run-nv-bud/approve", {
+		kind: "budget-raise",
+		expectedGeneration: 3,
+		targetId: "run-nv-bud",
+		newCeiling: 40,
+		operatorWords: "Raise budget ceiling to 40",
+	});
+	expect(stale.status).toBe(409);
+
+	// Unknown run returns 404
+	const missing = await post(handle, "/api/runs/no-such-run/approve", {
+		kind: "red-zone",
+		expectedGeneration: 0,
+		targetId: "abc-1",
+		operatorWords: "Approving red-zone abc-1",
+	});
+	expect(missing.status).toBe(404);
+});
+
+test("POST /api/runs/:runId/approve rejects missing CSRF, non-loopback Origin, forbidden kinds, and canned words fail-closed", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "runs"), { recursive: true });
+	const ledgerPath = join(stateRoot, "runs", "run-guard.md");
+	const original = [
+		"# Delivery Run — Guard",
+		"",
+		"Created: 2026-10-29T10:00:00Z",
+		"Generation: 4",
+		"",
+		"## Keys",
+		"",
+		"| Key | Title | Stage | MR | Blocked by | Status |",
+		"|-----|-------|-------|----|------------|--------|",
+		"| G-1 | Guard test | execute | !3 | - | [waiting: red-zone g-1-auth] |",
+		"",
+		"## Approvals",
+		"",
+		"## Stops",
+		"",
+		"- 2026-10-29T11:00:00Z G-1 — red-zone g-1-auth",
+		"",
+	].join("\n");
+	writeFileSync(ledgerPath, original);
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	// Per-boot CSRF token must be 64 hex chars and embedded in HTML
+	expect(handle.csrfToken).toMatch(/^[a-f0-9]{64}$/);
+	const html = await (await fetch(`${handle.url}/`)).text();
+	expect(html).toContain(handle.csrfToken);
+
+	const validPayload = {
+		kind: "red-zone",
+		expectedGeneration: 4,
+		targetId: "g-1-auth",
+		operatorWords: "Approving red-zone g-1-auth",
+	};
+
+	// Missing X-Delivery-CSRF -> 403
+	const noCsrf = await post(
+		handle,
+		"/api/runs/run-guard/approve",
+		validPayload,
+		{
+			"Content-Type": "application/json",
+			Origin: handle.url,
+		},
+	);
+	expect(noCsrf.status).toBe(403);
+
+	// Wrong X-Delivery-CSRF -> 403
+	const badCsrf = await post(
+		handle,
+		"/api/runs/run-guard/approve",
+		validPayload,
+		{
+			"Content-Type": "application/json",
+			Origin: handle.url,
+			"X-Delivery-CSRF": "0".repeat(64),
+		},
+	);
+	expect(badCsrf.status).toBe(403);
+
+	// Non-loopback Origin -> 403
+	const badOrigin = await post(
+		handle,
+		"/api/runs/run-guard/approve",
+		validPayload,
+		{
+			"Content-Type": "application/json",
+			Origin: "https://evil.example",
+			"X-Delivery-CSRF": handle.csrfToken,
+		},
+	);
+	expect(badOrigin.status).toBe(403);
+
+	// Missing Origin -> 403
+	const noOrigin = await post(
+		handle,
+		"/api/runs/run-guard/approve",
+		validPayload,
+		{
+			"Content-Type": "application/json",
+			"X-Delivery-CSRF": handle.csrfToken,
+		},
+	);
+	expect(noOrigin.status).toBe(403);
+
+	// Forbidden action kinds ("merge", "land", "skill-install") -> 400
+	for (const kind of ["merge", "land", "skill-install"]) {
+		const res = await post(handle, "/api/runs/run-guard/approve", {
+			kind,
+			expectedGeneration: 4,
+			targetId: "g-1-auth",
+			operatorWords: `Trying forbidden ${kind}`,
+		});
+		expect(res.status).toBe(400);
+	}
+
+	// Empty or canned operatorWords without required phrase -> 400
+	for (const operatorWords of ["", "   ", "yes", "ok", "approved"]) {
+		const res = await post(handle, "/api/runs/run-guard/approve", {
+			kind: "red-zone",
+			expectedGeneration: 4,
+			targetId: "g-1-auth",
+			operatorWords,
+		});
+		expect(res.status).toBe(400);
+	}
+
+	// Zero filesystem mutations across all rejected requests
+	expect(readFileSync(ledgerPath, "utf8")).toBe(original);
+});
+
+test("GET /api/digest ranks recurring papercut clusters across runs read-only", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	mkdirSync(join(stateRoot, "runs", "r1", "papercuts"), { recursive: true });
+	mkdirSync(join(stateRoot, "runs", "r2", "papercuts"), { recursive: true });
+	mkdirSync(join(stateRoot, "runs", "r3", "papercuts"), { recursive: true });
+
+	const makeLedger = (id: string, created: string, key: string) =>
+		[
+			`# Delivery Run — ${id}`,
+			"",
+			`Created: ${created}`,
+			"Generation: 1",
+			"",
+			"## Keys",
+			"",
+			"| Key | Title | Stage | MR | Blocked by | Status |",
+			"|-----|-------|-------|----|------------|--------|",
+			`| ${key} | Task | execute | !1 | - | [merged] |`,
+			"",
+		].join("\n");
+
+	writeFileSync(
+		join(stateRoot, "runs", "r1.md"),
+		makeLedger("r1", "2026-10-20T10:00:00Z", "D-1"),
+	);
+	writeFileSync(
+		join(stateRoot, "runs", "r2.md"),
+		makeLedger("r2", "2026-10-21T10:00:00Z", "D-2"),
+	);
+	writeFileSync(
+		join(stateRoot, "runs", "r3.md"),
+		makeLedger("r3", "2026-10-22T10:00:00Z", "D-3"),
+	);
+
+	const writePc = (
+		runId: string,
+		id: string,
+		stage: string,
+		scriptOrSkill: string,
+	) =>
+		writeFileSync(
+			join(stateRoot, "runs", runId, "papercuts", `${id}.json`),
+			JSON.stringify({
+				id,
+				at: "2026-10-25T10:00:00.000Z",
+				stage,
+				scriptOrSkill,
+				tried: "run stage",
+				expected: "clean pass",
+				actual: "retried",
+				suggestedFix: "fix script",
+				severity: "friction",
+			}),
+		);
+
+	writePc("r1", "pc-1", "execute", "execute");
+	writePc("r2", "pc-2", "execute", "execute");
+	writePc("r3", "pc-3", "draft", "draft");
+
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		providers: [],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const res = await fetch(`${handle.url}/api/digest`);
+	expect(res.status).toBe(200);
+	expect(res.headers.get("cache-control")).toBe("no-store");
+	const digest = (await res.json()) as {
+		clusters: {
+			scriptOrSkill: string;
+			count: number;
+			affectedRuns: string[];
+			seedCommand: string;
+		}[];
+		seedCommands: string[];
+	};
+
+	expect(digest.clusters[0]).toMatchObject({
+		scriptOrSkill: "execute",
+		count: 2,
+		affectedRuns: ["r1", "r2"],
+	});
+	expect(digest.clusters[1]).toMatchObject({
+		scriptOrSkill: "draft",
+		count: 1,
+		affectedRuns: ["r3"],
+	});
+	expect(
+		digest.seedCommands.some((c) => c.startsWith("/delivery improve")),
+	).toBe(true);
 });
