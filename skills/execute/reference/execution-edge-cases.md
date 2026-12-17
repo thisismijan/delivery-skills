@@ -79,3 +79,22 @@ This applies at step 11 when `review-route.ts` prints an `action` other than `ap
   human can inspect the work, post the `reason` (and any `findings`) as a
   selected-provider note, and stop (NEEDS_HUMAN). **Do not open an MR**; the
   review did not pass and the human decides what happens next.
+
+## Resuming an idle-stopped worktree
+
+This applies when an operator approved recovery for a key stopped with reason
+`worker idle` via `scripts/idle-recovery.ts apply` and the run resumes
+`/execute` in the preserved worktree.
+
+- **`resumeFrom: "implement"`** — `idle-recovery.ts` verified a satisfied
+  `red-gate-*.json` artifact whose expected test hashes still match the
+  preserved worktree. Keep that red-gate commit and artifact intact, skip
+  re-running Steps 4–5, and start at Step 6 (implementation). Every downstream
+  gate (green gate in Step 8, `bar-guard.ts` and `risk-zones.ts` in Step 9,
+  independent holdout review in Step 10–11) stays fully in force.
+- **`resumeFrom: "red-gate"`** — test changes are saved in the preserved
+  worktree without a satisfied red-gate artifact yet. Verify those tests match
+  the approved spec scenarios, complete any missing test cases, and run Step 5
+  (red gate) before implementing.
+- **`resumeFrom: "execute-fresh"`** — no prior worktree changes exist; run
+  `/execute` cleanly from Step 1 against the approved spec.

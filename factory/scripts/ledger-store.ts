@@ -1100,6 +1100,98 @@ export async function appendApprovalToLedger(
 	return { generation, line };
 }
 
+function replaceIdleStoppedKeyStatus(markdown: string, key: string): string {
+	const lines = markdown.split(/\r?\n/);
+	let inKeys = false;
+	let replaced = false;
+	const updated = lines.map((line) => {
+		const trimmed = line.trim();
+		if (trimmed.toLowerCase() === "## keys") {
+			inKeys = true;
+			return line;
+		}
+		if (inKeys && line.startsWith("## ")) {
+			inKeys = false;
+			return line;
+		}
+		if (!inKeys || !trimmed.startsWith("|")) return line;
+		const parts = line.split("|");
+		if (parts.length < 8) return line;
+		const rowKey = parts[1]?.trim() ?? "";
+		if (rowKey !== key) return line;
+		const statusCell = parts[6]?.trim() ?? "";
+		if (statusCell.toLowerCase() !== "[stopped: worker idle]") {
+			throw new Error(
+				`key ${key} is in status ${statusCell || "(empty)"}, expected [stopped: worker idle]`,
+			);
+		}
+		parts[6] = " [executing] ";
+		replaced = true;
+		return parts.join("|");
+	});
+	if (!replaced) {
+		throw new Error(`key ${key} not found in ## Keys table`);
+	}
+	return updated.join("\n");
+}
+
+export async function transitionIdleKeyInLedger(
+	root: string,
+	id: string,
+	expected: number,
+	input: {
+		key: string;
+		approvalEntry: string;
+		decisionEntry: string;
+	},
+	options: AppendLedgerOptions = {},
+): Promise<{
+	generation: number;
+	approvalLine: string;
+	host: string;
+	model?: string;
+}> {
+	const normalized = collapseInline(input.approvalEntry);
+	const approvalLine = normalized.startsWith("- ")
+		? normalized
+		: `- ${normalized}`;
+	if (ledgerLineTime(approvalLine) === undefined) {
+		throw new Error(
+			`approval line must start with a UTC timestamp (${LEDGER_TIME_FORMAT})`,
+		);
+	}
+	if (input.decisionEntry.trim() === "") {
+		throw new Error("decision entry must be non-empty");
+	}
+	const env = options.env ?? process.env;
+	const host = resolveActiveHost({
+		host: options.host,
+		manifestPath: options.manifestPath,
+		env,
+	});
+	const model = sanitizeAttributionModel(options.model ?? env.DELIVERY_MODEL);
+	const generation = await appendEntryToLedger(
+		root,
+		id,
+		expected,
+		(current) => {
+			const withStatus = replaceIdleStoppedKeyStatus(current, input.key);
+			const withApproval = appendApprovalEntry(withStatus, approvalLine);
+			return appendDecisionEntry(withApproval, input.decisionEntry, {
+				host,
+				...(model !== undefined ? { model } : {}),
+			});
+		},
+		options,
+	);
+	return {
+		generation,
+		approvalLine,
+		host,
+		...(model !== undefined ? { model } : {}),
+	};
+}
+
 function parseAppendFlags(
 	rest: string[],
 ): { host?: string; model?: string; manifestPath?: string } | null {

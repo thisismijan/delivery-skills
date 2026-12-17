@@ -350,3 +350,26 @@ contract, then resume. Do not invent next-action or contract identity by hand.
 soft-verified steps or an error-recovery table whose fixes are only
 "try again". Fix the workflow wording; do not remove the workflow from the
 allowlist unless that change is deliberate.
+
+## Workers stopped as `[stopped: worker idle]` with preserved worktrees
+
+When parallel build workers time out before opening a change, `auto` marks
+their keys `[stopped: worker idle]` and `worktree-close.ts` preserves any
+worktree with uncommitted or unpushed work. Re-running `/delivery auto` (or
+`$delivery auto` in Codex) skips stopped keys by design. To resume those keys
+without losing preserved work or bypassing gates:
+
+```bash
+# 1. Verify no active worker, no open PR/MR, valid spec, and exact checkpoint
+delivery recover-idle check <repoRoot> <runId> <KEY> <find-result.json>
+
+# 2. Apply operator-approved transition ([stopped: worker idle] -> [executing])
+delivery recover-idle apply <repoRoot> <runId> <expected-generation> <KEY> <find-result.json> \
+  --who <name> --words "resume <KEY> from preserved worktree after idle stop"
+```
+
+Then resume the run in your host (`/delivery auto <runId>` or `$delivery auto <runId>`
+in Codex). Keys with a verified red-gate artifact resume at implementation
+(`resumeFrom: "implement"`); keys with saved test changes resume at the red
+gate (`resumeFrom: "red-gate"`). Failed-stage stops (`[stopped: gate failed]`,
+etc.) remain permanently blocked from automatic retry.

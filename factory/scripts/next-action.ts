@@ -47,6 +47,8 @@ export type NextActionInput = {
 	remainingKeys?: number;
 	/** True when Approvals records a raised ceiling or continuation for the current budget pause. */
 	budgetApproval?: boolean;
+	/** True when Approvals records an operator-approved recover-idle transition for [stopped: worker idle]. */
+	idleRecoveryApproved?: boolean;
 };
 
 const AttributableEvidence = z.union([
@@ -82,6 +84,7 @@ export const NextActionContext = z.object({
 		.optional(),
 	remainingKeys: z.number().int().nonnegative().optional(),
 	budgetApproval: z.boolean().optional(),
+	idleRecoveryApproved: z.boolean().optional(),
 });
 
 const TICKET_KEY = /^[A-Z][A-Z0-9]+-\d+$/;
@@ -452,6 +455,27 @@ function selectForEntry(
 			};
 		}
 		return { kind: "run", verb: "auto", singleStep: false };
+	}
+
+	const normalizedStatus = status.trim().startsWith("[")
+		? status.trim().toLowerCase()
+		: `[${status.trim().toLowerCase()}]`;
+	if (normalizedStatus === "[stopped: worker idle]") {
+		if (input.idleRecoveryApproved !== true) {
+			return stopped(
+				"Worker stopped as idle. Verify no worker is active, no open change exists, and saved artifacts match the approved spec with scripts/idle-recovery.ts check, then record operator approval with scripts/idle-recovery.ts apply before resuming.",
+			);
+		}
+		if (!input.recovery) {
+			return stopped(
+				"Idle worker recovery requires verified recovery evidence (inactive owner, no open change, and attributable artifacts) before resuming.",
+			);
+		}
+		return fromExecutingRecovery(
+			recoverExecuting(input.recovery),
+			entry,
+			input.continuousDelivery,
+		);
 	}
 
 	if (statusMatches(status, "[groomed]") && input.blockersMerged !== true) {
