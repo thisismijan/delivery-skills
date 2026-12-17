@@ -144,6 +144,7 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
     private var pollGeneration: UInt64 = 0
     private var activePollTask: URLSessionDataTask?
     private var latestSnapshot: MonitorSnapshot?
+    private var latestCsrfToken: String?
     private var lastError: String?
 
     init(baseURL: URL) {
@@ -188,6 +189,7 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard self.pollGeneration == generation else { return }
                     self.latestSnapshot = nil
+                    self.latestCsrfToken = nil
                     self.lastError = error.localizedDescription
                     self.updateUI()
                 }
@@ -199,16 +201,19 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard self.pollGeneration == generation else { return }
                     self.latestSnapshot = nil
+                    self.latestCsrfToken = nil
                     self.lastError = "HTTP \(code)"
                     self.updateUI()
                 }
                 return
             }
+            let csrfToken = http.value(forHTTPHeaderField: "X-Delivery-CSRF")
             do {
                 let snapshot = try JSONDecoder().decode(MonitorSnapshot.self, from: data)
                 DispatchQueue.main.async {
                     guard self.pollGeneration == generation else { return }
                     self.latestSnapshot = snapshot
+                    self.latestCsrfToken = csrfToken
                     self.lastError = nil
                     self.updateUI()
                 }
@@ -216,6 +221,7 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async {
                     guard self.pollGeneration == generation else { return }
                     self.latestSnapshot = nil
+                    self.latestCsrfToken = nil
                     self.lastError = "Invalid monitor payload"
                     self.updateUI()
                 }
@@ -379,6 +385,9 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(baseURL.absoluteString, forHTTPHeaderField: "Origin")
+        if let csrfToken = latestCsrfToken, !csrfToken.isEmpty {
+            request.setValue(csrfToken, forHTTPHeaderField: "X-Delivery-CSRF")
+        }
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["targetIds": targetIds])
 
         killUrlSession.dataTask(with: request) { [weak self] data, response, error in

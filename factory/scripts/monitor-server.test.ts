@@ -1396,10 +1396,15 @@ test("POST /api/runs/:runId/approve rejects missing CSRF, non-loopback Origin, f
 	});
 	handles.push(handle);
 
-	// Per-boot CSRF token must be 64 hex chars and embedded in HTML
+	// Per-boot CSRF token must be 64 hex chars, embedded in HTML, and exposed on /api/sessions without CORS headers
 	expect(handle.csrfToken).toMatch(/^[a-f0-9]{64}$/);
 	const html = await (await fetch(`${handle.url}/`)).text();
 	expect(html).toContain(handle.csrfToken);
+	const sessionsRes = await fetch(`${handle.url}/api/sessions`);
+	expect(sessionsRes.status).toBe(200);
+	expect(sessionsRes.headers.get("x-delivery-csrf")).toBe(handle.csrfToken);
+	expect(sessionsRes.headers.get("access-control-allow-origin")).toBeNull();
+	expect(sessionsRes.headers.get("access-control-expose-headers")).toBeNull();
 
 	const validPayload = {
 		kind: "red-zone",
