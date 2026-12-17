@@ -1,6 +1,8 @@
 {
 	"name": "openspec",
-	"version": 1,
+	"displayName": "OpenSpec",
+	"version": 2,
 	"kind": "spec-tool",
+	"cli": "openspec",
 	"tools": []
 }

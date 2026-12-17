@@ -659,6 +659,7 @@ function workItemFromUnknown(provider: string, raw: unknown): unknown {
 	}
 	const ref =
 		asString(value.ref) ||
+		asString(value.identifier) ||
 		asString(value.iid) ||
 		(asNumber(value.iid) !== undefined ? String(value.iid) : undefined) ||
 		(asNumber(value.number) !== undefined ? String(value.number) : undefined);
@@ -695,11 +696,13 @@ function workItemReceipt(
 	const ref =
 		operation === "create"
 			? (asIdentifier(record.key) ??
+				asIdentifier(record.identifier) ??
 				asIdentifier(record.ref) ??
 				asIdentifier(record.iid) ??
 				requestedString(input, "ref"))
 			: (requestedString(input, "ref") ??
 				asIdentifier(record.key) ??
+				asIdentifier(record.identifier) ??
 				asIdentifier(record.ref));
 	if (!ref) {
 		throw new Error(

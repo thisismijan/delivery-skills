@@ -1,6 +1,7 @@
 const SECRET_ASSIGNMENT =
 	/\b(token|secret|password|authorization)\b(\s*[:=]\s*)([^\s,;]+)/gi;
-const KNOWN_TOKEN = /\b(?:glpat|ghp|github_pat|xox[baprs])-[A-Za-z0-9_-]+\b/g;
+const KNOWN_TOKEN =
+	/\b(?:(?:glpat|ghp|github_pat|xox[baprs])-|lin_api_)[A-Za-z0-9_-]+\b/g;
 const URL_CREDENTIALS = /(https?:\/\/)[^/\s:@]+:[^/\s@]+@/gi;
 const ANSI_COLOR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 

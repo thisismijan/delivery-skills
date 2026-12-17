@@ -238,7 +238,9 @@ if (import.meta.main) {
 			join(factoryRoot, "runtime-manifest.json"),
 		);
 		const repoRoot = await repositoryRoot(process.cwd());
-		const currentSelection = await workItemSelectionStatus(repoRoot, runtime);
+		const currentSelection = await workItemSelectionStatus(repoRoot, runtime, {
+			factoryRoot,
+		});
 		const remoteHint = quick ? await detectOriginRemoteHint(repoRoot) : null;
 		const previewOnly =
 			quick && !providerId && currentSelection.state !== "ready";
@@ -262,7 +264,9 @@ if (import.meta.main) {
 			previewOnly || shouldPersistToolchain
 				? await detectToolchain(root)
 				: undefined;
-		const selection = await workItemSelectionStatus(root, runtime);
+		const selection = await workItemSelectionStatus(root, runtime, {
+			factoryRoot,
+		});
 		const doctor = await runDoctor({
 			factoryRoot,
 			cwd: root,

@@ -955,3 +955,91 @@ test("doctor emits a non-secret migration notice when legacy ~/token exists", as
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("doctor probes a persisted third-party v2 provider manifest with allOf/anyOf credentials without leaking secrets", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	const secret = "acme-secret-never-echo";
+	try {
+		const providersDir = join(box.factory, "providers");
+		await mkdir(providersDir, { recursive: true });
+		await writeFile(
+			join(providersDir, "acme.json"),
+			JSON.stringify({
+				name: "acme",
+				displayName: "Acme",
+				version: 2,
+				kind: "tracker",
+				capabilities: ["tracker.item"],
+				executables: { "tracker.item": "acme-tracker" },
+				credentials: {
+					allOf: [{ env: ["ACME_SITE"] }],
+					anyOf: [
+						{ env: ["ACME_TOKEN"] },
+						{ fileEnv: "ACME_TOKEN_FILE" },
+						{ homeFile: "acme-token" },
+					],
+				},
+				requiredSettings: ["workspace"],
+			}),
+		);
+		const runtime = overlayRuntimeManifest(
+			defaultRuntimeManifest(true),
+			parseRuntimeManifest({
+				version: 1,
+				capabilities: {
+					"tracker.item": {
+						available: true,
+						mode: "adapter",
+						invocation: "exec:/bin/acme-tracker",
+						provider: "acme",
+					},
+				},
+			}),
+		);
+		await writeFile(
+			join(box.factory, "runtime-manifest.json"),
+			JSON.stringify(runtime, null, 2),
+		);
+
+		const tokenFile = join(box.home, "custom-acme-token");
+		await writeFile(tokenFile, `${secret}\n`);
+
+		const missingSite = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: { HOME: box.home, ACME_TOKEN_FILE: tokenFile },
+			home: box.home,
+			interactive: true,
+			which: (name) =>
+				name === "bun" || name === "acme-tracker" ? `/bin/${name}` : null,
+			runningBunPath: "/bin/bun",
+		});
+		const missingOutput = formatDoctorReport(missingSite);
+		expect(missingOutput).toContain("acme-tracker");
+		expect(missingOutput).toContain("Acme credential");
+		expect(missingOutput).toContain("ACME_SITE");
+		expect(missingOutput).not.toContain(secret);
+
+		const readyReport = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: {
+				HOME: box.home,
+				ACME_SITE: "https://acme.example.test",
+				ACME_TOKEN_FILE: tokenFile,
+			},
+			home: box.home,
+			interactive: true,
+			which: (name) =>
+				name === "bun" || name === "acme-tracker" ? `/bin/${name}` : null,
+			runningBunPath: "/bin/bun",
+		});
+		const credCheck = readyReport.checks.find(
+			(check) => check.name === "Acme credential",
+		);
+		expect(credCheck).toMatchObject({ ok: true, category: "Ready now" });
+		expect(formatDoctorReport(readyReport)).not.toContain(secret);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

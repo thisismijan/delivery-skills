@@ -354,3 +354,40 @@ test("work-item MCP discovery respects runtime adapter host isolation", async ()
 		});
 	});
 });
+
+test("Linear repository enforces required team setting from its v2 manifest", async () => {
+	const linear = parseRuntimeManifest({
+		version: 1,
+		capabilities: {
+			...generic.capabilities,
+			"tracker.item": {
+				available: true,
+				mode: "adapter",
+				invocation: "exec:/bin/linear-tracker",
+				provider: "linear",
+			},
+		},
+	});
+	await withRepository(async (root) => {
+		await configureWorkItemProvider({
+			repositoryRoot: root,
+			providerId: "linear",
+			runtime: linear,
+		});
+		const missing = await workItemSelectionStatus(root, linear);
+		expect(missing.state).toBe("unavailable");
+		expect(missing.remedy).toContain(
+			"delivery init --work-items linear --setting team=<value>",
+		);
+		await configureWorkItemProvider({
+			repositoryRoot: root,
+			providerId: "linear",
+			runtime: linear,
+			settings: { team: "ENG" },
+		});
+		expect(await workItemSelectionStatus(root, linear)).toMatchObject({
+			state: "ready",
+			selection: { provider: { id: "linear", settings: { team: "ENG" } } },
+		});
+	});
+});

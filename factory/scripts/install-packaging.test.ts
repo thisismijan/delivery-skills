@@ -743,6 +743,7 @@ test("installer help lists adapters and repeatable providers", async () => {
 	expect(stdout).toMatch(/providers:.*github/);
 	expect(stdout).toMatch(/providers:.*gitlab/);
 	expect(stdout).toMatch(/providers:.*jira/);
+	expect(stdout).toMatch(/providers:.*linear/);
 });
 
 test("the installed runtime carries its libraries without node_modules/.bin links", async () => {
@@ -1138,4 +1139,49 @@ test("README is a concise landing page linking to docs", () => {
 	expect(readme).toContain("docs/workflow.md");
 	expect(readme).toContain("docs/reference.md");
 	expect(readme).toContain("--quick");
+});
+
+test("explicit --provider linear installs linear-tracker, persists v2 manifest, and advertises tracker.item", async () => {
+	await withInstallRoot(async (root) => {
+		const dest = join(root, "skills");
+		const bin = join(root, "bin");
+		const selected = await runInstaller(
+			["--skills-dir", dest, "--provider", "linear"],
+			{
+				DELIVERY_BIN_DIR: bin,
+				LINEAR_API_KEY: "lin_api_install_test_secret",
+				PATH: `${bin}:${process.env.PATH ?? ""}`,
+			},
+		);
+		expect(selected.exitCode, selected.stderr).toBe(0);
+		expect(selected.stdout).toContain("Provider linear: ready");
+		expect(selected.stdout).not.toContain("lin_api_install_test_secret");
+		expect(await pathExists(join(bin, "linear-tracker"))).toBe(true);
+		expect(
+			await pathExists(join(dest, "_factory", "providers", "linear.json")),
+		).toBe(true);
+		const installed = await readFile(join(bin, "linear-tracker"), "utf8");
+		expect(installed).not.toContain(rootDir);
+		expect(installed).not.toContain("DELIVERY_PACK_ROOT");
+		expect(installed.startsWith("#!/usr/bin/env bun")).toBe(true);
+		const runtime = JSON.parse(
+			await readFile(join(dest, "_factory", "runtime-manifest.json"), "utf8"),
+		) as {
+			capabilities: Record<
+				string,
+				{
+					available: boolean;
+					mode?: string;
+					invocation?: string;
+					provider?: string;
+				}
+			>;
+		};
+		expect(runtime.capabilities["tracker.item"]).toEqual({
+			available: true,
+			mode: "adapter",
+			invocation: `exec:${join(bin, "linear-tracker")}`,
+			provider: "linear",
+		});
+	});
 });

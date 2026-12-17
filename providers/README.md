@@ -10,6 +10,7 @@ capability.
 | [`github`](github/README.md) | `forge.change`, `review.publish`, `tracker.item` | GitHub issues after explicit confirm |
 | [`gitlab`](gitlab/README.md) | `forge.change`, `review.publish`, `tracker.item` | GitLab issues after explicit confirm |
 | [`jira`](jira/README.md) | `tracker.item` only | Jira Cloud issues after explicit confirm |
+| [`linear`](linear/README.md) | `tracker.item` only | Linear issues after explicit confirm |
 | [`openspec`](openspec/README.md) | OpenSpec CLI on PATH | Not a work-item source |
 
 ## Mixed stacks
@@ -22,7 +23,8 @@ Forge and tracker can differ:
 ```
 
 That keeps GitHub pull requests and review notes, and uses Jira for tickets.
-The same pattern works with GitLab forge plus Jira.
+The same pattern works with `--provider linear` or with GitLab forge paired
+with Jira or Linear.
 
 Do not install two forge providers and expect both to stay live. The last
 overlay owns `forge.change` and `review.publish`.

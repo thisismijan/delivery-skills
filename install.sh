@@ -398,6 +398,9 @@ if [[ -n "$adapter" ]]; then
   echo "Adapter $adapter applied"
 fi
 for provider in "${providers[@]+"${providers[@]}"}"; do
+  bun "$root/factory/scripts/provider-contract.ts" persist \
+    "$providers_root/$provider/provider.json" \
+    "$skills_dir/_factory/providers/$provider.json"
   if [[ -f "$providers_root/$provider/setup.sh" ]]; then
     bash "$providers_root/$provider/setup.sh"
   fi

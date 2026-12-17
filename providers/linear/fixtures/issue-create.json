@@ -1,0 +1,32 @@
+{
+	"data": {
+		"issueCreate": {
+			"success": true,
+			"issue": {
+				"id": "issue-uuid-125",
+				"identifier": "ENG-125",
+				"title": "New tracker item",
+				"description": "Body of the new item.\n\n<!-- delivery-source-audit-id: run-2:create -->",
+				"state": {
+					"id": "state-todo",
+					"name": "Todo",
+					"type": "unstarted",
+					"position": 1
+				},
+				"labels": {
+					"nodes": [{ "name": "Task" }]
+				},
+				"assignee": {
+					"id": "user-1",
+					"name": "Ada Lovelace",
+					"displayName": "Ada Lovelace"
+				},
+				"cycle": null,
+				"parent": null,
+				"relations": { "nodes": [] },
+				"inverseRelations": { "nodes": [] },
+				"comments": { "nodes": [] }
+			}
+		}
+	}
+}

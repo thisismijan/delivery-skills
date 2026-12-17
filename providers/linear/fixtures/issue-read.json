@@ -1,0 +1,60 @@
+{
+	"data": {
+		"issue": {
+			"id": "issue-uuid-123",
+			"identifier": "ENG-123",
+			"title": "Implement declarative provider v2",
+			"description": "Support declarative provider.json v2 manifests.\n\n<!-- delivery-source-audit-id: run-1:create -->",
+			"state": {
+				"id": "state-todo",
+				"name": "Todo",
+				"type": "unstarted",
+				"position": 1
+			},
+			"labels": {
+				"nodes": [{ "name": "Bug" }, { "name": "backend" }]
+			},
+			"assignee": {
+				"id": "user-1",
+				"name": "Ada Lovelace",
+				"displayName": "Ada Lovelace"
+			},
+			"cycle": {
+				"id": "cycle-7",
+				"name": "Cycle 7",
+				"number": 7
+			},
+			"parent": {
+				"id": "issue-uuid-100",
+				"identifier": "ENG-100"
+			},
+			"relations": {
+				"nodes": []
+			},
+			"inverseRelations": {
+				"nodes": [
+					{
+						"id": "rel-uuid-1",
+						"type": "blocks",
+						"issue": {
+							"id": "issue-uuid-120",
+							"identifier": "ENG-120"
+						}
+					}
+				]
+			},
+			"comments": {
+				"nodes": [
+					{
+						"id": "comment-uuid-1",
+						"body": "delivery-audit-id: draft:ready\n\nSpec verified and ready."
+					},
+					{
+						"id": "comment-uuid-2",
+						"body": "Human comment without audit tag."
+					}
+				]
+			}
+		}
+	}
+}

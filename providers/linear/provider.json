@@ -1,0 +1,76 @@
+{
+	"name": "linear",
+	"displayName": "Linear",
+	"version": 2,
+	"kind": "tracker",
+	"capabilities": ["tracker.item"],
+	"executables": {
+		"tracker.item": "linear-tracker"
+	},
+	"tools": ["linear-tracker"],
+	"credentials": {
+		"anyOf": [
+			{ "env": ["LINEAR_API_KEY"] },
+			{ "fileEnv": "LINEAR_TOKEN_FILE" },
+			{ "homeFile": "linear-token" }
+		]
+	},
+	"requiredSettings": ["team"],
+	"optionalSettings": ["project", "cycle", "assignee"],
+	"mcpAliases": {
+		"servers": ["linear", "mcp-linear"],
+		"forbidden": [
+			"delete_issue",
+			"linear_delete_issue",
+			"archive_issue",
+			"linear_archive_issue",
+			"close_issue",
+			"linear_close_issue",
+			"cancel_issue",
+			"linear_cancel_issue",
+			"update_issue",
+			"linear_update_issue",
+			"update_issue_state"
+		],
+		"operations": {
+			"list": {
+				"tools": ["list_issues", "linear_list_issues", "search_issues"],
+				"arguments": { "team": "{{settings.team}}" }
+			},
+			"read": {
+				"tools": ["get_issue", "linear_get_issue", "getIssue"],
+				"arguments": { "id": "{{ref}}" }
+			},
+			"create": {
+				"tools": ["create_issue", "linear_create_issue", "createIssue"],
+				"arguments": {
+					"team": "{{settings.team}}",
+					"title": "{{title}}",
+					"description": "{{body}}",
+					"parentId": "{{parent}}"
+				}
+			},
+			"link": {
+				"tools": [
+					"create_issue_relation",
+					"link_issues",
+					"linear_create_issue_relation"
+				],
+				"arguments": {
+					"issueId": "{{blockedBy}}",
+					"relatedIssueId": "{{ref}}",
+					"type": "blocks"
+				}
+			},
+			"note": {
+				"tools": [
+					"create_comment",
+					"linear_create_comment",
+					"add_comment",
+					"createComment"
+				],
+				"arguments": { "issueId": "{{ref}}", "body": "{{body}}" }
+			}
+		}
+	}
+}

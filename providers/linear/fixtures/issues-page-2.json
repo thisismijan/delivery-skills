@@ -1,0 +1,33 @@
+{
+	"data": {
+		"issues": {
+			"nodes": [
+				{
+					"id": "issue-uuid-124",
+					"identifier": "ENG-124",
+					"title": "Add Linear GraphQL provider",
+					"description": "Ship portable tracker adapter over GraphQL.",
+					"state": {
+						"id": "state-progress",
+						"name": "In Progress",
+						"type": "started",
+						"position": 2
+					},
+					"labels": {
+						"nodes": [{ "name": "Story" }]
+					},
+					"assignee": null,
+					"cycle": null,
+					"parent": null,
+					"relations": { "nodes": [] },
+					"inverseRelations": { "nodes": [] },
+					"comments": { "nodes": [] }
+				}
+			],
+			"pageInfo": {
+				"hasNextPage": false,
+				"endCursor": null
+			}
+		}
+	}
+}
