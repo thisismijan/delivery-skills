@@ -222,9 +222,15 @@ export function formatInitHandoff(options: {
 	].join("\n");
 }
 
-if (import.meta.main) {
+export async function runDeliveryInitCli(
+	args: string[],
+	options: {
+		factoryRoot?: string;
+		cwd?: string;
+		env?: Record<string, string | undefined>;
+	} = {},
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	try {
-		const args = process.argv.slice(2);
 		const quick = args.includes("--quick");
 		const detectToolchainFlag = args.includes("--detect-toolchain");
 		const providerIndex = args.indexOf("--work-items");
@@ -232,12 +238,16 @@ if (import.meta.main) {
 		if (providerIndex >= 0 && !providerId) {
 			throw new Error("--work-items requires a provider id");
 		}
+		const env = options.env ?? process.env;
+		const cwd = options.cwd ?? process.cwd();
 		const factoryRoot =
-			process.env.DELIVERY_FACTORY_ROOT ?? join(import.meta.dir, "..");
+			options.factoryRoot ??
+			env.DELIVERY_FACTORY_ROOT ??
+			join(import.meta.dir, "..");
 		const runtime = await loadRuntimeManifest(
 			join(factoryRoot, "runtime-manifest.json"),
 		);
-		const repoRoot = await repositoryRoot(process.cwd());
+		const repoRoot = await repositoryRoot(cwd);
 		const currentSelection = await workItemSelectionStatus(repoRoot, runtime, {
 			factoryRoot,
 		});
@@ -249,7 +259,7 @@ if (import.meta.main) {
 		const root = previewOnly
 			? repoRoot
 			: await initializeTargetRepository(
-					process.cwd(),
+					cwd,
 					providerId
 						? {
 								providerId,
@@ -270,33 +280,46 @@ if (import.meta.main) {
 		const doctor = await runDoctor({
 			factoryRoot,
 			cwd: root,
+			env,
 		});
-		console.log(
-			formatInitHandoff({
-				root,
-				selection,
-				runtime,
-				doctor,
-				mcpProviders: trackerProvidersFromMcp(
-					routeMcpInventory(
-						await loadMcpInventory(root, resolveHostId({ runtime })),
-					),
+		const stdout = `${formatInitHandoff({
+			root,
+			selection,
+			runtime,
+			doctor,
+			mcpProviders: trackerProvidersFromMcp(
+				routeMcpInventory(
+					await loadMcpInventory(root, resolveHostId({ runtime, env })),
 				),
-				quick,
-				remoteHint,
-				...(toolchainProfile
-					? {
-							toolchain: {
-								profile: toolchainProfile,
-								persisted: shouldPersistToolchain && toolchainProfile.detected,
-							},
-						}
-					: {}),
-			}),
-		);
-		process.exit(doctor.readOnlyReady && selection.state === "ready" ? 0 : 1);
+			),
+			quick,
+			remoteHint,
+			...(toolchainProfile
+				? {
+						toolchain: {
+							profile: toolchainProfile,
+							persisted: shouldPersistToolchain && toolchainProfile.detected,
+						},
+					}
+				: {}),
+		})}\n`;
+		return {
+			exitCode: doctor.readOnlyReady && selection.state === "ready" ? 0 : 1,
+			stdout,
+			stderr: "",
+		};
 	} catch (error) {
-		console.error(error instanceof Error ? error.message : String(error));
-		process.exit(1);
+		return {
+			exitCode: 1,
+			stdout: "",
+			stderr: `${error instanceof Error ? error.message : String(error)}\n`,
+		};
 	}
+}
+
+if (import.meta.main) {
+	const result = await runDeliveryInitCli(process.argv.slice(2));
+	if (result.stdout) process.stdout.write(result.stdout);
+	if (result.stderr) process.stderr.write(result.stderr);
+	process.exit(result.exitCode);
 }

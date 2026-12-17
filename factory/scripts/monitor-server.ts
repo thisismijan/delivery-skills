@@ -499,9 +499,23 @@ export function startMonitorServer(options: {
 	};
 }
 
-if (import.meta.main) {
-	const args = process.argv.slice(2);
-	let repoRoot = process.cwd();
+export function runMonitorCli(
+	args: string[],
+	options: { cwd?: string } = {},
+): {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+	handle?: MonitorServerHandle;
+} {
+	if (args.includes("--help") || args.includes("-h")) {
+		return {
+			exitCode: 0,
+			stdout: `usage: ${MONITOR_START_INVOCATION}\n`,
+			stderr: "",
+		};
+	}
+	let repoRoot = options.cwd ?? process.cwd();
 	let stateRoot: string | undefined;
 	let port = DEFAULT_PORT;
 	let invalid = false;
@@ -529,13 +543,30 @@ if (import.meta.main) {
 		}
 	}
 	if (invalid || !Number.isInteger(port) || port < 0 || port > 65535) {
-		console.error(`usage: ${MONITOR_START_INVOCATION}`);
-		process.exit(2);
+		return {
+			exitCode: 2,
+			stdout: "",
+			stderr: `usage: ${MONITOR_START_INVOCATION}\n`,
+		};
 	}
 	const handle = startMonitorServer({
 		repoRoot,
 		port,
 		...(stateRoot === undefined ? {} : { stateRoot }),
 	});
-	console.log(`Agent session monitor listening on ${handle.url}`);
+	return {
+		exitCode: 0,
+		stdout: `Agent session monitor listening on ${handle.url}\n`,
+		stderr: "",
+		handle,
+	};
+}
+
+if (import.meta.main) {
+	const result = runMonitorCli(process.argv.slice(2));
+	if (result.stdout) process.stdout.write(result.stdout);
+	if (result.stderr) process.stderr.write(result.stderr);
+	if (result.exitCode !== 0 || !result.handle) {
+		process.exit(result.exitCode);
+	}
 }
