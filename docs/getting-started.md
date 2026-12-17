@@ -181,3 +181,42 @@ See [workflow](workflow.md) and [examples](examples.md) next. Diagnostic
 shadow profiling defaults off. Review lenses scale with demonstrated risk.
 The knobs are the run's level, `ROUTING_PROFILING`, and
 `MAX_PARALLEL_WORKTREES`; details are in [reference](reference.md).
+
+## 5. Optional local MCP server (`delivery mcp`)
+
+Any MCP-capable host can call the seven core deterministic delivery tools
+(`delivery_doctor`, `delivery_step`, `delivery_test_gate`, `delivery_diff_scan`,
+`delivery_forge_op`, `delivery_work_item_op`, `delivery_sessions`) over local
+stdio with zero network sockets while enforcing the exact same `mutation.guard`,
+`.review/` note-jail, `approved: true`, and human-owned action boundaries.
+Shell CLI mode remains 100% functional when MCP is not registered, and
+`install.sh` never modifies your host MCP config automatically.
+
+Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`), Claude Code (`.mcp.json`),
+and generic JSON MCP hosts:
+
+```json
+{
+  "mcpServers": {
+    "delivery": {
+      "command": "delivery",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Claude Code CLI registration:
+
+```bash
+claude mcp add delivery -- delivery mcp
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.delivery]
+command = "delivery"
+args = ["mcp"]
+```
+

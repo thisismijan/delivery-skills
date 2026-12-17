@@ -102,3 +102,26 @@ hooks. It never writes inside the store and does not reinstall skills. It
 refuses to run when the store lacks enforced guard evidence. Run it again at
 any time: a hook file that already verifies stays unchanged. Reload Cursor
 after the first run. Use `--hooks-file <path>` to target another hook file.
+
+## Optional local MCP server (`delivery mcp`)
+
+To give Cursor typed JSON-schema access to the seven core deterministic
+delivery tools over local stdio (zero network ports) instead of assembling
+shell invocations, add `delivery` to `~/.cursor/mcp.json` or `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "delivery": {
+      "command": "delivery",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Ensure `${DELIVERY_BIN_DIR:-$HOME/.local/bin}` is on `PATH` (or point
+`command` at the full path to the installed `delivery` shim). The installer
+never modifies your MCP config automatically, and shell CLI execution stays
+fully functional when MCP is not registered.
+

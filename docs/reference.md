@@ -96,7 +96,7 @@ bun "$FACTORY_ROOT/scripts/papercut.ts" file|list|group <repo-root> <run-id> [fl
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
 bun "$FACTORY_ROOT/scripts/step-gate.ts" <stage> [--repo <root>] [--run-id <id>] [--ticket <key>] [--contract <path>] [--level <min|standard|max>] [--args <raw>] [--status <status>] [--start-session --subagent <name> --tier <tier>]
-delivery <doctor|init|status|sessions|monitor|step|upgrade|version> [args...]
+delivery <doctor|init|status|sessions|monitor|mcp|step|upgrade|version> [args...]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -450,7 +450,7 @@ bun "$FACTORY_ROOT/scripts/papercut.ts" list|group <repo-root> <run-id>
 bun "$FACTORY_ROOT/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
 bun "$FACTORY_ROOT/scripts/stage-preflight.ts" <stage> <repo-root> <runtime-manifest.json> [--contract <run-contract.json> | --run-id <run-id>] [--ticket <work-item-key>]
 bun "$FACTORY_ROOT/scripts/step-gate.ts" <stage> [--repo <root>] [--run-id <id>] [--ticket <key>] [--contract <path>] [--level <min|standard|max>] [--args <raw>] [--status <status>] [--start-session --subagent <name> --tier <tier>]
-delivery <doctor|init|status|sessions|monitor|step|upgrade|version> [args...]
+delivery <doctor|init|status|sessions|monitor|mcp|step|upgrade|version> [args...]
 bun "$FACTORY_ROOT/scripts/worker-result-bounds.ts" check [--root <path>]... <result.json>
 bun "$FACTORY_ROOT/scripts/skill-quality.ts" check
 bun "$FACTORY_ROOT/scripts/brief-lint.ts" check <brief.md>
@@ -1141,6 +1141,27 @@ Built-in providers (`defaultProviders()`):
 | `codex-cli` | `local` | Live `codex` processes matched to `<CODEX_HOME or ~/.codex>/sessions` rollout logs (incremental cached reads) | `canKill` for live matched safe PIDs (process-tree stop); `hasTokens` monotonic across compactions; `hasLiveActivity: true` |
 | `cursor-cli` | `local` | Live `agent` / `cursor-agent` processes matched to read-only `~/.cursor/chats/` `store.db` and `~/.cursor/projects/` transcripts | `canKill` for live stoppable PIDs (refusing self, ancestors, monitor pgid); `hasTokens` when recorded; `hasLiveActivity` when store/transcript activity exists |
 | `cursor-ide` | `ide` | `CURSOR_IDE_USER_DIR` or platform default `globalStorage/state.vscdb` and `workspaceStorage/*/state.vscdb` (zero-write ephemeral snapshot for WAL/locked DBs) | `canKill: false` (read-only); `hasTokens` when composer context tokens exist; `hasLiveActivity: true` |
+
+## Local stdio MCP server
+
+```text
+delivery mcp [--repo <root>] [--manifest <runtime-manifest.json>]
+bun "$FACTORY_ROOT/scripts/delivery-mcp.ts" [--repo <root>] [--manifest <runtime-manifest.json>]
+```
+
+`delivery mcp` starts a zero-network newline-delimited JSON-RPC 2.0 MCP server
+over `stdin`/`stdout` supporting `initialize`, `notifications/initialized`,
+`ping`, `tools/list`, and `tools/call`. It exposes seven strictly validated
+tools: `delivery_doctor`, `delivery_step`, `delivery_test_gate`,
+`delivery_diff_scan`, `delivery_forge_op`, `delivery_work_item_op`, and
+`delivery_sessions`. Every mutating call checks `mutation.guard` enforcement
+against `runtime-manifest.json` and requires `approved: true` (unless `dryRun:
+true` on forge mutations); forbidden human-owned operations (`merge`, `close`,
+`delete`, `approve`, `resolve`, `cancel`, `transition`) are rejected
+fail-closed; `delivery_test_gate` enforces argv arrays and refuses shell
+strings; note publication enforces the `.review/` note-jail; and every response
+and error is scrubbed through `output-scrub.ts` with oversized payloads
+persisted under `.review/mcp-outputs/`.
 
 ## Session tools
 
