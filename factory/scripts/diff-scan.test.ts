@@ -352,6 +352,7 @@ describe("lowered bar", () => {
 			"src/a.test.ts",
 			"tests/test_orders.py",
 			"src/test/java/com/x/OrderTest.java",
+			"pkg/orders/orders_test.go",
 		]) {
 			expect([
 				path,
@@ -376,6 +377,7 @@ describe("lowered bar", () => {
 		["tests/test_a.py", "@unittest.skip('later')"],
 		["src/test/java/ATest.java", "@Disabled"],
 		["src/test/java/ATest.java", "@Ignore"],
+		["pkg/orders/orders_test.go", 't.Skip("flaky")'],
 	];
 	for (const [path, line] of skipped) {
 		test(`skipped test: ${line}`, () => {
@@ -452,10 +454,18 @@ describe("lowered bar", () => {
 		]);
 	});
 
-	test("python and java assertion removals are reported", () => {
+	test("python, java, go, and js/ts assertion removals are reported", () => {
 		expect(
 			kinds(
 				diffOf({ path: "tests/test_a.py", removed: ["    assert total == 3"] }),
+			),
+		).toEqual(["removed-assertions"]);
+		expect(
+			kinds(
+				diffOf({
+					path: "tests/test_a.py",
+					removed: ["    with pytest.raises(ValueError):"],
+				}),
 			),
 		).toEqual(["removed-assertions"]);
 		expect(
@@ -465,21 +475,73 @@ describe("lowered bar", () => {
 					removed: [
 						"assertThat(total).isEqualTo(3);",
 						"assertEquals(2, items.size());",
+						"assertThrows(IllegalArgumentException.class, () -> parse(null));",
 					],
 					added: ["assertThat(total).isEqualTo(4);"],
 				}),
 			),
 		).toEqual(["removed-assertions"]);
-	});
-
-	test("a reworded assertion is not a hit", () => {
+		for (const line of [
+			't.Fatal("unexpected nil")',
+			't.Fatalf("got %d, want 3", got)',
+			't.Error("mismatch")',
+			't.Errorf("got %v", err)',
+			"require.NoError(t, err)",
+			"assert.Equal(t, 3, got)",
+		]) {
+			expect([
+				line,
+				kinds(diffOf({ path: "pkg/orders/orders_test.go", removed: [line] })),
+			]).toEqual([line, ["removed-assertions"]]);
+		}
 		expect(
 			kinds(
 				diffOf({
-					path: "src/orders.test.ts",
-					removed: ["expect(total).toBe(3);"],
-					added: ["expect(total).toBe(4);"],
+					path: "src/orders.test.js",
+					removed: ["assert.strictEqual(total, 3);"],
 				}),
+			),
+		).toEqual(["removed-assertions"]);
+	});
+
+	test("refactoring assertions in place passes without false positives", () => {
+		expect(
+			kinds(
+				diffOf(
+					{
+						path: "src/orders.test.ts",
+						removed: ["expect(total).toBe(3);"],
+						added: ["expect(total).toBe(4);"],
+					},
+					{
+						path: "src/legacy.test.js",
+						removed: [
+							'const fs = require("node:fs");',
+							'import assert from "node:assert";',
+							"assert.strictEqual(total, 3);",
+						],
+						added: [
+							'import fs from "node:fs";',
+							'import { expect } from "bun:test";',
+							"expect(total).toBe(3);",
+						],
+					},
+					{
+						path: "tests/test_orders.py",
+						removed: ["    assert total == 3"],
+						added: ["    assert total == 4", "    assert items == ['a']"],
+					},
+					{
+						path: "src/test/java/OrderTest.java",
+						removed: ["assertEquals(3, total);"],
+						added: ["assertThat(total).isEqualTo(3);"],
+					},
+					{
+						path: "pkg/orders/orders_test.go",
+						removed: ['t.Fatalf("got %d", got)'],
+						added: ["require.Equal(t, 3, got)"],
+					},
+				),
 			),
 		).toEqual([]);
 	});
