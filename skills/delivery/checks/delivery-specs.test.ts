@@ -305,6 +305,9 @@ describe("entry detection", () => {
 		["sessions", "Sessions"],
 		["sessions ABC-2000", "Sessions"],
 		["sessions all", "Sessions"],
+		["monitor", "Monitor"],
+		["monitor --port 4500", "Monitor"],
+		["monitor the production deploy", "Full epic"],
 		["  ABC-1234  ", "Resume"],
 		["Add per-job cost limits to the factory", "Full epic"],
 		["status of the cost work", "Full epic"],
@@ -3357,6 +3360,82 @@ describe("structured view exports and artifact presentation", () => {
 			const flatRef = flat(reference);
 			expect(flatRef).toMatch(/exits? 3/);
 			expect(flatRef).toMatch(/writes no file/i);
+		});
+	});
+});
+
+describe("monitor read-only entry and spec parity", () => {
+	test("Phase 1 exempts Monitor from work-item provider selection", () => {
+		const phase1 = section(SKILL, "## Phase 1 — Preconditions and ledger");
+		expect(phase1).toMatch(/Help,\s*Doctor,\s*Initialize,\s*or\s*Monitor/i);
+	});
+
+	test("reference/help.md lists /delivery monitor in host-neutral wording", () => {
+		expect(HELP).toContain("/delivery monitor [--port <port>]");
+		expect(HELP).not.toMatch(
+			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+		);
+	});
+
+	test("reference/entries.md documents Entry — Monitor with loopback and port bounds", () => {
+		const monitorEntry = section(ENTRIES, "## Entry — Monitor");
+		expect(monitorEntry).toContain("scripts/monitor-server.ts");
+		expect(monitorEntry).toContain("127.0.0.1");
+		expect(monitorEntry).toContain("1024");
+		expect(monitorEntry).toContain("65535");
+		expect(monitorEntry).toContain("--host");
+		expect(monitorEntry).toMatch(/read-only/i);
+		expect(monitorEntry).not.toMatch(
+			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+		);
+	});
+
+	checkoutOnly("archived agent-session-monitor canonical spec", () => {
+		test("LOCAL-1..LOCAL-7 are folded into openspec/specs/agent-session-monitor/spec.md and archived", () => {
+			const canonicalPath = join(
+				PACK_ROOT,
+				"openspec",
+				"specs",
+				"agent-session-monitor",
+				"spec.md",
+			);
+			expect(existsSync(canonicalPath)).toBe(true);
+			const spec = readFileSync(canonicalPath, "utf8");
+			for (const heading of [
+				"### Requirement: Provider-agnostic session aggregation and status isolation",
+				"### Requirement: Delivery worker session provider",
+				"### Requirement: Localhost-only HTTP server and compact dashboard UI",
+				"### Requirement: Delivery worker stop",
+				"### Requirement: Kill endpoints",
+				"### Requirement: Kill controls in the dashboard",
+				"### Requirement: Cursor Cloud Agents session provider",
+				"### Requirement: Claude Code live session listing",
+				"### Requirement: Codex CLI live session reporting",
+				"### Requirement: Local Cursor CLI session discovery and read-only store inspection",
+				"### Requirement: Cursor IDE composer session discovery across platforms",
+			]) {
+				expect(spec, heading).toContain(heading);
+			}
+
+			const activeChanges = readdirSync(join(PACK_ROOT, "openspec", "changes"));
+			const archivedChanges = readdirSync(
+				join(PACK_ROOT, "openspec", "changes", "archive"),
+			);
+			for (const name of [
+				"local-1-provider-agnostic-monitor-core-localhost-ui",
+				"local-2-kill-and-kill-all-controls",
+				"local-3-cursor-cloud-agents-provider",
+				"local-4-claude-code-local-provider",
+				"local-5-codex-cli-local-provider",
+				"local-6-cursor-cli-local-provider",
+				"local-7-cursor-ide-readonly-provider",
+			]) {
+				expect(activeChanges).not.toContain(name);
+				expect(
+					archivedChanges.some((entry) => entry.endsWith(`-${name}`)),
+					`archived ${name}`,
+				).toBe(true);
+			}
 		});
 	});
 });

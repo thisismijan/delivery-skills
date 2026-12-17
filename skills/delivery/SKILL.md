@@ -76,6 +76,7 @@ Run `bun "${FACTORY_ROOT}/scripts/entry-route.ts" "<args>"` first (**Natural-lan
 | `^improve(?:\s+(?:[A-Z][A-Z0-9]+-\d+\|all\|status))?$` | Improvement | Improvement loop |
 | `^status(\s+\S+)?$` | Catch-up | Status (read-only) |
 | `^sessions(\s+\S+)?$` | Sessions | Current sessions, subagents by stage, models, and tokens (read-only) |
+| `^monitor(\s+--port\s+\d+)?$` | Monitor | Loopback session monitor (read-only) |
 | `^[A-Z][A-Z0-9]+-\d+$` (e.g. `ABC-1234`) | Resume | Next legal action from the ledger |
 | `^\d+$` (e.g. `740`) | Review only | Stages 3 to 4 |
 | `^\d+\s+[A-Z][A-Z0-9]+-\d+$` or `^[A-Z][A-Z0-9]+-\d+\s+\d+$` | Review only with work-item key | Stages 3 to 4 (pass both) |
@@ -108,58 +109,26 @@ State the chosen entry and what it runs in one line, then continue.
 
 1. Unless Help, resolve the **target repo**:
    `bun "${FACTORY_ROOT}/scripts/workspace-repos.ts" discover "$PWD"`. Exit 3: ask once per **Workspace resolution** in `reference/entries.md`, with no repo-scoped check first. If the repo is this pack's own clone and the operator did not say that is intentional, warn once and ask to continue or cd.
-2. Before any work-item-dependent entry other than Help, Doctor, or Initialize,
-   validate the repository's explicit provider choice:
+2. Before any work-item-dependent entry other than Help, Doctor, Initialize, or Monitor, validate the repository's explicit provider choice:
    ```
    bun "${FACTORY_ROOT}/scripts/work-item-config.ts" check \
      "$(git rev-parse --show-toplevel)" \
      "${FACTORY_ROOT}/runtime-manifest.json"
    ```
-   When no choice exists, or the operator asks to change it, read
-   `reference/work-item-choice.md`; the operator confirms the exact provider
-   and you never infer it.
-   A saved remote provider that is no longer available is a terminal setup or
-   explicit-reselection stop; never fall back silently to local files.
-3. Check `DELIVERY_WORKER_JOURNAL` before opening run state. When it is set,
-   this is an isolated worker: all `ledger-store.ts` writes are redirected to
-   that absolute journal path, and the worker must never search for or mutate
-   the shared run ledger.
-4. Find or create the run ledger (or the worker journal selected above) and
-   reconcile it with the real state, as
-   `delivery-ledger.md` says. The real state wins. Every mutation uses the
-   durable writer. Never edit the ledger file directly:
+   When no choice exists, or the operator asks to change it, read `reference/work-item-choice.md`; the operator confirms the exact provider and you never infer it. A saved remote provider that is no longer available is a terminal setup or explicit-reselection stop; never fall back silently to local files.
+3. Check `DELIVERY_WORKER_JOURNAL` before opening run state. When it is set, this is an isolated worker: all `ledger-store.ts` writes are redirected to that absolute journal path, and the worker must never search for or mutate the shared run ledger.
+4. Find or create the run ledger (or the worker journal selected above) and reconcile it with the real state, as `delivery-ledger.md` says. The real state wins. Every mutation uses the durable writer. Never edit the ledger file directly:
    `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" <root> <id> <expected-generation|-1> <input.md>`
    If a lock is left behind, recover it before writing again:
    `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" recover <root> <id>`
-   A concurrency conflict is a terminal stop.
-   Once the ledger is reconciled, run the bootstrap once before the next
-   mutating stage. It prints one JSON object with `runId`, `nextAction`,
-   `spend` (null when the budget is off) and `contract` (`path` and `hash`, or
-   null when none is frozen):
+   A concurrency conflict is a terminal stop. Once the ledger is reconciled, run the bootstrap once before the next mutating stage. It prints one JSON object with `runId`, `nextAction`, `spend` (null when the budget is off) and `contract` (`path` and `hash`, or null when none is frozen):
    `scripts/conductor-bootstrap.ts <repo-root> <run-id> <args> <status|-> [context.json]`
    ```
    bun "${FACTORY_ROOT}/scripts/conductor-bootstrap.ts" <repo-root> <run-id> <args> <status|-> [context.json]
    ```
-   Non-zero exit is a terminal stop: do not start the mutating stage, and do
-   not guess the next action or the contract identity. Use the printed object
-   for this stage entry and do not run it again inside the same stage unless
-   the ledger generation changes.
-5. Never infer an approval from chat history. An approval counts only when the
-   ledger records it. `/delivery auto` itself, or in the full-epic path
-   explicit approval of the final groomed ticket or slice plan, authorizes
-   continuous delivery for that run. Keep those exact words as pending
-   evidence; record `continuous-delivery: yes` with them only after a
-   successful freeze of the run contract. `workflows/auto.md` says what it
-   covers; it never covers an ungated merge, risk acceptance, failed-gate
-   override, or improvement installation.
-6. Load the SDLC constitution and fail closed if it does not verify. After
-   the operator approves the groomed plan, freeze the run contract to
-   `.delivery/runs/<id>.run-contract.json` and record its path and hash in the
-   ledger. Before every later mutating stage, check
-   that frozen file. A missing contract on a `continuous-delivery: yes` run is
-   a terminal stop. A single-step run without a contract may continue, but
-   must not invent scope outside the named ticket. Run each of these as
-   `bun "${FACTORY_ROOT}/<script>" <arguments>`:
+   Non-zero exit is a terminal stop: do not start the mutating stage, and do not guess the next action or the contract identity. Use the printed object for this stage entry and do not run it again inside the same stage unless the ledger generation changes.
+5. Never infer an approval from chat history. An approval counts only when the ledger records it. `/delivery auto` itself, or in the full-epic path explicit approval of the final groomed ticket or slice plan, authorizes continuous delivery for that run. Keep those exact words as pending evidence; record `continuous-delivery: yes` with them only after a successful freeze of the run contract. `workflows/auto.md` says what it covers; it never covers an ungated merge, risk acceptance, failed-gate override, or improvement installation.
+6. Load the SDLC constitution and fail closed if it does not verify. After the operator approves the groomed plan, freeze the run contract to `.delivery/runs/<id>.run-contract.json` and record its path and hash in the ledger. Before every later mutating stage, check that frozen file. A missing contract on a `continuous-delivery: yes` run is a terminal stop. A single-step run without a contract may continue, but must not invent scope outside the named ticket. Run each of these as `bun "${FACTORY_ROOT}/<script>" <arguments>`:
    ```
    scripts/sdlc-constitution.ts preflight
    scripts/sdlc-constitution.ts freeze <draft.json>

@@ -804,3 +804,132 @@ describe("no-go with an open needs-validation item", () => {
 		}
 	});
 });
+
+describe("monitor read-only entry routing", () => {
+	test("classifies monitor and monitor --port as explicit monitor entries", () => {
+		expect(classifyEntry("monitor")).toEqual({
+			kind: "explicit-verb",
+			verb: "monitor",
+			rest: "",
+		});
+		expect(classifyEntry("monitor --port 4500")).toEqual({
+			kind: "explicit-verb",
+			verb: "monitor",
+			rest: "--port 4500",
+		});
+	});
+
+	test("routes bare monitor to default port 4319 on 127.0.0.1 without ledger writes or prior init", () => {
+		for (const status of [
+			null,
+			"[drafted]",
+			"[executing]",
+			"[ready !740]",
+			"[stopped: gate failed]",
+			"[paused: budget]",
+		]) {
+			const { writer, calls } = recordingWriter();
+			const result = selectNextAction({ args: "monitor", status }, writer);
+			expect(result).toEqual({
+				kind: "run",
+				verb: "monitor",
+				singleStep: true,
+				host: "127.0.0.1",
+				port: 4319,
+				command: "scripts/monitor-server.ts --port 4319",
+			});
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("routes valid custom unprivileged ports (1024 to 65535) to scripts/monitor-server.ts", () => {
+		for (const port of [1024, 4500, 65535]) {
+			const result = selectNextAction({
+				args: `monitor --port ${port}`,
+				status: null,
+			});
+			expect(result).toEqual({
+				kind: "run",
+				verb: "monitor",
+				singleStep: true,
+				host: "127.0.0.1",
+				port,
+				command: `scripts/monitor-server.ts --port ${port}`,
+			});
+		}
+	});
+
+	test("fails closed on privileged, out-of-range, non-numeric, or missing port and on --host flags", () => {
+		const invalidCases = [
+			"monitor --port 80",
+			"monitor --port 0",
+			"monitor --port 1023",
+			"monitor --port 65536",
+			"monitor --port abc",
+			"monitor --port 4500.5",
+			"monitor --port 04500",
+			"monitor --port",
+			"monitor --host 0.0.0.0",
+			"monitor --host 127.0.0.1",
+			"monitor --host=0.0.0.0",
+			"monitor --port 4500 --host 0.0.0.0",
+			"monitor --port 4500 --port 4501",
+			"monitor --unknown foo",
+		];
+		for (const args of invalidCases) {
+			const { writer, calls } = recordingWriter();
+			const result = selectNextAction({ args, status: null }, writer);
+			expect(result.kind, args).toBe("stop");
+			if (result.kind !== "stop") continue;
+			expect(result.reason, args).toMatch(/1024.*65535/);
+			expect(result.reason, args).toMatch(/127\.0\.0\.1|loopback/i);
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("CLI exits 0 for valid monitor invocations and non-zero for invalid port or --host", async () => {
+		const run = async (args: string) => {
+			const proc = Bun.spawn(
+				["bun", join(import.meta.dir, "next-action.ts"), args, "-"],
+				{ stdout: "pipe", stderr: "pipe" },
+			);
+			const [stdout, stderr, exitCode] = await Promise.all([
+				new Response(proc.stdout).text(),
+				new Response(proc.stderr).text(),
+				proc.exited,
+			]);
+			return { exitCode, stdout, stderr };
+		};
+
+		const defaultRun = await run("monitor");
+		expect(defaultRun.exitCode).toBe(0);
+		expect(JSON.parse(defaultRun.stdout)).toEqual({
+			kind: "run",
+			verb: "monitor",
+			singleStep: true,
+			host: "127.0.0.1",
+			port: 4319,
+			command: "scripts/monitor-server.ts --port 4319",
+		});
+
+		const customPort = await run("monitor --port 4500");
+		expect(customPort.exitCode).toBe(0);
+		expect(JSON.parse(customPort.stdout)).toEqual({
+			kind: "run",
+			verb: "monitor",
+			singleStep: true,
+			host: "127.0.0.1",
+			port: 4500,
+			command: "scripts/monitor-server.ts --port 4500",
+		});
+
+		for (const bad of ["monitor --port 80", "monitor --host 0.0.0.0"]) {
+			const stopped = await run(bad);
+			expect(stopped.exitCode, bad).toBe(1);
+			const parsed = JSON.parse(stopped.stdout);
+			expect(parsed.kind).toBe("stop");
+			expect(parsed.reason).toMatch(/1024.*65535/);
+			expect(parsed.reason).toMatch(/127\.0\.0\.1|loopback/i);
+		}
+	});
+});

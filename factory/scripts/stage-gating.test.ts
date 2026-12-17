@@ -387,4 +387,68 @@ describe("host profiles in stage gating", () => {
 			await rm(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("monitor is a read-only stage that runs without mutation.guard or prior repository init", async () => {
+		expect(READ_ONLY_STAGES.has("monitor")).toBe(true);
+		expect(canStartStage({ stage: "monitor", runtime: unenforced })).toEqual({
+			allowed: true,
+		});
+		expect(canStartStage({ stage: "monitor", runtime: empty })).toEqual({
+			allowed: true,
+		});
+		expect(
+			canStartStage({ stage: "monitor", runtime: declaredReadOnly() }),
+		).toEqual({
+			allowed: true,
+		});
+
+		const dir = await mkdtemp(join(tmpdir(), "monitor-uninit-repo-"));
+		try {
+			const manifest = join(dir, "runtime-manifest.json");
+			await writeFile(
+				manifest,
+				JSON.stringify({
+					version: 1,
+					capabilities: {
+						"mutation.guard": {
+							available: false,
+							mode: "unavailable",
+							enforcement: "unenforced",
+						},
+					},
+				}),
+			);
+			const initProc = Bun.spawn(["git", "init", "-q"], { cwd: dir });
+			expect(await initProc.exited).toBe(0);
+
+			const preflight = Bun.spawn(
+				[
+					"bun",
+					join(import.meta.dir, "stage-preflight.ts"),
+					"monitor",
+					dir,
+					manifest,
+				],
+				{ stdout: "pipe", stderr: "pipe" },
+			);
+			const [stdout, exitCode] = await Promise.all([
+				new Response(preflight.stdout).text(),
+				preflight.exited,
+			]);
+			expect(exitCode).toBe(0);
+			const parsed = JSON.parse(stdout) as {
+				ok: boolean;
+				checks: Array<{ id: string; status: string; ok: boolean }>;
+			};
+			expect(parsed.ok).toBe(true);
+			expect(
+				parsed.checks.find((check) => check.id === "mutationGate")?.status,
+			).toBe("passed");
+			expect(
+				parsed.checks.find((check) => check.id === "workItemConfig")?.status,
+			).toBe("skipped");
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
 });
