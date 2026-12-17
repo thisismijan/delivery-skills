@@ -115,6 +115,7 @@ export interface EmergencyStopResult {
 	skipped: number;
 	failed: number;
 	message: string;
+	csrfToken?: string;
 }
 
 export function validateLoopbackUrl(raw: string): string {
@@ -236,12 +237,39 @@ export type FetchLike = (
 	init?: RequestInit,
 ) => Promise<Response>;
 
-export async function pollMonitor(options?: {
+const CSRF_TOKEN_PATTERN = /^[a-f0-9]{64}$/i;
+const HTML_CSRF_PATTERN = /\bCSRF_TOKEN\s*=\s*"([a-f0-9]{64})"/i;
+
+function extractCsrfTokenFromHeader(headers: Headers): string | undefined {
+	const raw = headers.get("x-delivery-csrf")?.trim();
+	return raw && CSRF_TOKEN_PATTERN.test(raw) ? raw : undefined;
+}
+
+async function fetchCsrfTokenFromHtml(
+	baseUrl: string,
+	fetchFn: FetchLike,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	try {
+		const res = await fetchFn(`${baseUrl}/`, {
+			cache: "no-store",
+			signal,
+		});
+		if (!res.ok) return undefined;
+		const html = await res.text();
+		const match = HTML_CSRF_PATTERN.exec(html);
+		return match?.[1];
+	} catch {
+		return undefined;
+	}
+}
+
+async function pollMonitorWithCsrf(options?: {
 	url?: string;
 	timeoutMs?: number;
 	now?: () => Date;
 	fetchImpl?: FetchLike;
-}): Promise<MenubarState> {
+}): Promise<{ state: MenubarState; csrfToken?: string }> {
 	const baseUrl = validateLoopbackUrl(options?.url ?? DEFAULT_MONITOR_URL);
 	const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	const now = (options?.now ?? (() => new Date()))();
@@ -255,17 +283,20 @@ export async function pollMonitor(options?: {
 			signal: controller.signal,
 		});
 		if (!response.ok) {
-			return offlineState(baseUrl, now, `HTTP ${response.status}`);
+			return { state: offlineState(baseUrl, now, `HTTP ${response.status}`) };
 		}
+		const csrfToken = extractCsrfTokenFromHeader(response.headers);
 		let rawJson: unknown;
 		try {
 			rawJson = await response.json();
 		} catch {
-			return offlineState(baseUrl, now, "Invalid JSON from monitor");
+			return { state: offlineState(baseUrl, now, "Invalid JSON from monitor") };
 		}
 		const parsed = MenubarSnapshotSchema.safeParse(rawJson);
 		if (!parsed.success) {
-			return offlineState(baseUrl, now, "Unexpected snapshot format");
+			return {
+				state: offlineState(baseUrl, now, "Unexpected snapshot format"),
+			};
 		}
 		const snapshot = parsed.data;
 		const views = snapshot.sessions.map(toSessionView);
@@ -302,40 +333,57 @@ export async function pollMonitor(options?: {
 		}
 
 		return {
-			online: true,
-			baseUrl,
-			checkedAt: now.toISOString(),
-			generatedAt: snapshot.generatedAt,
-			error: null,
-			counts: {
-				total: views.length,
-				active: activeCount,
-				needsInput: needsInput.length,
-				unviewed: unviewedCount,
-				idle: idleCount,
-				finished: finishedCount,
-				killable: killableCount,
+			state: {
+				online: true,
+				baseUrl,
+				checkedAt: now.toISOString(),
+				generatedAt: snapshot.generatedAt,
+				error: null,
+				counts: {
+					total: views.length,
+					active: activeCount,
+					needsInput: needsInput.length,
+					unviewed: unviewedCount,
+					idle: idleCount,
+					finished: finishedCount,
+					killable: killableCount,
+				},
+				totalTokens,
+				groups: { needsInput, active, unviewed, other },
+				providers: snapshot.providers,
 			},
-			totalTokens,
-			groups: { needsInput, active, unviewed, other },
-			providers: snapshot.providers,
+			...(csrfToken ? { csrfToken } : {}),
 		};
 	} catch (error) {
 		if (error instanceof Error && error.name === "AbortError") {
-			return offlineState(
+			return {
+				state: offlineState(
+					baseUrl,
+					now,
+					`Request timed out after ${timeoutMs}ms`,
+				),
+			};
+		}
+		return {
+			state: offlineState(
 				baseUrl,
 				now,
-				`Request timed out after ${timeoutMs}ms`,
-			);
-		}
-		return offlineState(
-			baseUrl,
-			now,
-			error instanceof Error ? error.message : String(error),
-		);
+				error instanceof Error ? error.message : String(error),
+			),
+		};
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+export async function pollMonitor(options?: {
+	url?: string;
+	timeoutMs?: number;
+	now?: () => Date;
+	fetchImpl?: FetchLike;
+}): Promise<MenubarState> {
+	const { state } = await pollMonitorWithCsrf(options);
+	return state;
 }
 
 export function formatPill(state: MenubarState): string {
@@ -562,6 +610,7 @@ export async function emergencyStopSessions(options: {
 	killTimeoutMs?: number;
 	confirm: boolean;
 	targetIds?: readonly string[];
+	csrfToken?: string;
 	fetchImpl?: FetchLike;
 }): Promise<EmergencyStopResult> {
 	const baseUrl = validateLoopbackUrl(options.url ?? DEFAULT_MONITOR_URL);
@@ -570,15 +619,17 @@ export async function emergencyStopSessions(options: {
 		options.killTimeoutMs ?? Math.max(pollTimeoutMs, DEFAULT_KILL_TIMEOUT_MS);
 	const fetchFn = options.fetchImpl ?? fetch;
 
+	let csrfToken = options.csrfToken;
 	let targetIds: string[];
 	if (options.targetIds !== undefined) {
 		targetIds = [...new Set(options.targetIds)];
 	} else {
-		const state = await pollMonitor({
+		const polled = await pollMonitorWithCsrf({
 			url: baseUrl,
 			timeoutMs: pollTimeoutMs,
 			fetchImpl: fetchFn,
 		});
+		const state = polled.state;
 		if (!state.online) {
 			return {
 				online: false,
@@ -590,6 +641,7 @@ export async function emergencyStopSessions(options: {
 				message: `Monitor offline: ${state.error ?? "unreachable"}`,
 			};
 		}
+		csrfToken ??= polled.csrfToken;
 
 		const all = [
 			...state.groups.needsInput,
@@ -609,6 +661,7 @@ export async function emergencyStopSessions(options: {
 			skipped: 0,
 			failed: 0,
 			message: "No killable sessions found",
+			...(csrfToken ? { csrfToken } : {}),
 		};
 	}
 	if (!options.confirm) {
@@ -620,21 +673,40 @@ export async function emergencyStopSessions(options: {
 			skipped: 0,
 			failed: 0,
 			message: `Dry run: ${targetIds.length} killable session(s) would be stopped. Re-run with --yes to confirm.`,
+			...(csrfToken ? { csrfToken } : {}),
 		};
 	}
 
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), killTimeoutMs);
-	try {
-		const res = await fetchFn(`${baseUrl}/api/sessions/kill-all`, {
+	const postKillAll = (token?: string) => {
+		const headers: Record<string, string> = {
+			"Content-Type": "application/json",
+			Origin: baseUrl,
+		};
+		if (token) {
+			headers["X-Delivery-CSRF"] = token;
+		}
+		return fetchFn(`${baseUrl}/api/sessions/kill-all`, {
 			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Origin: baseUrl,
-			},
+			headers,
 			body: JSON.stringify({ targetIds }),
 			signal: controller.signal,
 		});
+	};
+	try {
+		let res = await postKillAll(csrfToken);
+		if (res.status === 403 && !csrfToken) {
+			const fallbackToken = await fetchCsrfTokenFromHtml(
+				baseUrl,
+				fetchFn,
+				controller.signal,
+			);
+			if (fallbackToken) {
+				csrfToken = fallbackToken;
+				res = await postKillAll(csrfToken);
+			}
+		}
 		if (!res.ok) {
 			return {
 				online: true,
@@ -841,6 +913,7 @@ if (import.meta.main) {
 
 	if (options.emergencyStop) {
 		let confirmedTargetIds: readonly string[] | undefined;
+		let confirmedCsrfToken: string | undefined;
 		if (!options.yes) {
 			const preview = await emergencyStopSessions({
 				url: options.url,
@@ -863,6 +936,7 @@ if (import.meta.main) {
 				process.exit(1);
 			}
 			confirmedTargetIds = preview.targetIds;
+			confirmedCsrfToken = preview.csrfToken;
 		}
 		const result = await emergencyStopSessions({
 			url: options.url,
@@ -871,6 +945,9 @@ if (import.meta.main) {
 			...(confirmedTargetIds === undefined
 				? {}
 				: { targetIds: confirmedTargetIds }),
+			...(confirmedCsrfToken === undefined
+				? {}
+				: { csrfToken: confirmedCsrfToken }),
 		});
 		if (!result.online) {
 			console.error(result.message);

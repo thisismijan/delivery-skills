@@ -547,6 +547,7 @@ test("emergencyStopSessions is dry-run without confirm and kills only confirmed 
 		expect(dry.online).toBe(true);
 		expect(dry.executed).toBe(false);
 		expect(dry.targetIds).toEqual(["delivery:run1:W1"]);
+		expect(dry.csrfToken).toBe(server.csrfToken);
 		expect(stopped).toEqual([]);
 
 		// Simulate a brand-new killable session appearing between preview and confirm (TOCTOU)
@@ -566,6 +567,7 @@ test("emergencyStopSessions is dry-run without confirm and kills only confirmed 
 			url: server.url,
 			confirm: true,
 			targetIds: dry.targetIds,
+			csrfToken: dry.csrfToken,
 			fetchImpl: async (input, init) => {
 				requests.push({ url: input, method: init?.method ?? "GET" });
 				return fetch(input, init);
@@ -581,6 +583,29 @@ test("emergencyStopSessions is dry-run without confirm and kills only confirmed 
 			{ url: `${server.url}/api/sessions/kill-all`, method: "POST" },
 		]);
 		expect(stopped).toEqual(["delivery:run1:W1"]);
+
+		// Calling confirm: true with targetIds and no csrfToken recovers CSRF from GET / without re-polling /api/sessions
+		const fallbackRequests: Array<{ url: string; method: string }> = [];
+		const fallback = await emergencyStopSessions({
+			url: server.url,
+			confirm: true,
+			targetIds: ["delivery:run2:W_NEW"],
+			fetchImpl: async (input, init) => {
+				fallbackRequests.push({ url: input, method: init?.method ?? "GET" });
+				return fetch(input, init);
+			},
+		});
+		expect(fallback.online).toBe(true);
+		expect(fallback.executed).toBe(true);
+		expect(fallback.stopped).toBe(1);
+		expect(fallback.failed).toBe(0);
+		expect(fallbackRequests.some((r) => r.url.includes("/api/sessions?"))).toBe(
+			false,
+		);
+		expect(
+			fallbackRequests.some((r) => r.url === `${server.url}/api/sessions`),
+		).toBe(false);
+		expect(stopped).toEqual(["delivery:run1:W1", "delivery:run2:W_NEW"]);
 	} finally {
 		server.stop();
 	}
@@ -786,6 +811,7 @@ test("menubar companion assets exist with expected executable wrapper, Swift app
 	expect(swift).toContain("pollGeneration");
 	expect(swift).toContain("Stop Killable Sessions");
 	expect(swift).toContain("KillAllResponse.self");
+	expect(swift).toContain("X-Delivery-CSRF");
 	expect(swift).toContain("Idle / Recent");
 	expect(swift).toContain("killUrlSession");
 
@@ -919,6 +945,7 @@ test("agent-monitor.5s.sh and CLI formats run end-to-end against live loopback m
 			"json",
 		]);
 		expect(jsonRun.exitCode).toBe(0);
+		expect(jsonRun.stdout).not.toContain(server.csrfToken);
 		const parsed = JSON.parse(jsonRun.stdout);
 		expect(parsed.online).toBe(true);
 		expect(parsed.pill).toBe("● 1 active");

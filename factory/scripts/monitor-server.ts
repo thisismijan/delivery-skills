@@ -574,7 +574,10 @@ export function startMonitorServer(options: {
 						monthlyTokens,
 					},
 					200,
-					{ "Cache-Control": "no-store" },
+					{
+						"Cache-Control": "no-store",
+						"X-Delivery-CSRF": csrfToken,
+					},
 				);
 			}
 			return json({ error: "Not found" }, 404);
