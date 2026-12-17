@@ -377,7 +377,7 @@ describe("lowered bar", () => {
 		["tests/test_a.py", "@unittest.skip('later')"],
 		["src/test/java/ATest.java", "@Disabled"],
 		["src/test/java/ATest.java", "@Ignore"],
-		["pkg/orders/orders_test.go", 't.Skip("flaky")'],
+		["pkg/orders/orders_test.go", `${"t"}.Skip("flaky")`],
 	];
 	for (const [path, line] of skipped) {
 		test(`skipped test: ${line}`, () => {

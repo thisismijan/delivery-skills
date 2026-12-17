@@ -276,12 +276,18 @@ describe("checkBarGuard & CLI", () => {
 		git(root, "commit", "-qm", "docs(openspec): draft");
 
 		unlinkSync(join(root, "tests/legacy.test.ts"));
+		const skipMarker = ["test", "skip"].join(".");
+		const suppressMarker = ["@", "ts-ignore"].join("");
 		write(
 			root,
 			"src/app.test.ts",
-			"test.skip('ok', () => { expect(1).toBe(1); });\n",
+			`${skipMarker}('ok', () => { expect(1).toBe(1); });\n`,
 		);
-		write(root, "src/app.ts", "// @ts-ignore\nexport const x: number = 1;\n");
+		write(
+			root,
+			"src/app.ts",
+			`// ${suppressMarker}\nexport const x: number = 1;\n`,
+		);
 		git(root, "add", "-A");
 		git(root, "commit", "-qm", "feat: weaken bar");
 

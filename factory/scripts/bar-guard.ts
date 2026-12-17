@@ -17,8 +17,8 @@ import {
 import { NON_CODE_PREFIXES } from "./review-fanout";
 import { safeGit } from "./safe-git";
 
-// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
-export const BAR_GUARD_INVOCATION = "scripts/bar-guard.ts <repoRoot> <changeDir> <base> <head> [--out <report.json>]";
+export const BAR_GUARD_INVOCATION =
+	"scripts/bar-guard.ts <repoRoot> <changeDir> <base> <head> [--out <report.json>]";
 
 const VALID_KINDS = new Set<string>(BAR_KINDS);
 
