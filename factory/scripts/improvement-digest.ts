@@ -21,7 +21,6 @@ import {
 } from "./run-spend";
 import { evaluateSessions } from "./sessions";
 
-// biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const IMPROVEMENT_DIGEST_INVOCATION =
 	"scripts/improvement-digest.ts <repoRoot> [--limit <n>] [--json]";
 
