@@ -1,0 +1,14 @@
+{
+  "workItemKey": "ROAD-1",
+  "complexitySignal": "low",
+  "affectedAreas": [
+    "skills/delivery/SKILL.md",
+    "skills/delivery/reference/help.md",
+    "skills/delivery/reference/entries.md",
+    "factory/scripts/next-action.ts",
+    "docs/getting-started.md",
+    "docs/workflow.md",
+    "docs/reference.md",
+    "README.md"
+  ]
+}

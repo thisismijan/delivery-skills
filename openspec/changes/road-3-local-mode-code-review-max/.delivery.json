@@ -1,0 +1,11 @@
+{
+  "workItemKey": "ROAD-3",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "skills/code-review-max/SKILL.md",
+    "skills/code-review-max/reference/local-mode.md",
+    "factory/scripts/review-fanout.ts",
+    "factory/scripts/diff-scan.ts",
+    "factory/scripts/local-review.ts"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "workItemKey": "ROAD-4",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/diff-scan.ts",
+    "factory/scripts/bar-guard.ts",
+    "skills/execute/SKILL.md",
+    "skills/execute/reference/execution-edge-cases.md"
+  ]
+}

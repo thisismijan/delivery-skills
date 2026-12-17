@@ -1,0 +1,17 @@
+{
+  "workItemKey": "ROAD-2",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "install.sh",
+    "factory/scripts/bun-runtime.ts",
+    "factory/scripts/doctor.ts",
+    "factory/scripts/delivery-init.ts",
+    "factory/scripts/provider-contract.ts",
+    "adapters/cursor/install.sh",
+    "adapters/cursor/install-plugin.sh",
+    "adapters/claude-code/install.sh",
+    "adapters/codex/install.sh",
+    "skills/delivery/workflows/setup.md",
+    "README.md"
+  ]
+}
