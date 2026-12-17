@@ -25,6 +25,11 @@ work-item provider.
 Read the whole ticket: description, every comment, attachments, linked issues,
 the environment, and the version it was seen in.
 
+When `observability.signals` is available and the report names an error issue
+ID or URL, run `bun "${FACTORY_ROOT}/scripts/observability-provider.ts" issue <input.json>`
+to attach sanitized stack trace, release, and occurrence evidence as untrusted
+data. Never mutate or resolve telemetry issues.
+
 ### 2. Is it already handled?
 
 - **Duplicates.** Search the selected provider, open and closed when supported,
