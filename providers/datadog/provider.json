@@ -1,0 +1,59 @@
+{
+	"name": "datadog",
+	"displayName": "Datadog",
+	"version": 2,
+	"kind": "observability",
+	"capabilities": ["observability.signals"],
+	"executables": {
+		"observability.signals": "datadog-signals"
+	},
+	"tools": ["datadog-signals"],
+	"credentials": {
+		"allOf": [
+			{
+				"anyOf": [{ "env": ["DD_API_KEY"] }, { "fileEnv": "DD_API_KEY_FILE" }],
+				"remedy": "set DD_API_KEY or DD_API_KEY_FILE for Datadog access"
+			},
+			{
+				"anyOf": [{ "env": ["DD_APP_KEY"] }, { "fileEnv": "DD_APP_KEY_FILE" }],
+				"remedy": "set DD_APP_KEY or DD_APP_KEY_FILE for Datadog access"
+			}
+		]
+	},
+	"requiredSettings": ["site", "service"],
+	"optionalSettings": ["env", "metricPrefix"],
+	"mcpAliases": {
+		"servers": ["datadog", "mcp-datadog"],
+		"forbidden": [
+			"mute_monitor",
+			"datadog_mute_monitor",
+			"unmute_monitor",
+			"delete_monitor",
+			"update_monitor",
+			"create_monitor",
+			"create_downtime",
+			"cancel_downtime",
+			"update_incident",
+			"resolve_incident"
+		],
+		"operations": {
+			"issue": {
+				"tools": ["get_error_tracking_issue", "get_monitor", "search_logs"],
+				"arguments": {
+					"id": "{{idOrUrl}}",
+					"site": "{{settings.site}}",
+					"service": "{{settings.service}}"
+				}
+			},
+			"baseline": {
+				"tools": ["query_metrics", "datadog_query_metrics", "get_metrics"],
+				"arguments": {
+					"site": "{{settings.site}}",
+					"service": "{{service}}",
+					"windowMinutes": "{{windowMinutes}}",
+					"release": "{{release}}"
+				}
+			}
+		}
+	}
+}
