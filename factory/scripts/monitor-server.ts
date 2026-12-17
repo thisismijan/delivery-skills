@@ -22,6 +22,12 @@ import {
 	summarizeSnapshotMonthlyTokens,
 } from "./monitor-monthly-tokens";
 import {
+	type OpenSessionResult,
+	type SessionPeek,
+	openSessionTarget,
+	readSessionPeek,
+} from "./monitor-peek";
+import {
 	ALLOWED_APPROVAL_KINDS,
 	type ApprovalKind,
 	InboxNotFoundError,
@@ -175,12 +181,17 @@ export function defaultProviders(options: {
 export function startMonitorServer(options: {
 	repoRoot: string;
 	stateRoot?: string;
+	claudeDir?: string;
+	codexHome?: string;
+	cursorHome?: string;
 	providers?: readonly SessionProvider[];
 	monthlyTokensReader?: MonthlyTokenReader;
 	emergencyStopExecutor?: EmergencyStopExecutor;
 	host?: string;
 	port?: number;
 	now?: () => Date;
+	peekSession?: (session: AgentSession) => Promise<SessionPeek>;
+	openSession?: (session: AgentSession) => Promise<OpenSessionResult>;
 }): MonitorServerHandle {
 	const host = options.host ?? LOOPBACK;
 	if (host !== LOOPBACK) {
@@ -205,6 +216,27 @@ export function startMonitorServer(options: {
 	const emergencyStop: EmergencyStopExecutor =
 		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
+	const discoveryOptions = {
+		repoRoot: options.repoRoot,
+		...(options.stateRoot === undefined
+			? {}
+			: { stateRoot: options.stateRoot }),
+		...(options.claudeDir === undefined
+			? {}
+			: { claudeDir: options.claudeDir }),
+		...(options.codexHome === undefined
+			? {}
+			: { codexHome: options.codexHome }),
+		...(options.cursorHome === undefined
+			? {}
+			: { cursorHome: options.cursorHome }),
+	};
+	const peekSession =
+		options.peekSession ??
+		((session: AgentSession) => readSessionPeek(session, discoveryOptions));
+	const openSession =
+		options.openSession ??
+		((session: AgentSession) => openSessionTarget(session, discoveryOptions));
 
 	let boundPort = options.port ?? DEFAULT_PORT;
 
@@ -418,6 +450,37 @@ export function startMonitorServer(options: {
 						},
 					);
 				}
+				const openMatch = /^\/api\/sessions\/([^/]+)\/open$/.exec(url.pathname);
+				if (openMatch) {
+					let id: string;
+					try {
+						id = decodeURIComponent(openMatch[1] as string);
+					} catch {
+						return json({ error: "Invalid session id" }, 400);
+					}
+					const snapshot = await aggregateSessions(providers, now());
+					const session = snapshot.sessions.find((s) => s.id === id);
+					if (!session) {
+						return json({ error: "Session not found" }, 404);
+					}
+					try {
+						return json(await openSession(session), 200, {
+							"Cache-Control": "no-store",
+						});
+					} catch (error) {
+						return json(
+							{
+								id,
+								ok: false,
+								message: sanitizeMessage(
+									error instanceof Error ? error.message : String(error),
+								),
+							},
+							200,
+							{ "Cache-Control": "no-store" },
+						);
+					}
+				}
 				return json({ error: "Not found" }, 404);
 			}
 			if (request.method === "GET" && url.pathname === "/") {
@@ -455,6 +518,37 @@ export function startMonitorServer(options: {
 					now: now(),
 				});
 				return json(digest, 200, { "Cache-Control": "no-store" });
+			}
+			if (request.method === "GET") {
+				const peekMatch = /^\/api\/sessions\/([^/]+)\/peek$/.exec(url.pathname);
+				if (peekMatch) {
+					let id: string;
+					try {
+						id = decodeURIComponent(peekMatch[1] as string);
+					} catch {
+						return json({ error: "Invalid session id" }, 400);
+					}
+					const snapshot = await aggregateSessions(providers, now());
+					const session = snapshot.sessions.find((s) => s.id === id);
+					if (!session) {
+						return json({ error: "Session not found" }, 404);
+					}
+					try {
+						return json(await peekSession(session), 200, {
+							"Cache-Control": "no-store",
+						});
+					} catch (error) {
+						return json(
+							{
+								error: sanitizeMessage(
+									error instanceof Error ? error.message : String(error),
+								),
+							},
+							500,
+							{ "Cache-Control": "no-store" },
+						);
+					}
+				}
 			}
 			if (request.method === "GET" && url.pathname === "/api/sessions") {
 				const filter: SessionFilter = {};

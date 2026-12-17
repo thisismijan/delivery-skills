@@ -84,6 +84,7 @@ function boot(
 	sessions: AgentSession[],
 	killResult?: (post: Posted) => unknown,
 	filters: Record<string, string> = {},
+	peekResult?: (url: string) => unknown,
 ) {
 	const html = renderMonitorHtml();
 	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
@@ -96,6 +97,7 @@ function boot(
 		(nodes.get(id) as FakeNode).value = value;
 	}
 	const posts: Posted[] = [];
+	const gets: string[] = [];
 	const document = {
 		getElementById: (id: string) => nodes.get(id),
 		createElement: (tag: string) => new FakeNode(tag),
@@ -117,6 +119,14 @@ function boot(
 				json: async () => killResult?.(post) ?? {},
 			};
 		}
+		gets.push(url);
+		if (/^\/api\/sessions\/[^/]+\/peek$/.test(url)) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => peekResult?.(url) ?? {},
+			};
+		}
 		return {
 			ok: true,
 			status: 200,
@@ -134,7 +144,7 @@ function boot(
 		() => undefined,
 	);
 	const node = (id: string) => nodes.get(id) as FakeNode;
-	return { node, posts, html, script };
+	return { node, posts, gets, html, script };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -518,6 +528,112 @@ test("renders Needs input and Unviewed attention states, filters them, and dismi
 	expect(node("count-unviewed").textContent).toBe("0");
 	expect(node("kpi-attention").textContent).toBe("1");
 	expect(node("kpi-sessions").textContent).toBe("0");
+});
+
+test("each card has an Open button that posts to /api/sessions/:id/open and reports outcome", async () => {
+	const { node, posts } = boot(
+		[session("A", false), session("B", true)],
+		(post) => ({
+			id: "B",
+			ok: true,
+			targetKind: "cursor-workspace",
+			target: "/tmp/ws",
+			message: `Opened ${post.url}`,
+		}),
+	);
+	await settle();
+	const openBtns = node("cards").byClass("open-btn");
+	expect(openBtns).toHaveLength(2);
+	openBtns[1]?.click();
+	await settle();
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/sessions/B/open");
+	expect(posts[0]?.headers["Content-Type"]).toBe("application/json");
+	expect(node("result-banner").hidden).toBe(false);
+	expect(node("result-banner").textContent).toContain("Opened");
+});
+
+test("clicking Peek toggles an inline peek drawer showing events, diffStat, branch, MR URL, and pendingQuestion", async () => {
+	const { node, gets } = boot(
+		[session("A", true), session("B", false)],
+		undefined,
+		{},
+		() => ({
+			sessionId: "A",
+			provider: "delivery",
+			runtime: "local",
+			status: "active",
+			branch: "feat/mon-1",
+			mrUrl: "https://gitlab.com/example/delivery/-/merge_requests/10",
+			pendingQuestion: "Approve schema change?",
+			diffStat: {
+				filesChanged: 2,
+				insertions: 15,
+				deletions: 4,
+				summary: "+15 / -4 across 2 files",
+			},
+			events: [
+				{ kind: "user", text: "Implement peek drawer" },
+				{ kind: "tool", text: "Tool: Edit" },
+				{ kind: "assistant", text: "Done" },
+			],
+		}),
+	);
+	await settle();
+	expect(node("cards").byClass("peek-drawer")).toHaveLength(0);
+
+	node("cards").byClass("peek-btn")[0]?.click();
+	await settle();
+	expect(gets).toContain("/api/sessions/A/peek");
+	const drawers = node("cards").byClass("peek-drawer");
+	expect(drawers).toHaveLength(1);
+	const drawerText = drawers[0]?.textContent ?? "";
+	expect(drawerText).toContain("feat/mon-1");
+	expect(drawerText).toContain("+15 / -4 across 2 files");
+	expect(drawerText).toContain(
+		"https://gitlab.com/example/delivery/-/merge_requests/10",
+	);
+	expect(drawerText).toContain("Approve schema change?");
+	expect(drawerText).toContain("Implement peek drawer");
+	expect(drawerText).toContain("Tool: Edit");
+	expect(drawerText).toContain("Done");
+
+	// Toggle closed
+	node("cards").byClass("peek-btn")[0]?.click();
+	expect(node("cards").byClass("peek-drawer")).toHaveLength(0);
+});
+
+test("peek drawer and open banner render hostile strings strictly as text without HTML-injecting APIs", async () => {
+	const evil = '<script>alert("xss")</script>';
+	const { node, script } = boot(
+		[session("A", true)],
+		() => ({ id: "A", ok: false, message: evil }),
+		{},
+		() => ({
+			sessionId: "A",
+			provider: "delivery",
+			runtime: "local",
+			status: "active",
+			branch: evil,
+			pendingQuestion: evil,
+			events: [{ kind: "assistant", text: evil }],
+		}),
+	);
+	await settle();
+	node("cards").byClass("peek-btn")[0]?.click();
+	await settle();
+	expect(node("cards").byClass("peek-drawer")[0]?.textContent).toContain(evil);
+	node("cards").byClass("open-btn")[0]?.click();
+	await settle();
+	expect(node("result-banner").textContent).toContain(evil);
+	for (const banned of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(script).not.toContain(banned);
+	}
 });
 
 function bootMissionControl(options: {

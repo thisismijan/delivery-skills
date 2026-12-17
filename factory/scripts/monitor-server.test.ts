@@ -16,6 +16,11 @@ import {
 } from "./cursor-ide-provider";
 import { createDeliveryWorkerProvider } from "./delivery-worker-provider";
 import {
+	OpenSessionResult,
+	SessionPeek,
+	type SessionPeek as SessionPeekType,
+} from "./monitor-peek";
+import {
 	type MonitorServerHandle,
 	defaultProviders,
 	startMonitorServer,
@@ -829,6 +834,247 @@ test("POST /api/emergency-stop stops killable sessions and selected system targe
 	expect(body.failed).toBe(0);
 	expect(stops).toEqual(["fake:live"]);
 	expect(systemCalls).toHaveLength(1);
+});
+
+test("GET /api/sessions/:id/peek returns structured peek details, 404 for missing, 400 for malformed id, and 403 for bad Host", async () => {
+	const peeked: string[] = [];
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [fakeProvider("fake", [session("fake:a b")])],
+		port: 0,
+		now: () => NOW,
+		peekSession: async (s): Promise<SessionPeekType> => {
+			peeked.push(s.id);
+			return {
+				sessionId: s.id,
+				provider: s.provider,
+				runtime: s.runtime,
+				status: s.status,
+				events: [{ kind: "tool", text: "Tool: Read" }],
+				diffStat: {
+					filesChanged: 2,
+					insertions: 10,
+					deletions: 3,
+					summary: "+10 / -3 across 2 files",
+				},
+				branch: "feat/mon-1",
+				mrUrl: "https://gitlab.com/example/delivery/-/merge_requests/1",
+				pendingQuestion: "Approve deploy?",
+			};
+		},
+	});
+	handles.push(handle);
+
+	const okRes = await fetch(
+		`${handle.url}/api/sessions/${encodeURIComponent("fake:a b")}/peek`,
+	);
+	expect(okRes.status).toBe(200);
+	expect(okRes.headers.get("cache-control")).toBe("no-store");
+	const parsed = SessionPeek.parse(await okRes.json());
+	expect(parsed.sessionId).toBe("fake:a b");
+	expect(parsed.diffStat?.summary).toBe("+10 / -3 across 2 files");
+	expect(parsed.pendingQuestion).toBe("Approve deploy?");
+	expect(peeked).toEqual(["fake:a b"]);
+
+	const missing = await fetch(`${handle.url}/api/sessions/fake:missing/peek`);
+	expect(missing.status).toBe(404);
+
+	const badId = await fetch(`${handle.url}/api/sessions/%E0%A4%A/peek`);
+	expect(badId.status).toBe(400);
+
+	const badHost = await rawGet(
+		handle.port,
+		`/api/sessions/${encodeURIComponent("fake:a b")}/peek`,
+		"evil.example",
+	);
+	expect(badHost.status).toBe(403);
+});
+
+test("POST /api/sessions/:id/open enforces Host, Origin, and Content-Type guards and returns OpenSessionResult", async () => {
+	const opened: string[] = [];
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			fakeProvider("fake", [session("fake:a b"), session("fake:err")]),
+		],
+		port: 0,
+		now: () => NOW,
+		openSession: async (s) => {
+			opened.push(s.id);
+			if (s.id === "fake:err") {
+				throw new Error("launcher failed\n\u0007bad");
+			}
+			return {
+				id: s.id,
+				ok: true,
+				targetKind: "cursor-workspace",
+				target: "/tmp/ws",
+				argv: ["cursor", "/tmp/ws"],
+				message: "Opened /tmp/ws",
+			};
+		},
+	});
+	handles.push(handle);
+
+	const openPath = `/api/sessions/${encodeURIComponent("fake:a b")}/open`;
+	const auth = {
+		Origin: handle.url,
+		"X-Delivery-CSRF": handle.csrfToken,
+	};
+
+	expect(
+		(
+			await post(
+				handle,
+				openPath,
+				{},
+				{
+					...auth,
+					"Content-Type": "text/plain",
+				},
+			)
+		).status,
+	).toBe(415);
+	expect((await post(handle, openPath, {}, auth)).status).toBe(415);
+	expect(
+		(
+			await post(
+				handle,
+				openPath,
+				{},
+				{
+					"Content-Type": "application/json",
+					Origin: handle.url,
+				},
+			)
+		).status,
+	).toBe(403);
+	for (const origin of [
+		"http://evil.example",
+		"http://localhost:3000",
+		"null",
+	]) {
+		const res = await post(
+			handle,
+			openPath,
+			{},
+			{
+				"Content-Type": "application/json",
+				Origin: origin,
+				"X-Delivery-CSRF": handle.csrfToken,
+			},
+		);
+		expect(res.status).toBe(403);
+	}
+	expect(await rawPost(handle.port, openPath, "evil.example")).toBe(403);
+	expect(opened).toEqual([]);
+
+	const okRes = await post(
+		handle,
+		openPath,
+		{},
+		{
+			"Content-Type": "application/json; charset=utf-8",
+			...auth,
+		},
+	);
+	expect(okRes.status).toBe(200);
+	expect(okRes.headers.get("cache-control")).toBe("no-store");
+	const okBody = OpenSessionResult.parse(await okRes.json());
+	expect(okBody.ok).toBe(true);
+	expect(okBody.id).toBe("fake:a b");
+	expect(opened).toEqual(["fake:a b"]);
+
+	const missing = await post(handle, "/api/sessions/fake:nope/open", {});
+	expect(missing.status).toBe(404);
+
+	const badId = await post(handle, "/api/sessions/%E0%A4%A/open", {});
+	expect(badId.status).toBe(400);
+
+	const errRes = await post(handle, "/api/sessions/fake:err/open", {});
+	expect(errRes.status).toBe(200);
+	const errBody = OpenSessionResult.parse(await errRes.json());
+	expect(errBody.ok).toBe(false);
+	expect(errBody.message).toBe("launcher failed bad");
+
+	const getOpen = await fetch(`${handle.url}${openPath}`);
+	expect(getOpen.status).toBe(404);
+});
+
+test("default monitor-server peek and open wiring uses stateRoot/provider overrides and returns 500 when peek throws", async () => {
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const worktreeDir = join(stateRoot, "worktrees", "WORK-7");
+	mkdirSync(worktreeDir, { recursive: true });
+	mkdirSync(join(stateRoot, "workers", "run1"), { recursive: true });
+	writeFileSync(
+		join(stateRoot, "workers", "run1", "WORK-7.md"),
+		"- Wired default peek\n- Verified worktree discovery\n",
+	);
+
+	const claudeDir = tempRepo();
+	const defaultHandle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		claudeDir,
+		providers: [
+			fakeProvider("delivery", [
+				session("delivery:run1:WORK-7", {
+					provider: "delivery",
+					runtime: "local",
+					delivery: { runId: "run1", key: "WORK-7", sandboxed: true },
+				}),
+			]),
+			fakeProvider("claude-code", [
+				session("claude-code:unknown-session", {
+					provider: "claude-code",
+					runtime: "local",
+				}),
+			]),
+		],
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(defaultHandle);
+
+	const peekRes = await fetch(
+		`${defaultHandle.url}/api/sessions/${encodeURIComponent("delivery:run1:WORK-7")}/peek`,
+	);
+	expect(peekRes.status).toBe(200);
+	const peekBody = SessionPeek.parse(await peekRes.json());
+	expect(peekBody.cwd).toBe(worktreeDir);
+	expect(peekBody.events.map((e) => e.text)).toEqual([
+		"Wired default peek",
+		"Verified worktree discovery",
+	]);
+
+	// Default openSession on an unknown non-delivery local session refuses instead of opening repoRoot
+	const openRes = await post(
+		defaultHandle,
+		`/api/sessions/${encodeURIComponent("claude-code:unknown-session")}/open`,
+		{},
+	);
+	expect(openRes.status).toBe(200);
+	const openBody = OpenSessionResult.parse(await openRes.json());
+	expect(openBody.ok).toBe(false);
+	expect(openBody.message).toBe("Workspace path unavailable for this session");
+
+	// 500 error path when peekSession throws
+	const errHandle = startMonitorServer({
+		repoRoot,
+		providers: [fakeProvider("fake", [session("fake:boom")])],
+		port: 0,
+		now: () => NOW,
+		peekSession: async () => {
+			throw new Error("disk\nfailure\u0007");
+		},
+	});
+	handles.push(errHandle);
+
+	const errRes = await fetch(`${errHandle.url}/api/sessions/fake:boom/peek`);
+	expect(errRes.status).toBe(500);
+	expect(errRes.headers.get("cache-control")).toBe("no-store");
+	expect(await errRes.json()).toEqual({ error: "disk failure" });
 });
 
 test("GET /api/runs aggregates ticket DAG, budget gauge, and pending inbox items read-only", async () => {
