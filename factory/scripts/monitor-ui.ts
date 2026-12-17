@@ -106,6 +106,15 @@ button.danger:hover:not(:disabled){
   background:var(--signal-stop-bg);
   border-color:var(--signal-stop);
 }
+button.primary{
+  color:#FFFFFF;
+  background:var(--accent);
+  border-color:var(--accent);
+}
+button.primary:hover:not(:disabled){
+  background:#1E40AF;
+  border-color:#1E40AF;
+}
 button.ghost{
   background:transparent;
   border-color:transparent;
@@ -135,6 +144,42 @@ label.toggle input{
   padding:0;
   accent-color:var(--ink);
 }
+
+/* Primary Mission Control tabs */
+.tabbar{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin-bottom:14px;
+}
+.tabs{
+  display:inline-flex;
+  background:var(--well);
+  padding:4px;
+  border-radius:9px;
+  gap:4px;
+}
+.tab-btn{
+  border:none;
+  background:transparent;
+  color:var(--slate);
+  padding:6px 14px;
+  border-radius:7px;
+  font-size:13px;
+  font-weight:600;
+}
+.tab-btn:hover:not(:disabled){
+  background:rgba(255,255,255,.65);
+  color:var(--ink);
+}
+.tab-btn.active{
+  background:var(--surface);
+  color:var(--ink);
+  box-shadow:0 1px 2px rgba(19,25,34,.08);
+}
+.panel[hidden]{display:none}
 
 /* Unified horizontal telemetry rail */
 .telemetry{
@@ -401,6 +446,12 @@ label.toggle input{
   border-color:#ECD6A8;
   color:var(--signal-idle);
 }
+.tag.stop{
+  background:var(--signal-stop-bg);
+  border-color:#F1B6B6;
+  color:var(--signal-stop);
+  font-weight:600;
+}
 .tag.needs-input{
   background:#FEF3C7;
   border-color:#F59E0B;
@@ -537,6 +588,159 @@ label.toggle input{
   font-size:12px;
 }
 
+/* Runs & Inbox + Digest views */
+.boundary-note{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-left:3px solid var(--slate);
+  border-radius:8px;
+  padding:9px 12px;
+  font-size:12.5px;
+  color:var(--slate);
+  margin-bottom:14px;
+}
+.run-card,.digest-card{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:14px 16px;
+  margin-bottom:14px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.run-head{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+}
+.run-head h2,.digest-card h2{
+  margin:0;
+  font-size:15px;
+  font-weight:650;
+}
+.budget-box{
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:10px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.budget-meta{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  gap:8px;
+  font:12px var(--mono);
+}
+.budget-track{
+  height:8px;
+  border-radius:999px;
+  background:var(--well);
+  overflow:hidden;
+}
+.budget-fill{
+  height:100%;
+  background:var(--signal-live);
+}
+.budget-fill.warn{background:var(--signal-idle)}
+.budget-fill.over{background:var(--signal-stop)}
+.dag-wrap{
+  overflow-x:auto;
+  background:#FAFBFC;
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:10px;
+}
+.ticket-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.ticket-row{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--paper);
+}
+.inbox-section{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.inbox-card{
+  border:1px solid #F59E0B;
+  background:#FFFBEB;
+  border-radius:8px;
+  padding:11px 12px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.inbox-form{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+.approval-words{
+  flex:1;
+  min-width:260px;
+}
+.approval-ceiling{
+  width:120px;
+  font-family:var(--mono);
+}
+.drawer{
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  border-radius:10px;
+  padding:14px 16px;
+  margin-bottom:14px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.drawer[hidden]{display:none}
+.drawer pre{
+  margin:0;
+  padding:10px;
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:7px;
+  font:12px/1.45 var(--mono);
+  overflow:auto;
+  max-height:320px;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.cluster-card{
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:10px 12px;
+  background:var(--paper);
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.cmd-chip{
+  font:12px var(--mono);
+  padding:4px 8px;
+  border-radius:6px;
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  color:var(--ink);
+  display:inline-block;
+}
+
 /* Modal confirmation */
 .dialog-backdrop{
   position:fixed;
@@ -655,14 +859,19 @@ button.estop:hover:not(:disabled){
 }
 `;
 
-const SCRIPT = `
+const SCRIPT_BODY = `
 "use strict";
 var state = {
   timer: null,
   autoRefresh: true,
+  activeTab: "sessions",
   snapshot: null,
+  runsSnapshot: null,
+  digestSnapshot: null,
   serverFilterSummary: "",
   reqId: 0,
+  runsReqId: 0,
+  digestReqId: 0,
   controller: null,
   statusFilter: "",
   repoFilter: "",
@@ -670,6 +879,9 @@ var state = {
   tokensOnly: false,
   killableOnly: false,
   attentionFilter: "",
+  notifyPauses: false,
+  seenRunPause: {},
+  runsBootstrapped: false,
   viewedKeys: (function () {
     try {
       if (typeof localStorage === "undefined") return {};
@@ -729,6 +941,19 @@ function markAllViewed() {
 function el(tag, className, text) {
   var node = document.createElement(tag);
   if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function svgEl(tag, attrs, text) {
+  var node = typeof document.createElementNS === "function"
+    ? document.createElementNS("http://www.w3.org/2000/svg", tag)
+    : document.createElement(tag);
+  if (attrs && typeof node.setAttribute === "function") {
+    Object.keys(attrs).forEach(function (k) {
+      node.setAttribute(k, String(attrs[k]));
+    });
+  }
   if (text !== undefined) node.textContent = text;
   return node;
 }
@@ -1121,18 +1346,27 @@ function openDialog(title, lines, targetIds, confirmLabel, onConfirm) {
   dialog.hidden = false;
 }
 
-function showResult(counts, details) {
+function showBanner(text) {
   var banner = $("result-banner");
-  var text = "Stopped: " + counts.stopped + " | Skipped: " + counts.skipped + " | Failed: " + counts.failed;
-  details.forEach(function (line) { text += "\\n" + line; });
+  if (!banner) return;
   banner.textContent = text;
   banner.hidden = false;
 }
 
+function showResult(counts, details) {
+  var text = "Stopped: " + counts.stopped + " | Skipped: " + counts.skipped + " | Failed: " + counts.failed;
+  details.forEach(function (line) { text += "\\n" + line; });
+  showBanner(text);
+}
+
 function postJson(url, body) {
+  var headers = {
+    "Content-Type": "application/json",
+    "X-Delivery-CSRF": CSRF_TOKEN
+  };
   return fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: headers,
     body: JSON.stringify(body)
   }).then(function (res) {
     return res.json().then(function (data) {
@@ -1316,6 +1550,375 @@ function confirmEmergencyStop() {
   dialog.hidden = false;
 }
 
+function openVerdictDrawer(runId, ticket) {
+  var drawer = $("verdict-drawer");
+  if (!drawer) return;
+  drawer.replaceChildren();
+
+  var head = el("div", "run-head");
+  head.appendChild(el("h2", "", "Read-only inspector: " + runId + " / " + ticket.key));
+  if (ticket.change) head.appendChild(tag(ticket.change, "mono"));
+  var closeBtn = el("button", "ghost", "Close");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", function () {
+    drawer.hidden = true;
+    drawer.replaceChildren();
+  });
+  head.appendChild(closeBtn);
+  drawer.appendChild(head);
+
+  if (ticket.holdoutVerdict) {
+    var v = ticket.holdoutVerdict;
+    drawer.appendChild(el("div", "activity", "Holdout verdict (" + v.satisfied + ")"));
+    drawer.appendChild(el("pre", "", v.summary));
+    if (v.findings && v.findings.length > 0) {
+      var list = el("ul");
+      v.findings.forEach(function (f) { list.appendChild(el("li", "", f)); });
+      drawer.appendChild(list);
+    }
+  }
+  if (ticket.diffExcerpt) {
+    var diffLabel = "Scrubbed diff excerpt (" + ticket.diffExcerpt.totalChars + " bytes" + (ticket.diffExcerpt.truncated ? ", truncated" : "") + ")";
+    drawer.appendChild(el("div", "activity", diffLabel));
+    drawer.appendChild(el("pre", "", ticket.diffExcerpt.text));
+  }
+  drawer.hidden = false;
+}
+
+function buildDagSvg(tickets) {
+  var cols = {};
+  var maxWave = 0;
+  tickets.forEach(function (t) {
+    var w = t.wave || 0;
+    if (w > maxWave) maxWave = w;
+    if (!cols[w]) cols[w] = [];
+    cols[w].push(t);
+  });
+  var maxRows = 1;
+  Object.keys(cols).forEach(function (w) {
+    if (cols[w].length > maxRows) maxRows = cols[w].length;
+  });
+  var nodeW = 160;
+  var nodeH = 44;
+  var colGap = 56;
+  var rowGap = 18;
+  var pad = 14;
+  var width = pad * 2 + (maxWave + 1) * nodeW + maxWave * colGap;
+  var height = pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap;
+
+  var svg = svgEl("svg", {
+    width: width,
+    height: height,
+    viewBox: "0 0 " + width + " " + height,
+    role: "img",
+    "aria-label": "Ticket dependency graph"
+  });
+
+  var pos = {};
+  for (var w = 0; w <= maxWave; w++) {
+    var items = cols[w] || [];
+    items.forEach(function (t, rowIdx) {
+      pos[t.key] = {
+        x: pad + w * (nodeW + colGap),
+        y: pad + rowIdx * (nodeH + rowGap)
+      };
+    });
+  }
+
+  tickets.forEach(function (t) {
+    var to = pos[t.key];
+    if (!to || !t.blockedBy) return;
+    t.blockedBy.forEach(function (dep) {
+      var from = pos[dep];
+      if (!from) return;
+      svg.appendChild(svgEl("line", {
+        x1: from.x + nodeW,
+        y1: from.y + nodeH / 2,
+        x2: to.x,
+        y2: to.y + nodeH / 2,
+        stroke: "#94A3B8",
+        "stroke-width": 1.5
+      }));
+    });
+  });
+
+  tickets.forEach(function (t) {
+    var p = pos[t.key];
+    if (!p) return;
+    var fill = "#FFFFFF";
+    var stroke = "#CBD5E1";
+    if (/\\[paused:/i.test(t.status)) { fill = "#FCECEC"; stroke = "#C53030"; }
+    else if (/\\[(?:waiting|stopped):/i.test(t.status)) { fill = "#FEF3C7"; stroke = "#D97706"; }
+    else if (/\\[(?:merged|verified|done)/i.test(t.status)) { fill = "#E6F6EF"; stroke = "#0E8A5F"; }
+
+    svg.appendChild(svgEl("rect", {
+      x: p.x,
+      y: p.y,
+      width: nodeW,
+      height: nodeH,
+      rx: 6,
+      fill: fill,
+      stroke: stroke,
+      "stroke-width": 1.5
+    }));
+    svg.appendChild(svgEl("text", {
+      x: p.x + 8,
+      y: p.y + 18,
+      "font-size": 12,
+      "font-weight": 600,
+      fill: "#131922"
+    }, t.key));
+    svg.appendChild(svgEl("text", {
+      x: p.x + 8,
+      y: p.y + 34,
+      "font-size": 10.5,
+      fill: "#526071"
+    }, (t.stage || "-") + " · " + (t.status || "-")));
+  });
+
+  return svg;
+}
+
+function renderRunCard(run) {
+  var card = el("article", "run-card");
+  var head = el("div", "run-head");
+  head.appendChild(el("h2", "", run.runId + (run.title && run.title !== run.runId ? " — " + run.title : "")));
+  head.appendChild(tag("gen " + run.generation, "mono"));
+  if (run.level) head.appendChild(tag("level " + run.level, "mono"));
+  if (run.continuousDelivery) head.appendChild(tag("continuous-delivery", "mono"));
+  head.appendChild(tag(
+    run.status,
+    run.status === "paused" ? "stop" : (run.status === "waiting" ? "needs-input" : (run.status === "completed" ? "live" : ""))
+  ));
+  card.appendChild(head);
+
+  if (run.waves && run.waves.length > 0) {
+    var waveRow = el("div", "card-sub");
+    run.waves.forEach(function (w) {
+      waveRow.appendChild(tag("Wave " + w.wave + " (" + w.keys.join(", ") + "): " + w.status, w.status === "paused" ? "stop" : (w.status === "waiting" ? "needs-input" : (w.status === "done" ? "live" : "mono"))));
+    });
+    card.appendChild(waveRow);
+  }
+
+  if (run.budget) {
+    var b = run.budget;
+    var box = el("div", "budget-box");
+    var meta = el("div", "budget-meta");
+    meta.appendChild(el("span", "", "Spend: " + b.spent + " / " + b.ceiling + " " + b.unit + " (" + b.percent + "%)"));
+    meta.appendChild(el("span", "", "source: " + b.source + (b.paused ? " · PAUSED (" + (b.pauseKind || "budget") + ")" : "")));
+    box.appendChild(meta);
+    var track = el("div", "budget-track");
+    var fill = el("div", "budget-fill" + (b.percent >= 100 || b.paused ? " over" : (b.percent >= b.softFraction * 100 ? " warn" : "")));
+    if (fill.style) fill.style.width = Math.min(100, Math.max(0, b.percent)) + "%";
+    track.appendChild(fill);
+    box.appendChild(track);
+    card.appendChild(box);
+  }
+
+  if (run.tickets && run.tickets.length > 0) {
+    var dagWrap = el("div", "dag-wrap");
+    dagWrap.appendChild(buildDagSvg(run.tickets));
+    card.appendChild(dagWrap);
+
+    var tList = el("div", "ticket-list");
+    run.tickets.forEach(function (t) {
+      var row = el("div", "ticket-row");
+      var left = el("div", "card-sub");
+      left.appendChild(tag(t.key, "mono"));
+      left.appendChild(el("span", "", t.title));
+      if (t.mr) left.appendChild(tag(t.mr, "mono"));
+      if (t.blockedBy && t.blockedBy.length > 0) {
+        left.appendChild(tag("blocked by: " + t.blockedBy.join(", "), "mono"));
+      }
+      left.appendChild(tag(t.status, /\\[paused:/i.test(t.status) ? "stop" : (/\\[waiting:/i.test(t.status) ? "needs-input" : "")));
+      row.appendChild(left);
+
+      if (t.holdoutVerdict || t.diffExcerpt) {
+        var inspect = el("button", "inspect-btn", "Inspect verdict / diff");
+        inspect.type = "button";
+        inspect.addEventListener("click", function () { openVerdictDrawer(run.runId, t); });
+        row.appendChild(inspect);
+      }
+      tList.appendChild(row);
+    });
+    card.appendChild(tList);
+  }
+
+  if (run.inboxItems && run.inboxItems.length > 0) {
+    var inbox = el("div", "inbox-section");
+    run.inboxItems.forEach(function (item) {
+      var box = el("div", "inbox-card");
+      var top = el("div", "card-top");
+      top.appendChild(tag("Inbox: " + item.kind, "needs-input"));
+      top.appendChild(tag(item.targetId, "mono"));
+      if (item.mr) top.appendChild(tag("!" + item.mr, "mono"));
+      box.appendChild(top);
+      box.appendChild(el("div", "activity", item.summary));
+      if (item.missingFact) box.appendChild(el("div", "activity", "Missing fact: " + item.missingFact));
+      if (item.ownerCheck) box.appendChild(el("div", "activity", "Owner check: " + item.ownerCheck));
+      box.appendChild(el("div", "activity", "Type your own confirmation naming: " + item.requiredPhrase));
+
+      var form = el("div", "inbox-form");
+      var wordsInput = el("input", "approval-words");
+      wordsInput.type = "text";
+      wordsInput.value = "";
+      wordsInput.placeholder = "Type confirmation naming '" + item.requiredPhrase + "'";
+      form.appendChild(wordsInput);
+
+      var ceilingInput = null;
+      if (item.kind === "budget-raise") {
+        ceilingInput = el("input", "approval-ceiling");
+        ceilingInput.type = "number";
+        ceilingInput.placeholder = "New ceiling";
+        form.appendChild(ceilingInput);
+      }
+
+      var submit = el("button", "approval-submit primary", "Record approval (CAS)");
+      submit.type = "button";
+      submit.addEventListener("click", function () {
+        var payload = {
+          kind: item.kind,
+          expectedGeneration: run.generation,
+          targetId: item.targetId,
+          operatorWords: wordsInput.value
+        };
+        if (item.mr) payload.mr = item.mr;
+        if (ceilingInput && ceilingInput.value) {
+          payload.newCeiling = Number(ceilingInput.value);
+        }
+        postJson("/api/runs/" + encodeURIComponent(run.runId) + "/approve", payload)
+          .then(function (res) {
+            showBanner("Recorded " + item.kind + " approval for " + run.runId + " (generation " + res.generation + ")");
+            refreshRuns();
+          })
+          .catch(function (err) {
+            showBanner("Approval rejected: " + err.message);
+          });
+      });
+      form.appendChild(submit);
+      box.appendChild(form);
+      inbox.appendChild(box);
+    });
+    card.appendChild(inbox);
+  }
+
+  return card;
+}
+
+function checkPauseNotifications(data) {
+  if (!data || !Array.isArray(data.runs)) return;
+  var nextMap = {};
+  var transitions = [];
+  data.runs.forEach(function (run) {
+    var pauseKey = (run.status === "waiting" || run.status === "paused")
+      ? (run.status + ":" + (run.pauseReason || ""))
+      : "";
+    nextMap[run.runId] = pauseKey;
+    if (state.runsBootstrapped && pauseKey && state.seenRunPause[run.runId] !== pauseKey) {
+      transitions.push(run);
+    }
+  });
+  state.seenRunPause = nextMap;
+  state.runsBootstrapped = true;
+
+  if (!state.notifyPauses || transitions.length === 0) return;
+  transitions.forEach(function (run) {
+    var title = "Delivery run " + run.runId + " needs attention";
+    var body = run.pauseReason || ("Status: " + run.status);
+    showBanner(title + " — " + body);
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        new Notification(title, { body: body });
+      } catch (_) {}
+    }
+  });
+}
+
+function renderRuns(data) {
+  if (!data || !Array.isArray(data.runs)) return;
+  state.runsSnapshot = data;
+  checkPauseNotifications(data);
+  var badge = $("count-inbox");
+  if (badge && data.summary) {
+    badge.textContent = String(data.summary.pendingInboxCount || 0);
+  }
+  var container = $("runs-list");
+  if (!container) return;
+  container.replaceChildren();
+  if (data.runs.length === 0) {
+    container.appendChild(el("div", "empty", "No delivery runs found under .delivery/runs."));
+    return;
+  }
+  data.runs.forEach(function (run) {
+    container.appendChild(renderRunCard(run));
+  });
+}
+
+function renderDigest(data) {
+  if (!data || !Array.isArray(data.clusters)) return;
+  state.digestSnapshot = data;
+  var view = $("digest-view");
+  if (!view) return;
+  view.replaceChildren();
+
+  var summaryCard = el("section", "digest-card");
+  summaryCard.appendChild(el("h2", "", "Cross-run Health & Improvement Digest"));
+  (data.summary || []).forEach(function (line) {
+    summaryCard.appendChild(el("div", "activity", line));
+  });
+  if (data.costTrends) {
+    var ct = data.costTrends;
+    var tokenLabel = ct.averages && ct.averages.tokens && ct.averages.tokens.value !== null
+      ? formatTokens(ct.averages.tokens.value) + " tokens/ticket"
+      : "not measured (no tokens fabricated)";
+    summaryCard.appendChild(el("div", "activity", "Measured runs: " + ct.measuredRuns + " | Unmeasured runs: " + ct.unmeasuredRuns + " | Avg tokens: " + tokenLabel));
+  }
+  view.appendChild(summaryCard);
+
+  var clustersCard = el("section", "digest-card");
+  clustersCard.appendChild(el("h2", "", "Top recurring papercut clusters (read-only)"));
+  if (data.clusters.length === 0) {
+    clustersCard.appendChild(el("div", "empty", "No papercuts recorded across runs yet."));
+  } else {
+    data.clusters.forEach(function (cluster) {
+      var c = el("div", "cluster-card");
+      var top = el("div", "card-top");
+      top.appendChild(el("div", "task", cluster.scriptOrSkill));
+      top.appendChild(tag(cluster.count + " report(s)", "needs-input"));
+      top.appendChild(tag("runs: " + cluster.affectedRuns.join(", "), "mono"));
+      c.appendChild(top);
+      (cluster.samples || []).forEach(function (sample) {
+        c.appendChild(el("div", "activity", "[" + sample.severity + "] " + sample.runId + " (" + sample.stage + "): expected " + sample.expected + " | actual " + sample.actual));
+      });
+      c.appendChild(el("div", "cmd-chip", "Seed command: " + cluster.seedCommand));
+      clustersCard.appendChild(c);
+    });
+  }
+  view.appendChild(clustersCard);
+
+  if (data.spendSummaries && data.spendSummaries.length > 0) {
+    var spendCard = el("section", "digest-card");
+    spendCard.appendChild(el("h2", "", "Recorded spend summaries"));
+    data.spendSummaries.forEach(function (sp) {
+      spendCard.appendChild(el("div", "activity", sp.runId + ": " + sp.spent + " / " + sp.ceiling + " " + sp.unit + " (" + sp.source + ")"));
+    });
+    view.appendChild(spendCard);
+  }
+}
+
+function setActiveTab(tab) {
+  state.activeTab = tab;
+  var tabs = ["sessions", "runs", "digest"];
+  tabs.forEach(function (name) {
+    var btn = $("tab-" + name);
+    var panel = $("panel-" + name);
+    if (btn) btn.className = "tab-btn" + (tab === name ? " active" : "");
+    if (panel) panel.hidden = tab !== name;
+  });
+  if (tab === "runs") refreshRuns();
+  if (tab === "digest") refreshDigest();
+}
+
 function syncToggleButtons() {
   var tokBtn = $("filter-tokens");
   if (tokBtn) tokBtn.className = "chip-toggle" + (state.tokensOnly ? " on" : "");
@@ -1448,6 +2051,34 @@ function query() {
   return text ? "?" + text : "";
 }
 
+function refreshRuns() {
+  var reqId = ++state.runsReqId;
+  return fetch("/api/runs", { cache: "no-store" })
+    .then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    })
+    .then(function (data) {
+      if (reqId !== state.runsReqId) return;
+      renderRuns(data);
+    })
+    .catch(function () {});
+}
+
+function refreshDigest() {
+  var reqId = ++state.digestReqId;
+  return fetch("/api/digest", { cache: "no-store" })
+    .then(function (res) {
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      return res.json();
+    })
+    .then(function (data) {
+      if (reqId !== state.digestReqId) return;
+      renderDigest(data);
+    })
+    .catch(function () {});
+}
+
 function scheduleNext() {
   if (state.timer) clearTimeout(state.timer);
   state.timer = state.autoRefresh ? setTimeout(refresh, 3000) : null;
@@ -1475,6 +2106,8 @@ function refresh() {
     state.controller = null;
     scheduleNext();
   }
+  refreshRuns();
+  if (state.activeTab === "digest") refreshDigest();
   return fetch("/api/sessions" + query(), opts)
     .then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
@@ -1517,6 +2150,23 @@ $("auto-refresh").addEventListener("change", function (e) { setAutoRefresh(e.tar
   $(id).addEventListener("change", refresh);
 });
 $("filter-runId").addEventListener("input", refresh);
+
+["sessions", "runs", "digest"].forEach(function (name) {
+  var tabBtn = $("tab-" + name);
+  if (tabBtn) {
+    tabBtn.addEventListener("click", function () { setActiveTab(name); });
+  }
+});
+
+var notifyToggle = $("notify-pauses");
+if (notifyToggle) {
+  notifyToggle.addEventListener("change", function (e) {
+    state.notifyPauses = Boolean(e.target.checked);
+    if (state.notifyPauses && typeof Notification !== "undefined" && Notification.permission === "default" && typeof Notification.requestPermission === "function") {
+      Notification.requestPermission();
+    }
+  });
+}
 
 ["all", "active", "idle", "finished"].forEach(function (key) {
   var btn = $("status-" + key);
@@ -1612,33 +2262,49 @@ if (resetBtn) {
   });
 }
 
+var verdictDrawerInit = $("verdict-drawer");
+if (verdictDrawerInit) verdictDrawerInit.hidden = true;
+setActiveTab("sessions");
 state.autoRefresh = $("auto-refresh").checked;
 refresh();
 `;
 
-export function renderMonitorHtml(): string {
+export function renderMonitorHtml(csrfToken = ""): string {
+	if (!/^[a-f0-9]*$/i.test(csrfToken)) {
+		throw new Error("CSRF token must be hexadecimal");
+	}
+	const script = `var CSRF_TOKEN = ${JSON.stringify(csrfToken)};\n${SCRIPT_BODY}`;
 	return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent session monitor</title>
+<title>Delivery Mission Control</title>
 <style>${STYLE}</style>
 </head>
 <body>
 <div class="shell">
 <header class="topbar">
 <div class="brand">
-<h1>Agent session monitor</h1>
+<h1>Delivery Mission Control</h1>
 <span class="live-stamp"><span class="pulse"></span>Updated <span id="kpi-updated">-</span></span>
 </div>
 <div class="controls">
 <label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
+<label class="toggle"><input id="notify-pauses" type="checkbox"> Notify on pause</label>
 <button id="refresh" type="button">Refresh</button>
 <button id="kill-all" class="danger" type="button" disabled>Kill All</button>
 <button id="emergency-stop" class="estop" type="button">Emergency Stop</button>
 </div>
 </header>
+
+<nav class="tabbar" aria-label="Mission Control views">
+<div class="tabs" role="tablist">
+<button id="tab-sessions" class="tab-btn active" type="button" role="tab">Sessions</button>
+<button id="tab-runs" class="tab-btn" type="button" role="tab">Runs &amp; Inbox<span class="seg-count" id="count-inbox">0</span></button>
+<button id="tab-digest" class="tab-btn" type="button" role="tab">Digest</button>
+</div>
+</nav>
 
 <section class="telemetry" aria-label="Session telemetry">
 <div class="kpi"><div class="label">Active</div><div class="value live" id="kpi-active">0</div></div>
@@ -1653,6 +2319,7 @@ export function renderMonitorHtml(): string {
 <div class="banner" id="result-banner" role="status" hidden></div>
 <div class="dialog-backdrop" id="confirm-dialog" role="dialog" aria-modal="true" hidden></div>
 
+<div id="panel-sessions" class="panel">
 <section class="toolbar" aria-label="Filters and grouping">
 <div class="toolbar-row">
 <div class="segmented" role="group" aria-label="Status filter">
@@ -1692,10 +2359,21 @@ export function renderMonitorHtml(): string {
 <button id="filter-reset" class="ghost" type="button">Reset filters</button>
 </div>
 </section>
-
 <main class="groups" id="cards"></main>
 </div>
-<script>${SCRIPT}</script>
+
+<div id="panel-runs" class="panel" hidden>
+<div class="boundary-note">Human-owned boundary: inbox approvals require your own typed confirmation phrase and persist strictly via compare-and-swap. Forge merges and <code>/delivery improve apply</code> never run from this UI.</div>
+<section id="verdict-drawer" class="drawer" hidden></section>
+<div id="runs-list"></div>
+</div>
+
+<div id="panel-digest" class="panel" hidden>
+<div class="boundary-note">Read-only cross-run digest: ranks recurring papercut clusters and surfaces exact <code>/delivery improve</code> seed commands without fabricating tokens or modifying any skill file.</div>
+<div id="digest-view"></div>
+</div>
+</div>
+<script>${script}</script>
 </body>
 </html>
 `;

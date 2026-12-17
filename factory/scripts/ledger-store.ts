@@ -415,6 +415,35 @@ export function appendDecisionEntry(
 	return lines.join("\n");
 }
 
+export function appendApprovalEntry(markdown: string, entry: string): string {
+	const normalized = collapseInline(entry);
+	const formatted = normalized.startsWith("- ")
+		? normalized
+		: `- ${normalized}`;
+	if (ledgerLineTime(formatted) === undefined) {
+		throw new Error(
+			`approval line must start with a UTC timestamp (${LEDGER_TIME_FORMAT})`,
+		);
+	}
+	const lines = markdown.split("\n");
+	const start = lines.findIndex(
+		(line) => line.trim().toLowerCase() === "## approvals",
+	);
+	if (start === -1) {
+		const trimmed = markdown.replace(/\s+$/, "");
+		return `${trimmed}\n\n## Approvals\n\n${formatted}\n`;
+	}
+	let end = lines.findIndex(
+		(line, index) => index > start && line.startsWith("## "),
+	);
+	if (end === -1) end = lines.length;
+	let at = end;
+	while (at > start + 1 && lines[at - 1]?.trim() === "") at -= 1;
+	const terminator = lines[at - 1]?.endsWith("\r") ? "\r" : "";
+	lines.splice(at, 0, `${formatted}${terminator}`);
+	return lines.join("\n");
+}
+
 export function appendVerdictEntry(
 	markdown: string,
 	row: VerdictRowInput,
@@ -1045,6 +1074,30 @@ export async function appendDecisionToLedger(
 		host,
 		...(model !== undefined ? { model } : {}),
 	};
+}
+
+export async function appendApprovalToLedger(
+	root: string,
+	id: string,
+	expected: number,
+	entry: string,
+	options: LedgerLockOptions = {},
+): Promise<{ generation: number; line: string }> {
+	const normalized = collapseInline(entry);
+	const line = normalized.startsWith("- ") ? normalized : `- ${normalized}`;
+	if (ledgerLineTime(line) === undefined) {
+		throw new Error(
+			`approval line must start with a UTC timestamp (${LEDGER_TIME_FORMAT})`,
+		);
+	}
+	const generation = await appendEntryToLedger(
+		root,
+		id,
+		expected,
+		(current) => appendApprovalEntry(current, line),
+		options,
+	);
+	return { generation, line };
 }
 
 function parseAppendFlags(
