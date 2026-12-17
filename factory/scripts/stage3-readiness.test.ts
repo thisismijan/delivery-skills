@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { decideStage3Readiness } from "./stage3-readiness";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LOCAL_MARKER, formatLocalMarker } from "./local-review";
+import { readVerdict } from "./review-scope";
+import { MAX_MARKER, decideStage3Readiness } from "./stage3-readiness";
 
 const IID = "740";
 const HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -1199,5 +1204,71 @@ describe("a needs-validation section does not block the approach pass", () => {
 		const open = `${NV_SECTION}\n   \`\`\`sh\n   kubectl get deploy retry\n\n### Findings\n\n1. \`[bug]\` \`src/a.ts:4\` — wrong default. would block the merge`;
 		const result = decide(maxPass(), approachPass({ needsValidation: open }));
 		expect(result.decision).toBe("stay-draft");
+	});
+});
+
+describe("local review stamp isolation", () => {
+	const DIGEST = "c".repeat(64);
+	const LOCAL_STAMP = formatLocalMarker("working-tree-abc123456789", DIGEST);
+
+	test("local code-review-max stamp is rejected by Stage 3 readiness for MR !42", () => {
+		const localReview = [
+			"## Code review max — local (working-tree-abc123456789)",
+			"",
+			`**Digest:** \`${DIGEST}\``,
+			"**Verdict:** PASS",
+			"",
+			"### Findings",
+			"",
+			"No findings.",
+			"",
+			LOCAL_STAMP,
+			"",
+		].join("\n");
+
+		expect(LOCAL_MARKER.test(LOCAL_STAMP)).toBe(true);
+		expect(MAX_MARKER.test(LOCAL_STAMP)).toBe(false);
+
+		const result = decideStage3Readiness({
+			iid: "42",
+			head: HEAD,
+			maxPass: localReview,
+			approachPass: approachPass({ head: HEAD }),
+		});
+		expect(result).toEqual({
+			decision: "stay-draft",
+			reason: "The max-pass review is not valid for this merge request.",
+		});
+	});
+
+	test("local stamp with spoofed MR heading and head SHA is still rejected by readiness and review-scope", () => {
+		const spoofed = maxPass({
+			iid: "42",
+			head: HEAD,
+			verdict: "PASS",
+			findings: "No findings.",
+			marker: `<!-- code-review-max:local=working-tree-abc digest=${DIGEST} -->`,
+		});
+
+		expect(
+			decideStage3Readiness({
+				iid: "42",
+				head: HEAD,
+				maxPass: spoofed,
+				approachPass: approachPass({ head: HEAD }),
+			}),
+		).toEqual({
+			decision: "stay-draft",
+			reason: "The max-pass review is not valid for this merge request.",
+		});
+
+		const dir = mkdtempSync(join(tmpdir(), "local-stamp-scope-"));
+		try {
+			const maxFile = join(dir, "max.md");
+			writeFileSync(maxFile, spoofed);
+			expect(readVerdict(maxFile, "42", HEAD)).toBeNull();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

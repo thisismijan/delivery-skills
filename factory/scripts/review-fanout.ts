@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
+import { parseUnifiedDiff } from "./diff-scan";
 import type { ReviewBreadth } from "./levels";
 import { safeGitArgv } from "./safe-git";
 
@@ -261,6 +263,47 @@ export function measureReviewableDiff(numstat: string): ReviewableDiff {
 			added === "-" || deleted === "-" ? 1 : Number(added) + Number(deleted);
 	}
 	return { changedFiles: paths.length, changedLines, paths, excluded };
+}
+
+export function measureReviewablePatch(patch: string): ReviewableDiff {
+	const files = parseUnifiedDiff(patch);
+	const paths: string[] = [];
+	const excluded: string[] = [];
+	let changedLines = 0;
+	for (const file of files) {
+		if (NON_CODE_PREFIXES.some((prefix) => file.path.startsWith(prefix))) {
+			excluded.push(file.path);
+			continue;
+		}
+		paths.push(file.path);
+		changedLines += file.binary ? 1 : file.added.length + file.removed.length;
+	}
+	return { changedFiles: paths.length, changedLines, paths, excluded };
+}
+
+export function parsePatchChangedFiles(patch: string): ChangedFiles {
+	const files = parseUnifiedDiff(patch);
+	const paths: string[] = [];
+	const binary: string[] = [];
+	const seen = new Set<string>();
+	for (const file of files) {
+		if (NON_CODE_PREFIXES.some((prefix) => file.path.startsWith(prefix))) {
+			continue;
+		}
+		if (/[\n\r]/.test(file.path)) {
+			throw new Error(
+				`the changed path ${JSON.stringify(file.path)} holds a line break and cannot be listed`,
+			);
+		}
+		if (seen.has(file.path)) continue;
+		seen.add(file.path);
+		(file.binary ? binary : paths).push(file.path);
+	}
+	return { paths, binary };
+}
+
+function patchDigest(patch: string): string {
+	return createHash("sha256").update(patch).digest("hex");
 }
 
 const SEVERITIES = ["Critical", "High", "Medium", "Low"] as const;
@@ -658,8 +701,11 @@ async function gitNumstat(base: string, head: string): Promise<string> {
 const USAGE = [
 	"usage: review-fanout <input.json>",
 	"       review-fanout measure <base> <head>",
+	"       review-fanout measure --patch <diff.patch>",
 	"       review-fanout paths <base-or-since> <head> [--earlier <lens-coverage.json>]",
+	"       review-fanout paths --patch <diff.patch> [--earlier <lens-coverage.json>]",
 	"       review-fanout coverage <base-or-since> <head> <input.json> <lens-coverage.json> [--earlier <lens-coverage.json>]",
+	"       review-fanout coverage --patch <diff.patch> <input.json> <lens-coverage.json> [--earlier <lens-coverage.json>]",
 	"       review-fanout adjudication <candidates.json>",
 	"       review-fanout readiness <input.json>",
 ].join("\n");
@@ -676,7 +722,7 @@ export function reviewFanoutHelp(): string {
 			"measure and paths": null,
 		},
 		notes: [
-			"A field marked ? is optional. measure and paths read git, not a file.",
+			"A field marked ? is optional. measure and paths read git or a --patch file.",
 		],
 	});
 }
@@ -693,29 +739,62 @@ if (import.meta.main) {
 	}
 	try {
 		if (first === "measure") {
-			const [base, head] = rest;
-			if (!base || !head) {
-				console.error(USAGE);
-				process.exit(2);
+			if (rest[0] === "--patch") {
+				const patchPath = rest[1];
+				if (!patchPath || rest.length !== 2) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				const diff = measureReviewablePatch(await Bun.file(patchPath).text());
+				console.log(JSON.stringify(diff, null, 2));
+			} else {
+				const [base, head, ...extra] = rest;
+				if (!base || !head || extra.length > 0) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				const diff = measureReviewableDiff(await gitNumstat(base, head));
+				console.log(JSON.stringify(diff, null, 2));
 			}
-			const diff = measureReviewableDiff(await gitNumstat(base, head));
-			console.log(JSON.stringify(diff, null, 2));
 		} else if (first === "paths") {
 			const args = splitEarlier(rest);
-			const [from, head, ...extra] = args?.positional ?? [];
-			if (!args || !from || !head || extra.length > 0) {
+			const positional = args?.positional ?? [];
+			if (!args) {
 				console.error(USAGE);
 				process.exit(2);
 			}
 			const earlier = args.earlier
 				? await readArtifact(args.earlier)
 				: undefined;
-			if (earlier && earlier.head !== from) {
-				throw new Error(
-					`the earlier coverage was recorded for ${earlier.head}, not ${from}`,
-				);
+			let from: string;
+			let changed: ChangedFiles;
+			if (positional[0] === "--patch") {
+				const patchPath = positional[1];
+				if (!patchPath || positional.length !== 2) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				from = "patch";
+				if (earlier && earlier.head !== from) {
+					throw new Error(
+						`the earlier coverage was recorded for ${earlier.head}, not ${from}`,
+					);
+				}
+				changed = parsePatchChangedFiles(await Bun.file(patchPath).text());
+			} else {
+				const [baseOrSince, head, ...extra] = positional;
+				if (!baseOrSince || !head || extra.length > 0) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				from = baseOrSince;
+				if (earlier && earlier.head !== from) {
+					throw new Error(
+						`the earlier coverage was recorded for ${earlier.head}, not ${from}`,
+					);
+				}
+				changed = await gitChangedFiles(from, head);
 			}
-			const changed = await gitChangedFiles(from, head);
 			const carried = carriedPaths(changed, earlier);
 			console.log(
 				JSON.stringify(
@@ -730,41 +809,73 @@ if (import.meta.main) {
 			);
 		} else if (first === "coverage") {
 			const args = splitEarlier(rest);
-			const [from, head, inputPath, outPath, ...extra] = args?.positional ?? [];
-			if (
-				!args ||
-				!from ||
-				!head ||
-				!inputPath ||
-				!outPath ||
-				extra.length > 0
-			) {
+			const positional = args?.positional ?? [];
+			if (!args) {
 				console.error(USAGE);
 				process.exit(2);
 			}
-			const input = parseStrict(
-				CoverageInputSchema,
-				await Bun.file(inputPath).json(),
-				"the coverage input",
-			);
-			const prior = await readArtifact(outPath);
-			const earlier = args.earlier
-				? await readArtifact(args.earlier)
-				: undefined;
-			const noLensRan =
-				input.plannedLenses.length === 0 && input.reports.length === 0;
-			const files = noLensRan
-				? { paths: [], binary: [] }
-				: await gitChangedFiles(from, head);
-			const result = planCoverage(
-				input,
-				{ from, head, ...files },
-				earlier,
-				prior,
-			);
-			const text = JSON.stringify(result, null, 2);
-			await Bun.write(outPath, `${text}\n`);
-			console.log(text);
+			if (positional[0] === "--patch") {
+				const [, patchPath, inputPath, outPath, ...extra] = positional;
+				if (!patchPath || !inputPath || !outPath || extra.length > 0) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				const patch = await Bun.file(patchPath).text();
+				const from = "patch";
+				const head = `sha256:${patchDigest(patch)}`;
+				const input = parseStrict(
+					CoverageInputSchema,
+					await Bun.file(inputPath).json(),
+					"the coverage input",
+				);
+				const prior = await readArtifact(outPath);
+				const earlier = args.earlier
+					? await readArtifact(args.earlier)
+					: undefined;
+				const noLensRan =
+					input.plannedLenses.length === 0 && input.reports.length === 0;
+				const files = noLensRan
+					? { paths: [], binary: [] }
+					: parsePatchChangedFiles(patch);
+				const result = planCoverage(
+					input,
+					{ from, head, ...files },
+					earlier,
+					prior,
+				);
+				const text = JSON.stringify(result, null, 2);
+				await Bun.write(outPath, `${text}\n`);
+				console.log(text);
+			} else {
+				const [from, head, inputPath, outPath, ...extra] = positional;
+				if (!from || !head || !inputPath || !outPath || extra.length > 0) {
+					console.error(USAGE);
+					process.exit(2);
+				}
+				const input = parseStrict(
+					CoverageInputSchema,
+					await Bun.file(inputPath).json(),
+					"the coverage input",
+				);
+				const prior = await readArtifact(outPath);
+				const earlier = args.earlier
+					? await readArtifact(args.earlier)
+					: undefined;
+				const noLensRan =
+					input.plannedLenses.length === 0 && input.reports.length === 0;
+				const files = noLensRan
+					? { paths: [], binary: [] }
+					: await gitChangedFiles(from, head);
+				const result = planCoverage(
+					input,
+					{ from, head, ...files },
+					earlier,
+					prior,
+				);
+				const text = JSON.stringify(result, null, 2);
+				await Bun.write(outPath, `${text}\n`);
+				console.log(text);
+			}
 		} else if (first === "adjudication") {
 			if (!rest[0]) {
 				console.error(USAGE);
