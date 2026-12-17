@@ -26,6 +26,14 @@ test("redacts credentials before presenting provider errors", () => {
 	expect(error).not.toContain("lin_api_linearsecret123");
 });
 
+test("redacts Authorization Bearer headers without leaving the token exposed", () => {
+	const error = safeProviderError(
+		"HTTP 401 Authorization: Bearer secret_bearer_token_9876543210 failed",
+	);
+	expect(error).toContain("[credential redacted]");
+	expect(error).not.toContain("secret_bearer_token_9876543210");
+});
+
 test("omits empty provider stderr", () => {
 	expect(safeProviderError("\n")).toBeUndefined();
 });

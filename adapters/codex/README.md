@@ -62,3 +62,19 @@ Codex-only behaviour:
   mutating stages blocked. Until doctor shows Mutation guard as ready, do not
   merge, close, force-push, hard-reset, or mutate GitHub, GitLab, or Jira state
   as a workaround.
+
+## Optional local MCP server (`delivery mcp`)
+
+To expose the seven core deterministic delivery tools over local stdio (zero
+network ports) in Codex, add `delivery` to `${CODEX_HOME:-~/.codex}/config.toml`:
+
+```toml
+[mcp_servers.delivery]
+command = "delivery"
+args = ["mcp"]
+```
+
+Ensure `${DELIVERY_BIN_DIR:-$HOME/.local/bin}` is on `PATH` (or pass the full
+path to the installed `delivery` shim). The installer never edits your Codex
+MCP configuration automatically, and direct shell CLI mode stays 100%
+functional without MCP registration.

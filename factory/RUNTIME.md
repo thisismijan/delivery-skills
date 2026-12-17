@@ -9,9 +9,12 @@ beside the skills as `_factory/` and installs the `delivery` shim into
 
 Prefer the installed `delivery` CLI from any target repository (`delivery doctor`,
 `delivery init`, `delivery status`, `delivery sessions`, `delivery monitor`,
-`delivery step <stage>`, `delivery upgrade`, `delivery version`). It resolves
-its installed `_factory` root automatically without `FACTORY_ROOT`, honoring
-`DELIVERY_FACTORY_ROOT` when explicitly set.
+`delivery mcp`, `delivery step <stage>`, `delivery upgrade`, `delivery version`).
+It resolves its installed `_factory` root automatically without `FACTORY_ROOT`,
+honoring `DELIVERY_FACTORY_ROOT` when explicitly set. `delivery mcp` (or
+`scripts/delivery-mcp.ts`) is an optional local stdio JSON-RPC tool transport
+exposing curated deterministic factory operations alongside direct CLI scripts,
+enforcing the same mutation guard, note-jail, and human-owned boundaries.
 
 When invoking individual scripts directly (or when `delivery` is not on `PATH`),
 resolve `FACTORY_ROOT` from the first existing location and export it once:

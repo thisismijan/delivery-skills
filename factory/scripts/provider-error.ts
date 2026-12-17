@@ -1,3 +1,5 @@
+const AUTH_SCHEME_SECRET =
+	/\b(?:authorization\s*[:=]\s*)?(?:bearer|basic|token|digest|apikey)\s+[^\s"',;\\]+/gi;
 const SECRET_ASSIGNMENT =
 	/\b(token|secret|password|authorization|api[_-]?key|app(?:lication)?[_-]?key|dd-api-key|dd-application-key)\b(\s*[:=]\s*)([^\s,;]+)/gi;
 const KNOWN_TOKEN =
@@ -22,6 +24,7 @@ export function safeProviderError(stderr: string): string | undefined {
 	if (!firstLine) return undefined;
 	const clean = removeControlCharacters(firstLine.replace(ANSI_COLOR, ""))
 		.replace(URL_CREDENTIALS, "$1[redacted]@")
+		.replace(AUTH_SCHEME_SECRET, "[credential redacted]")
 		.replace(SECRET_ASSIGNMENT, "[credential redacted]")
 		.replace(KNOWN_TOKEN, "[redacted]");
 	return clean.slice(0, 300);

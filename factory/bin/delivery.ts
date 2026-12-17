@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { runDeliveryInitCli } from "../scripts/delivery-init";
+import { runDeliveryMcpCli } from "../scripts/delivery-mcp";
 import { formatDoctorReport, runDoctor } from "../scripts/doctor";
 import { resolveStateRoot } from "../scripts/improvement-state";
 import { runMonitorCli } from "../scripts/monitor-server";
@@ -31,6 +32,7 @@ const USAGE = [
 	"  status [id-or-key]      Summarize run ledgers in the target repository",
 	"  sessions <subcommand>   Inspect, evaluate, or record subagent sessions",
 	"  monitor [flags]         Start the loopback session monitor server",
+	"  mcp [flags]             Start the local stdio JSON-RPC MCP server",
 	"  step <stage> [flags]    Run atomic fail-closed stage-entry gate",
 	"  upgrade [flags]         Show or run the pack upgrade command",
 	"  version, --version      Print pack version, constitution hash, and factory root",
@@ -429,6 +431,10 @@ export async function runDeliveryCli(
 			stderr: outcome.stderr,
 			keepAlive: outcome.handle !== undefined,
 		};
+	}
+
+	if (command === "mcp") {
+		return runDeliveryMcpCli(rest, { factoryRoot, cwd, env });
 	}
 
 	if (command === "step") {

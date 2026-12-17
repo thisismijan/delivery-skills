@@ -53,3 +53,29 @@ Claude-only behaviour:
 - The status-line summary preload is MIT-licensed from Flamerix AI. It wraps
   only Claude Code's compiled Bun image. Doctor reports it as setup until the
   live settings carry the preload; missing it does not block a stage.
+
+## Optional local MCP server (`delivery mcp`)
+
+To register the local stdio MCP server (`delivery mcp`, zero network ports) in
+Claude Code for typed tool calls alongside direct CLI scripts:
+
+```bash
+claude mcp add delivery -- delivery mcp
+```
+
+Or add it to `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "delivery": {
+      "command": "delivery",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The installer never edits your MCP configuration automatically, and shell CLI
+mode stays 100% functional without MCP registration.
+
