@@ -82,8 +82,11 @@ Start working:
 ```
 
 Plain-language prompts (such as "what is the status of this run?") route
-deterministically via `entry-route.ts`, and multi-repo parent workspaces list
-candidates via `workspace-repos.ts`.
+deterministically via `entry-route.ts`, multi-repo parent workspaces list
+candidates via `workspace-repos.ts`, and `/delivery monitor` runs a read-only
+loopback dashboard across all seven session providers (`delivery`,
+`cursor-cloud`, `claude-code`, `claude-desktop`, `codex-cli`, `cursor-cli`, and
+`cursor-ide`).
 
 ## Workflow & Levels
 
