@@ -930,6 +930,178 @@ button.estop:hover:not(:disabled){
   text-align:center;
   font-size:13.5px;
 }
+.row{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  align-items:center;
+}
+.collision-radar{
+  border:1px solid #F1B6B6;
+  border-left:4px solid var(--signal-stop);
+  background:var(--signal-stop-bg);
+  border-radius:10px;
+  padding:10px 14px;
+  margin-bottom:14px;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.collision-radar[hidden]{display:none}
+.collision-header{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  font-weight:650;
+  color:var(--signal-stop);
+}
+.collision-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.collision-item{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:8px 10px;
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+}
+.collision-item.high{border-left:3px solid var(--signal-stop)}
+.collision-item.medium{border-left:3px solid var(--signal-idle)}
+.collision-path{
+  font:600 12px var(--mono);
+  color:var(--ink);
+  overflow-wrap:anywhere;
+}
+.tag.severity-high{
+  color:var(--signal-stop);
+  background:var(--signal-stop-bg);
+  border-color:#F1B6B6;
+  font-weight:600;
+}
+.tag.severity-medium{
+  color:var(--signal-idle);
+  background:var(--signal-idle-bg);
+  border-color:#ECD6A8;
+  font-weight:600;
+}
+.view-toggle{
+  display:inline-flex;
+  background:var(--well);
+  padding:3px;
+  border-radius:8px;
+  gap:2px;
+}
+button.toggle-btn{
+  border:none;
+  background:transparent;
+  color:var(--slate);
+  padding:4px 10px;
+  border-radius:6px;
+  font-size:12.5px;
+  font-weight:500;
+}
+button.toggle-btn:hover:not(:disabled){
+  background:rgba(255,255,255,.55);
+  color:var(--ink);
+}
+button.toggle-btn.active{
+  background:var(--surface);
+  color:var(--accent);
+  box-shadow:0 1px 2px rgba(19,25,34,.08);
+}
+.groups[hidden],.cards[hidden],.timeline-panel[hidden]{display:none}
+.timeline-panel{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:10px;
+  padding:14px 16px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.timeline-toolbar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+  align-items:center;
+  justify-content:space-between;
+}
+.timeline-summary{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  align-items:center;
+}
+.tag.wait-pill{
+  color:var(--signal-idle);
+  background:var(--signal-idle-bg);
+  border-color:#ECD6A8;
+  font-weight:600;
+}
+.timeline-legend{
+  display:flex;
+  gap:10px;
+  align-items:center;
+  font-size:11.5px;
+  color:var(--slate);
+}
+.legend-swatch{
+  display:inline-block;
+  width:10px;
+  height:10px;
+  border-radius:3px;
+  margin-right:4px;
+  vertical-align:middle;
+}
+.legend-swatch.state-active{background:var(--signal-live)}
+.legend-swatch.state-wait{background:var(--signal-idle)}
+.legend-swatch.state-finished{background:var(--muted)}
+.timeline-rows{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.timeline-row{
+  display:grid;
+  grid-template-columns:minmax(180px,260px) 1fr;
+  gap:10px;
+  align-items:center;
+}
+.timeline-label{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  min-width:0;
+}
+.timeline-task{
+  font-weight:600;
+  font-size:12.5px;
+  color:var(--ink);
+  overflow-wrap:anywhere;
+}
+.timeline-track{
+  position:relative;
+  height:22px;
+  background:var(--paper);
+  border:1px solid var(--line);
+  border-radius:6px;
+  overflow:hidden;
+}
+.timeline-bar{
+  position:absolute;
+  top:2px;
+  bottom:2px;
+  border-radius:4px;
+  min-width:4px;
+}
+.timeline-bar.state-active{background:var(--signal-live)}
+.timeline-bar.state-wait{background:var(--signal-idle)}
+.timeline-bar.state-finished{background:var(--muted);opacity:.75}
 @media (max-width:760px){
   .shell{padding:14px 12px 36px}
   .card{grid-template-columns:4px minmax(0,1fr);gap:8px 10px}
@@ -954,11 +1126,18 @@ var state = {
   snapshot: null,
   runsSnapshot: null,
   digestSnapshot: null,
+  collisions: null,
+  timeline: null,
+  view: "cards",
+  timelineWindow: "24h",
   serverFilterSummary: "",
   reqId: 0,
   runsReqId: 0,
   digestReqId: 0,
   controller: null,
+  collisionsController: null,
+  timelineReqId: 0,
+  timelineController: null,
   statusFilter: "",
   repoFilter: "",
   searchText: "",
@@ -1493,6 +1672,153 @@ function visibleSessions() {
     }
     return true;
   });
+}
+
+function renderCollisions(report) {
+  var radar = $("collision-radar");
+  if (!radar) return;
+  var collisions = report && Array.isArray(report.collisions) ? report.collisions : [];
+  state.collisions = report;
+  radar.replaceChildren();
+  if (collisions.length === 0) {
+    radar.hidden = true;
+    return;
+  }
+  radar.hidden = false;
+  var header = el("div", "collision-header");
+  header.appendChild(el("span", "", "Collision Radar"));
+  header.appendChild(tag(collisions.length + " overlapping file" + (collisions.length === 1 ? "" : "s"), "severity-high"));
+  radar.appendChild(header);
+
+  var list = el("div", "collision-list");
+  collisions.forEach(function (c) {
+    var item = el("div", "collision-item " + (c.severity === "high" ? "high" : "medium"));
+    var top = el("div", "row");
+    top.appendChild(tag(c.severity, c.severity === "high" ? "severity-high" : "severity-medium"));
+    top.appendChild(tag(c.repo, "provider"));
+    top.appendChild(el("span", "collision-path", c.path));
+    item.appendChild(top);
+
+    var who = el("div", "row");
+    (c.sessions || []).forEach(function (s) {
+      var label = s.provider + " / " + s.id + (s.branch ? " (" + s.branch + ")" : "") + (s.task ? " - " + s.task : "");
+      who.appendChild(tag(label, "collision-session"));
+    });
+    item.appendChild(who);
+    list.appendChild(item);
+  });
+  radar.appendChild(list);
+}
+
+function timelineStateClass(st) {
+  if (st === "active") return "state-active";
+  if (st === "finished") return "state-finished";
+  return "state-wait";
+}
+
+function renderTimeline(report) {
+  state.timeline = report;
+  var summary = $("timeline-summary");
+  var rowsBox = $("timeline-rows");
+  if (!summary || !rowsBox) return;
+  summary.replaceChildren();
+  rowsBox.replaceChildren();
+
+  var waitMs = report && typeof report.totalHumanWaitMs === "number" ? report.totalHumanWaitMs : 0;
+  var activeMs = report && typeof report.totalActiveMs === "number" ? report.totalActiveMs : 0;
+  summary.appendChild(tag("Human wait: " + formatDuration(waitMs / 1000), "wait-pill timeline-wait-pill"));
+  summary.appendChild(tag("Active: " + formatDuration(activeMs / 1000), "tokens"));
+  if (report && report.longestWaitSession) {
+    var lw = report.longestWaitSession;
+    summary.appendChild(tag("Longest wait: " + lw.id + " (" + formatDuration(lw.waitMs / 1000) + ")", "wait-pill"));
+  }
+
+  var sessions = report && Array.isArray(report.sessions) ? report.sessions : [];
+  if (sessions.length === 0) {
+    rowsBox.appendChild(el("div", "empty", "No timeline activity in the selected window."));
+    return;
+  }
+
+  var winStart = Date.parse(report.windowStart);
+  var winEnd = Date.parse(report.windowEnd);
+  var span = Math.max(1, winEnd - winStart);
+
+  sessions.forEach(function (s) {
+    var row = el("div", "timeline-row");
+    var label = el("div", "timeline-label");
+    var meta = el("div", "row");
+    meta.appendChild(tag(s.provider, "provider"));
+    meta.appendChild(tag(s.currentState, s.currentState === "active" ? "live" : ""));
+    if (s.humanWaitMs > 0) {
+      meta.appendChild(tag("wait " + formatDuration(s.humanWaitMs / 1000), "wait-pill"));
+    }
+    label.appendChild(meta);
+    label.appendChild(el("div", "timeline-task", s.task || s.id));
+    row.appendChild(label);
+
+    var track = el("div", "timeline-track");
+    (s.intervals || []).forEach(function (iv) {
+      var st = Date.parse(iv.start);
+      var en = Date.parse(iv.end);
+      var leftPct = Math.max(0, Math.min(100, ((st - winStart) / span) * 100));
+      var widthPct = Math.max(0.6, Math.min(100 - leftPct, ((en - st) / span) * 100));
+      var bar = el("div", "timeline-bar " + timelineStateClass(iv.state));
+      if (bar.style) {
+        bar.style.left = leftPct.toFixed(2) + "%";
+        bar.style.width = widthPct.toFixed(2) + "%";
+      }
+      bar.title = iv.state + " (" + formatDuration((iv.durationMs || 0) / 1000) + ")";
+      track.appendChild(bar);
+    });
+    row.appendChild(track);
+    rowsBox.appendChild(row);
+  });
+}
+
+function setView(view) {
+  state.view = view;
+  var cardsBtn = $("view-cards");
+  var tlBtn = $("view-timeline");
+  var cardsEl = $("cards");
+  var tlEl = $("timeline-panel");
+  if (cardsBtn) cardsBtn.className = "toggle-btn" + (view === "cards" ? " active" : "");
+  if (tlBtn) tlBtn.className = "toggle-btn" + (view === "timeline" ? " active" : "");
+  if (cardsEl) cardsEl.hidden = view !== "cards";
+  if (tlEl) tlEl.hidden = view !== "timeline";
+  if (view === "timeline") refreshTimeline();
+}
+
+function setTimelineWindow(win) {
+  state.timelineWindow = win;
+  var b24 = $("timeline-24h");
+  var b7 = $("timeline-7d");
+  if (b24) b24.className = "toggle-btn" + (win === "24h" ? " active" : "");
+  if (b7) b7.className = "toggle-btn" + (win === "7d" ? " active" : "");
+  refreshTimeline();
+}
+
+function fetchOptionalJson(url, opts) {
+  return fetch(url, opts)
+    .then(function (res) {
+      if (!res || !res.ok) return null;
+      return res.json();
+    })
+    .catch(function () { return null; });
+}
+
+function refreshTimeline() {
+  var win = state.timelineWindow;
+  var tlReqId = ++state.timelineReqId;
+  if (state.timelineController) state.timelineController.abort();
+  var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  state.timelineController = controller;
+  var opts = controller ? { cache: "no-store", signal: controller.signal } : { cache: "no-store" };
+  return fetchOptionalJson("/api/timeline?window=" + encodeURIComponent(win), opts)
+    .then(function (data) {
+      if (tlReqId !== state.timelineReqId) return;
+      state.timelineController = null;
+      if (data && data.window === state.timelineWindow) renderTimeline(data);
+    });
 }
 
 function renderPeekDrawer(s) {
@@ -2795,6 +3121,18 @@ function refresh() {
       if (reqId !== state.reqId) return;
       render(data, serverSummary);
       settle();
+      if (state.collisionsController) state.collisionsController.abort();
+      var colController = typeof AbortController !== "undefined" ? new AbortController() : null;
+      state.collisionsController = colController;
+      var colOpts = colController ? { cache: "no-store", signal: colController.signal } : { cache: "no-store" };
+      fetchOptionalJson("/api/collisions", colOpts).then(function (col) {
+        if (reqId !== state.reqId) return;
+        state.collisionsController = null;
+        if (col && Array.isArray(col.collisions)) renderCollisions(col);
+      });
+      if (state.view === "timeline") {
+        refreshTimeline();
+      }
     })
     .catch(function (err) {
       if (reqId !== state.reqId || (err && err.name === "AbortError")) return;
@@ -2854,6 +3192,10 @@ $("kill-all").addEventListener("click", confirmKillAll);
 var estopBtn = $("emergency-stop");
 if (estopBtn) estopBtn.addEventListener("click", confirmEmergencyStop);
 $("auto-refresh").addEventListener("change", function (e) { setAutoRefresh(e.target.checked); });
+if ($("view-cards")) $("view-cards").addEventListener("click", function () { setView("cards"); });
+if ($("view-timeline")) $("view-timeline").addEventListener("click", function () { setView("timeline"); });
+if ($("timeline-24h")) $("timeline-24h").addEventListener("click", function () { setTimelineWindow("24h"); });
+if ($("timeline-7d")) $("timeline-7d").addEventListener("click", function () { setTimelineWindow("7d"); });
 ["filter-provider", "filter-runtime"].forEach(function (id) {
   $(id).addEventListener("change", onFilterChange);
 });
@@ -2998,6 +3340,10 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <span class="live-stamp"><span class="pulse"></span>Updated <span id="kpi-updated">-</span></span>
 </div>
 <div class="controls">
+<div class="view-toggle" role="tablist" aria-label="Dashboard view">
+<button id="view-cards" class="toggle-btn active" type="button">Cards</button>
+<button id="view-timeline" class="toggle-btn" type="button">Timeline</button>
+</div>
 <label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
 <label class="toggle"><input id="alerts-toggle" type="checkbox"> Alerts</label>
 <label class="toggle"><input id="chime-toggle" type="checkbox"> Chime</label>
@@ -3008,6 +3354,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <button id="emergency-stop" class="estop" type="button">Emergency Stop</button>
 </div>
 </header>
+<section class="collision-radar" id="collision-radar" role="alert" hidden></section>
 
 <nav class="tabbar" aria-label="Mission Control views">
 <div class="tabs" role="tablist">
@@ -3026,7 +3373,6 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <div class="kpi"><div class="label">Monthly USD</div><div class="value usd-val" id="kpi-monthly-usd">$0.00</div></div>
 <div class="provider-strip" id="provider-strip" aria-label="Provider status"></div>
 </section>
-
 <div class="notices" id="notices"></div>
 <div class="banner" id="result-banner" role="status" hidden></div>
 <div class="dialog-backdrop" id="confirm-dialog" role="dialog" aria-modal="true" hidden></div>
@@ -3074,6 +3420,21 @@ export function renderMonitorHtml(csrfToken = ""): string {
 </section>
 <div class="kbd-hint">Keys: j/k focus session · v mark viewed · o open / reply</div>
 <main class="groups" id="cards"></main>
+<section class="timeline-panel" id="timeline-panel" hidden>
+<div class="timeline-toolbar">
+<div class="view-toggle" role="group" aria-label="Timeline window">
+<button id="timeline-24h" class="toggle-btn active" type="button">24h</button>
+<button id="timeline-7d" class="toggle-btn" type="button">7d</button>
+</div>
+<div class="timeline-summary" id="timeline-summary"></div>
+<div class="timeline-legend">
+<span><span class="legend-swatch state-active"></span>Active</span>
+<span><span class="legend-swatch state-wait"></span>Waiting on human</span>
+<span><span class="legend-swatch state-finished"></span>Finished</span>
+</div>
+</div>
+<div class="timeline-rows" id="timeline-rows"></div>
+</section>
 </div>
 
 <div id="panel-runs" class="panel" hidden>

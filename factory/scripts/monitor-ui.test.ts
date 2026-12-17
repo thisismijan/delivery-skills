@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import type { CollisionReport } from "./monitor-collisions";
+import type { TimelineReport } from "./monitor-timeline";
 import type { AgentSession } from "./monitor-types";
 import { renderMonitorHtml } from "./monitor-ui";
 
@@ -12,6 +14,7 @@ class FakeNode {
 	value = "";
 	checked = true;
 	own = "";
+	style: Record<string, string> = {};
 	constructor(public tag: string) {}
 	get textContent(): string {
 		return this.own + this.children.map((c) => c.textContent).join("");
@@ -87,6 +90,8 @@ function boot(
 	extraOrPeek?:
 		| ((url: string) => unknown)
 		| {
+				collisions?: CollisionReport;
+				timelines?: Partial<Record<"24h" | "7d", TimelineReport>>;
 				costSummary?: unknown;
 				guardrails?: unknown;
 				guardrailsConfig?: unknown;
@@ -94,13 +99,19 @@ function boot(
 		  },
 ) {
 	const extra = typeof extraOrPeek === "function" ? {} : (extraOrPeek ?? {});
+	const extras = extra;
 	const peekResult =
 		typeof extraOrPeek === "function" ? extraOrPeek : extraOrPeek?.peekResult;
 	const html = renderMonitorHtml();
 	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
 	const nodes = new Map<string, FakeNode>();
 	for (const match of html.matchAll(/id="([^"]+)"/g)) {
-		nodes.set(match[1] as string, new FakeNode("div"));
+		const id = match[1] as string;
+		const node = new FakeNode("div");
+		if (id === "collision-radar" || id === "timeline-panel") {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
 	}
 	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
 	for (const [id, value] of Object.entries(filters)) {
@@ -144,6 +155,37 @@ function boot(
 			};
 		}
 		gets.push(url);
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () =>
+					extras.collisions ?? {
+						generatedAt: "2026-10-29T12:00:00.000Z",
+						collisions: [],
+						warnings: [],
+					},
+			};
+		}
+		if (url.startsWith("/api/timeline")) {
+			const win = url.includes("window=7d") ? "7d" : "24h";
+			return {
+				ok: true,
+				status: 200,
+				json: async () =>
+					extras.timelines?.[win] ?? {
+						generatedAt: "2026-10-29T12:00:00.000Z",
+						window: win,
+						windowHours: win === "7d" ? 168 : 24,
+						windowStart: "2026-10-28T12:00:00.000Z",
+						windowEnd: "2026-10-29T12:00:00.000Z",
+						totalActiveMs: 0,
+						totalHumanWaitMs: 0,
+						longestWaitSession: null,
+						sessions: [],
+					},
+			};
+		}
 		if (/^\/api\/sessions\/[^/]+\/peek$/.test(url)) {
 			return {
 				ok: true,
@@ -363,6 +405,148 @@ test("dashboard includes ide runtime option, keeps Cursor IDE Kill disabled, and
 	await settle();
 	expect(mixed.posts).toHaveLength(1);
 	expect(mixed.posts[0]?.body).toEqual({ targetIds: ["delivery:r1:W-1"] });
+});
+
+test("Collision Radar banner stays hidden when zero collisions and renders colliding paths, repo, and sessions when present", async () => {
+	const clean = boot([session("A", false)]);
+	await settle();
+	expect(clean.node("collision-radar").hidden).toBe(true);
+	expect(clean.node("collision-radar").children).toHaveLength(0);
+
+	const hostilePath = '<script>alert("xss")</script>/monitor-ui.ts';
+	const colliding = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{
+			collisions: {
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				collisions: [
+					{
+						repo: "delivery",
+						path: hostilePath,
+						severity: "high",
+						sessions: [
+							{
+								id: "delivery:r1:MON-4A",
+								provider: "delivery",
+								task: "Radar banner",
+								branch: "feat/mon-4a",
+							},
+							{
+								id: "claude:c2",
+								provider: "claude-code",
+								task: "Timeline view",
+								branch: "feat/mon-4b",
+							},
+						],
+					},
+				],
+				warnings: [],
+			},
+		},
+	);
+	await settle();
+	const radar = colliding.node("collision-radar");
+	expect(radar.hidden).toBe(false);
+	expect(radar.textContent).toContain("Collision Radar");
+	expect(radar.textContent).toContain("delivery");
+	expect(radar.textContent).toContain(hostilePath);
+	expect(radar.byClass("collision-session")).toHaveLength(2);
+	expect(radar.textContent).toContain("delivery:r1:MON-4A");
+	expect(radar.textContent).toContain("claude:c2");
+});
+
+test("Cards/Timeline view toggle renders Gantt bars, human-wait summary pill, and switches between 24h and 7d windows", async () => {
+	const timeline24h: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 3_600_000,
+		totalHumanWaitMs: 5_400_000,
+		longestWaitSession: {
+			id: "delivery:r1:W-1",
+			provider: "delivery",
+			task: "Wait task",
+			waitMs: 5_400_000,
+		},
+		sessions: [
+			{
+				id: "delivery:r1:W-1",
+				provider: "delivery",
+				runtime: "local",
+				task: "Wait task",
+				currentState: "needs_input",
+				activeMs: 3_600_000,
+				humanWaitMs: 5_400_000,
+				intervals: [
+					{
+						state: "active",
+						start: "2026-10-29T09:00:00.000Z",
+						end: "2026-10-29T10:00:00.000Z",
+						durationMs: 3_600_000,
+					},
+					{
+						state: "needs_input",
+						start: "2026-10-29T10:00:00.000Z",
+						end: "2026-10-29T11:30:00.000Z",
+						durationMs: 5_400_000,
+					},
+					{
+						state: "finished",
+						start: "2026-10-29T11:30:00.000Z",
+						end: "2026-10-29T12:00:00.000Z",
+						durationMs: 1_800_000,
+					},
+				],
+			},
+		],
+	};
+	const timeline7d: TimelineReport = {
+		...timeline24h,
+		window: "7d",
+		windowHours: 168,
+		windowStart: "2026-10-22T12:00:00.000Z",
+		totalHumanWaitMs: 10_800_000,
+	};
+
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{
+			timelines: { "24h": timeline24h, "7d": timeline7d },
+		},
+	);
+	await settle();
+
+	expect(ui.node("cards").hidden).toBe(false);
+	expect(ui.node("timeline-panel").hidden).toBe(true);
+
+	ui.node("view-timeline").click();
+	await settle();
+	expect(ui.node("cards").hidden).toBe(true);
+	expect(ui.node("timeline-panel").hidden).toBe(false);
+	expect(ui.gets).toContain("/api/timeline?window=24h");
+	expect(ui.node("timeline-summary").textContent).toContain(
+		"Human wait: 1h 30m",
+	);
+	expect(ui.node("timeline-rows").byClass("state-active")).toHaveLength(1);
+	expect(ui.node("timeline-rows").byClass("state-wait")).toHaveLength(1);
+	expect(ui.node("timeline-rows").byClass("state-finished")).toHaveLength(1);
+
+	ui.node("timeline-7d").click();
+	await settle();
+	expect(ui.gets).toContain("/api/timeline?window=7d");
+	expect(ui.node("timeline-summary").textContent).toContain(
+		"Human wait: 3h 0m",
+	);
+
+	ui.node("view-cards").click();
+	expect(ui.node("cards").hidden).toBe(false);
+	expect(ui.node("timeline-panel").hidden).toBe(true);
 });
 
 test("groups agents by session/run/subagent batch and scopes Kill All to active status and token filters", async () => {
@@ -1437,6 +1621,34 @@ function bootInteractive(options: {
 				}),
 			};
 		}
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/timeline")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					window: "24h",
+					windowHours: 24,
+					windowStart: "2026-10-28T12:00:00.000Z",
+					windowEnd: "2026-10-29T12:00:00.000Z",
+					totalActiveMs: 0,
+					totalHumanWaitMs: 0,
+					longestWaitSession: null,
+					sessions: [],
+				}),
+			};
+		}
 		const current =
 			options.snapshots[Math.min(pollIndex, options.snapshots.length - 1)] ??
 			[];
@@ -1895,4 +2107,203 @@ test("keyboard triage ignores keystrokes while confirm dialog is open, on conten
 
 	env.dispatchKey("j");
 	expect(env.node("cards").byClass("focused")).toHaveLength(1);
+});
+
+test("refreshTimeline drops out-of-order stale window responses and aborts prior timeline fetches", async () => {
+	const html = renderMonitorHtml();
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const node = new FakeNode("div");
+		if (id === "collision-radar" || id === "timeline-panel") {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	const document = {
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+	};
+
+	const timelineSignals: AbortSignal[] = [];
+	let resolveSlow24h: ((value: unknown) => void) | undefined;
+	const slow24hPromise = new Promise((resolve) => {
+		resolveSlow24h = resolve;
+	});
+
+	const report24h: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 0,
+		totalHumanWaitMs: 1_800_000,
+		longestWaitSession: null,
+		sessions: [],
+	};
+	const report7d: TimelineReport = {
+		...report24h,
+		window: "7d",
+		windowHours: 168,
+		windowStart: "2026-10-22T12:00:00.000Z",
+		totalHumanWaitMs: 7_200_000,
+	};
+
+	const fakeFetch = async (url: string, init?: RequestInit) => {
+		if (url.startsWith("/api/timeline")) {
+			if (init?.signal) timelineSignals.push(init.signal);
+			if (url.includes("window=24h")) {
+				return {
+					ok: true,
+					status: 200,
+					json: async () => slow24hPromise,
+				};
+			}
+			return {
+				ok: true,
+				status: 200,
+				json: async () => report7d,
+			};
+		}
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [session("A", false)],
+			}),
+		};
+	};
+
+	new Function("document", "fetch", "setInterval", "clearInterval", script)(
+		document,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+	);
+	await settle();
+
+	const node = (id: string) => nodes.get(id) as FakeNode;
+	// Open timeline (fires slow 24h request), then immediately switch to 7d
+	node("view-timeline").click();
+	node("timeline-7d").click();
+	await settle();
+
+	expect(timelineSignals).toHaveLength(2);
+	expect(timelineSignals[0]?.aborted).toBe(true);
+	expect(node("timeline-summary").textContent).toContain("Human wait: 2h 0m");
+
+	// Resolve stale 24h response after 7d already rendered -> must be dropped
+	resolveSlow24h?.(report24h);
+	await settle();
+	expect(node("timeline-summary").textContent).toContain("Human wait: 2h 0m");
+	expect(node("timeline-summary").textContent).not.toContain("30m");
+});
+
+test("transient /api/collisions failure preserves existing Collision Radar banner until a valid empty report arrives", async () => {
+	const html = renderMonitorHtml();
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const node = new FakeNode("div");
+		if (id === "collision-radar" || id === "timeline-panel") {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	const document = {
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+	};
+
+	let collisionCall = 0;
+	const activeCollision: CollisionReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		collisions: [
+			{
+				repo: "delivery",
+				path: "src/shared.ts",
+				severity: "high",
+				sessions: [
+					{ id: "s1", provider: "delivery", task: "A" },
+					{ id: "s2", provider: "claude-code", task: "B" },
+				],
+			},
+		],
+		warnings: [],
+	};
+
+	const fakeFetch = async (url: string) => {
+		if (url.startsWith("/api/collisions")) {
+			collisionCall += 1;
+			if (collisionCall === 1) {
+				return { ok: true, status: 200, json: async () => activeCollision };
+			}
+			if (collisionCall === 2) {
+				return { ok: false, status: 500, json: async () => ({}) };
+			}
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:06.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [session("A", false)],
+			}),
+		};
+	};
+
+	new Function("document", "fetch", "setInterval", "clearInterval", script)(
+		document,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+	);
+	await settle();
+
+	const node = (id: string) => nodes.get(id) as FakeNode;
+	expect(node("collision-radar").hidden).toBe(false);
+	expect(node("collision-radar").textContent).toContain("src/shared.ts");
+
+	// Second refresh hits transient HTTP 500 on /api/collisions -> banner MUST stay visible
+	node("refresh").click();
+	await settle();
+	expect(node("collision-radar").hidden).toBe(false);
+	expect(node("collision-radar").textContent).toContain("src/shared.ts");
+
+	// Third refresh returns valid empty collisions -> banner hides cleanly
+	node("refresh").click();
+	await settle();
+	expect(node("collision-radar").hidden).toBe(true);
 });
