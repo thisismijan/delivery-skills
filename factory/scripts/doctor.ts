@@ -25,6 +25,7 @@ import {
 	isMountedStoreRoot,
 	storeHookBootstrapCommand,
 } from "./cursor-store-hook";
+import { probeHostUsageStore } from "./host-usage-reader";
 import { resolveStateRoot } from "./improvement-state";
 import {
 	loadMcpInventory,
@@ -972,6 +973,13 @@ export async function runDoctor(options: {
 		env,
 	});
 	if (agentSummary) checks.push(agentSummary);
+	const usageRead = await usageReadDoctorCheck({
+		factoryRoot: options.factoryRoot,
+		runtime,
+		env,
+		home,
+	});
+	if (usageRead) checks.push(usageRead);
 
 	let route: McpRouteResult = { families: [] };
 	let activeHost: string | undefined;
@@ -1090,6 +1098,46 @@ export async function agentSummaryDoctorCheck(options: {
 	return setup(
 		"Agent status summaries",
 		"rerun the Claude adapter, then restart the Claude daemon so background workers skip the status-line summary",
+	);
+}
+
+export async function usageReadDoctorCheck(options: {
+	factoryRoot: string;
+	runtime: RuntimeManifest | null;
+	env?: Record<string, string | undefined>;
+	home?: string;
+}): Promise<DoctorCheck | null> {
+	const descriptor = options.runtime?.capabilities["usage.read"];
+	if (!descriptor?.available) return null;
+	const env = options.env ?? process.env;
+	const invocation = descriptor.invocation ?? "";
+	if (
+		invocation.startsWith("scripts/") &&
+		!existsSync(join(options.factoryRoot, invocation))
+	) {
+		return setup(
+			"Host usage telemetry",
+			`missing ${invocation}; reinstall the pack`,
+			false,
+		);
+	}
+	const host = options.runtime?.adapter ?? env.DELIVERY_HOST?.trim();
+	const probe = await probeHostUsageStore({
+		host,
+		env,
+		home: options.home,
+	});
+	if (probe.readable) {
+		return ready(
+			"Host usage telemetry",
+			`${probe.host} local usage store readable (${probe.detail})`,
+			false,
+		);
+	}
+	return setup(
+		"Host usage telemetry",
+		`${probe.reason ?? "local usage store is unreadable"}; dispatches stay unblocked and record source: unavailable`,
+		false,
 	);
 }
 

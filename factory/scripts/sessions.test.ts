@@ -679,6 +679,231 @@ describe("sessions CLI", () => {
 			}
 		});
 	});
+
+	test("start snapshots host baseline tokens and finish --from-host records exact per-dispatch delta", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			const claudeDir = mkdtempSync(join(tmpdir(), "sessions-claude-"));
+			try {
+				const encoded = repoRoot.replace(/[^A-Za-z0-9]/g, "-");
+				mkdirSync(join(claudeDir, "sessions"), { recursive: true });
+				mkdirSync(join(claudeDir, "projects", encoded), { recursive: true });
+				writeFileSync(
+					join(claudeDir, "sessions", "live.json"),
+					JSON.stringify({
+						pid: process.pid,
+						sessionId: "sess-disp-1",
+						cwd: repoRoot,
+						startedAt: "2026-12-17T09:50:00.000Z",
+					}),
+				);
+				const transcriptPath = join(
+					claudeDir,
+					"projects",
+					encoded,
+					"sess-disp-1.jsonl",
+				);
+				writeFileSync(
+					transcriptPath,
+					`${JSON.stringify({
+						type: "assistant",
+						timestamp: "2026-12-17T09:55:00.000Z",
+						message: {
+							id: "m-start",
+							content: [{ type: "text", text: "baseline" }],
+							usage: {
+								input_tokens: 600,
+								output_tokens: 200,
+								cache_read_input_tokens: 200,
+							},
+						},
+					})}\n`,
+				);
+
+				const env = {
+					DELIVERY_HOST: "claude-code",
+					CLAUDE_CONFIG_DIR: claudeDir,
+				};
+				const started = await runSessionsCli(
+					[
+						"start",
+						repoRoot,
+						"RUN-HOST-1",
+						"--stage",
+						"execute",
+						"--subagent",
+						"implementer",
+						"--model",
+						"claude-sonnet-5-5",
+						"--id",
+						"disp-host-1",
+					],
+					{ env, now: () => new Date("2026-12-17T10:00:00.000Z") },
+				);
+				expect(started.exitCode).toBe(0);
+
+				writeFileSync(
+					transcriptPath,
+					`${[
+						JSON.stringify({
+							type: "assistant",
+							timestamp: "2026-12-17T09:55:00.000Z",
+							message: {
+								id: "m-start",
+								content: [{ type: "text", text: "baseline" }],
+								usage: {
+									input_tokens: 600,
+									output_tokens: 200,
+									cache_read_input_tokens: 200,
+								},
+							},
+						}),
+						JSON.stringify({
+							type: "assistant",
+							timestamp: "2026-12-17T10:03:00.000Z",
+							message: {
+								id: "m-end",
+								content: [{ type: "text", text: "done" }],
+								usage: {
+									input_tokens: 1400,
+									output_tokens: 700,
+									cache_read_input_tokens: 300,
+								},
+							},
+						}),
+					].join("\n")}\n`,
+				);
+
+				const finished = await runSessionsCli(
+					["finish", repoRoot, "RUN-HOST-1", "disp-host-1", "--from-host"],
+					{ env, now: () => new Date("2026-12-17T10:04:00.000Z") },
+				);
+				expect(finished.exitCode).toBe(0);
+
+				const loaded = await loadRunSessionDispatches(stateRoot, "RUN-HOST-1");
+				expect(loaded.records).toHaveLength(1);
+				expect(loaded.records[0]?.usage).toMatchObject({
+					source: "tokens",
+					totalTokens: 2400,
+					inputTokens: 1400,
+					outputTokens: 700,
+					cachedInputTokens: 300,
+				});
+			} finally {
+				rmSync(claudeDir, { recursive: true, force: true });
+			}
+		});
+	});
+
+	test("finish --from-host degrades safely to source unavailable with zero fabrication when store is missing", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			const env = {
+				DELIVERY_HOST: "claude-code",
+				CLAUDE_CONFIG_DIR: join(repoRoot, "missing-claude-store"),
+			};
+			const started = await runSessionsCli(
+				[
+					"start",
+					repoRoot,
+					"RUN-HOST-MISS",
+					"--stage",
+					"execute",
+					"--subagent",
+					"implementer",
+					"--model",
+					"claude-sonnet-5-5",
+					"--id",
+					"disp-miss-1",
+				],
+				{ env, now: () => new Date("2026-12-17T10:00:00.000Z") },
+			);
+			expect(started.exitCode).toBe(0);
+
+			const finished = await runSessionsCli(
+				["finish", repoRoot, "RUN-HOST-MISS", "disp-miss-1", "--from-host"],
+				{ env, now: () => new Date("2026-12-17T10:02:00.000Z") },
+			);
+			expect(finished.exitCode).toBe(0);
+
+			const loaded = await loadRunSessionDispatches(stateRoot, "RUN-HOST-MISS");
+			expect(loaded.records).toHaveLength(1);
+			expect(loaded.records[0]?.usage?.source).toBe("unavailable");
+			expect(loaded.records[0]?.usage?.inputTokens).toBeUndefined();
+			expect(loaded.records[0]?.usage?.outputTokens).toBeUndefined();
+			expect(loaded.records[0]?.usage?.totalTokens).toBeUndefined();
+		});
+	});
+
+	test("finish --from-host fails closed to unavailable when concurrent sessions are ambiguous", async () => {
+		await withTempRepo(async ({ repoRoot, stateRoot }) => {
+			const claudeDir = mkdtempSync(join(tmpdir(), "sessions-claude-ambig-"));
+			try {
+				const encoded = repoRoot.replace(/[^A-Za-z0-9]/g, "-");
+				mkdirSync(join(claudeDir, "sessions"), { recursive: true });
+				mkdirSync(join(claudeDir, "projects", encoded), { recursive: true });
+				for (const sid of ["sess-ambig-1", "sess-ambig-2"]) {
+					writeFileSync(
+						join(claudeDir, "sessions", `${sid}.json`),
+						JSON.stringify({
+							pid: process.pid,
+							sessionId: sid,
+							cwd: repoRoot,
+							startedAt: "2026-12-17T10:00:00.000Z",
+						}),
+					);
+					writeFileSync(
+						join(claudeDir, "projects", encoded, `${sid}.jsonl`),
+						`${JSON.stringify({
+							type: "assistant",
+							timestamp: "2026-12-17T10:01:00.000Z",
+							message: {
+								id: `m-${sid}`,
+								content: [{ type: "text", text: "work" }],
+								usage: { input_tokens: 1000, output_tokens: 500 },
+							},
+						})}\n`,
+					);
+				}
+
+				const env = {
+					DELIVERY_HOST: "claude-code",
+					CLAUDE_CONFIG_DIR: claudeDir,
+				};
+				const started = await runSessionsCli(
+					[
+						"start",
+						repoRoot,
+						"RUN-HOST-AMBIG",
+						"--stage",
+						"execute",
+						"--subagent",
+						"implementer",
+						"--model",
+						"claude-sonnet-5-5",
+						"--id",
+						"disp-ambig-1",
+					],
+					{ env, now: () => new Date("2026-12-17T10:00:00.000Z") },
+				);
+				expect(started.exitCode).toBe(0);
+
+				const finished = await runSessionsCli(
+					["finish", repoRoot, "RUN-HOST-AMBIG", "disp-ambig-1", "--from-host"],
+					{ env, now: () => new Date("2026-12-17T10:02:00.000Z") },
+				);
+				expect(finished.exitCode).toBe(0);
+
+				const loaded = await loadRunSessionDispatches(
+					stateRoot,
+					"RUN-HOST-AMBIG",
+				);
+				expect(loaded.records).toHaveLength(1);
+				expect(loaded.records[0]?.usage?.source).toBe("unavailable");
+				expect(loaded.records[0]?.usage?.totalTokens).toBeUndefined();
+			} finally {
+				rmSync(claudeDir, { recursive: true, force: true });
+			}
+		});
+	});
 });
 
 describe("retro session model evaluation", () => {

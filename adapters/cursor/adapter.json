@@ -9,6 +9,6 @@
     { "id": "tracker.item", "available": false, "mode": "unavailable" },
     { "id": "review.publish", "available": false, "mode": "unavailable" },
     { "id": "mutation.guard", "available": true, "mode": "native", "invocation": "adapters/cursor/hooks.json" },
-    { "id": "usage.read", "available": false, "mode": "unavailable" }
+    { "id": "usage.read", "available": true, "mode": "native", "invocation": "scripts/host-usage-reader.ts" }
   ]
 }

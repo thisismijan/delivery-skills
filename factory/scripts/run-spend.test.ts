@@ -669,4 +669,120 @@ describe("run spend CLI", () => {
 		expect(body.spent).toBe(1.25);
 		expect(body.action).toBe("report");
 	});
+
+	test("record --from-host pauses enforced token budget using real host-read tokens with ROUTING_PROFILING=off", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-host-"));
+		try {
+			const repoRoot = join(root, "delivery-budget");
+			const claudeDir = join(root, ".claude");
+			const encoded = repoRoot.replace(/[^A-Za-z0-9]/g, "-");
+			await mkdir(repoRoot, { recursive: true });
+			await mkdir(join(claudeDir, "sessions"), { recursive: true });
+			await mkdir(join(claudeDir, "projects", encoded), { recursive: true });
+
+			await writeFile(
+				join(claudeDir, "sessions", "live.json"),
+				JSON.stringify({
+					pid: process.pid,
+					sessionId: "sess-budget-1",
+					cwd: repoRoot,
+					startedAt: "2026-12-17T10:00:00.000Z",
+				}),
+			);
+			await writeFile(
+				join(claudeDir, "projects", encoded, "sess-budget-1.jsonl"),
+				`${JSON.stringify({
+					type: "assistant",
+					timestamp: "2026-12-17T10:00:05.000Z",
+					message: {
+						id: "msg-budget-1",
+						content: [{ type: "text", text: "done" }],
+						usage: {
+							input_tokens: 3000,
+							output_tokens: 2000,
+							cache_read_input_tokens: 200,
+						},
+					},
+				})}\n`,
+			);
+
+			const env = {
+				BUDGET_MODE: "enforce",
+				BUDGET_UNIT: "tokens",
+				BUDGET_LIMIT: "5000",
+				ROUTING_PROFILING: "off",
+				DELIVERY_HOST: "claude-code",
+				CLAUDE_CONFIG_DIR: claudeDir,
+				DELIVERY_STATE_ROOT: root,
+			};
+
+			const result = await runCli(
+				["record", repoRoot, "ROAD-7", "standard", "--from-host"],
+				env,
+			);
+			expect(result.code).toBe(0);
+			const body = JSON.parse(result.stdout);
+			expect(body).toMatchObject({
+				action: "pause",
+				kind: "hard",
+				status: "[paused: budget]",
+				recorded: true,
+				spent: 5200,
+				source: "host-tokens",
+				usageSource: "tokens",
+			});
+
+			const persisted = await readSpend(root, "ROAD-7");
+			expect(persisted).not.toBeNull();
+			expect(persisted?.spent).toBe(5200);
+			expect(persisted?.source).toBe("host-tokens");
+			expect(persisted?.entries[0]).toMatchObject({
+				amount: 5200,
+				source: "host-tokens",
+				usageSource: "tokens",
+			});
+			expect(persisted?.checkpoints.at(-1)).toMatchObject({
+				kind: "hard",
+				spent: 5200,
+				ceiling: 5000,
+				source: "host-tokens",
+			});
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	test("record --from-host degrades safely without fabricating tokens when host store is missing", async () => {
+		const root = await mkdtemp(join(tmpdir(), "run-spend-host-missing-"));
+		try {
+			const repoRoot = join(root, "delivery-missing");
+			await mkdir(repoRoot, { recursive: true });
+			const env = {
+				BUDGET_MODE: "report",
+				BUDGET_UNIT: "tokens",
+				BUDGET_LIMIT: "5000",
+				ROUTING_PROFILING: "off",
+				DELIVERY_HOST: "claude-code",
+				CLAUDE_CONFIG_DIR: join(root, "missing-claude"),
+				DELIVERY_STATE_ROOT: root,
+			};
+			const result = await runCli(
+				["record", repoRoot, "ROAD-7-MISS", "standard", "--from-host"],
+				env,
+			);
+			expect(result.code).toBe(0);
+			const body = JSON.parse(result.stdout);
+			expect(body).toMatchObject({
+				action: "report",
+				recorded: true,
+				spent: 0,
+				usageSource: "unavailable",
+			});
+			const persisted = await readSpend(root, "ROAD-7-MISS");
+			expect(persisted?.spent).toBe(0);
+			expect(persisted?.entries[0]?.usageSource).toBe("unavailable");
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
 });
