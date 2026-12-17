@@ -6,6 +6,7 @@ import {
 	BRANCH_UPDATE_INVOCATION,
 } from "./branch-update";
 import { CHARACTERIZE_INVOCATION } from "./characterize";
+import { MONITOR_START_INVOCATION } from "./monitor-server";
 import { SANDBOX_REAP_INVOCATION } from "./sandbox-run";
 import {
 	SESSIONS_EVALUATE_INVOCATION,
@@ -36,9 +37,44 @@ test("the reference shows the real command for each Phase 3 script", () => {
 		SESSIONS_START_INVOCATION,
 		SESSIONS_FINISH_INVOCATION,
 		SESSIONS_RECORD_INVOCATION,
+		MONITOR_START_INVOCATION,
 		VIEW_EXPORT_INVOCATION,
 	]) {
 		expect(reference).toContain(invocation);
+	}
+});
+
+test("operator documentation covers /delivery monitor and all seven session providers", () => {
+	const readme = read("README.md");
+	const gettingStarted = read("docs/getting-started.md");
+	const workflow = read("docs/workflow.md");
+	const reference = read("docs/reference.md");
+
+	for (const [label, doc] of [
+		["README.md", readme],
+		["docs/getting-started.md", gettingStarted],
+		["docs/workflow.md", workflow],
+		["docs/reference.md", reference],
+	] as const) {
+		expect(doc, label).toContain("/delivery monitor");
+	}
+
+	for (const provider of [
+		"delivery",
+		"cursor-cloud",
+		"claude-code",
+		"claude-desktop",
+		"codex-cli",
+		"cursor-cli",
+		"cursor-ide",
+	]) {
+		expect(readme, `README.md missing ${provider}`).toContain(provider);
+		expect(workflow, `docs/workflow.md missing ${provider}`).toContain(
+			provider,
+		);
+		expect(reference, `docs/reference.md missing ${provider}`).toContain(
+			provider,
+		);
 	}
 });
 

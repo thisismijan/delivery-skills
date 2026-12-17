@@ -272,3 +272,19 @@ runs, parallel worker state, spawned subagents grouped by SDLC stage, exact
 models used, host-reported token and cost counts (labelled `not measured` when
 unavailable; never estimate tokens), wall time, spend totals, and avoided
 workers.
+
+## Entry — Monitor
+
+Read-only. Does not require `/delivery init`, a confirmed work-item provider,
+a run ledger, or an enforced mutation guard. Never mutates `.delivery/runs/`,
+`.delivery/workers/`, or `.delivery/packets/`.
+
+Accepts an optional `--port <port>` integer from `1024` to `65535` (default
+`4319`). Rejects any non-numeric, privileged, or out-of-range port, and rejects
+any `--host` flag so the server stays bound strictly to `127.0.0.1` loopback.
+Validate the arguments with `scripts/next-action.ts`, then start or print the
+loopback server command:
+
+```
+bun "${FACTORY_ROOT}/scripts/monitor-server.ts" "<repoRoot>" --port <port>
+```

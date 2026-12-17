@@ -29,6 +29,9 @@ export type NextAction =
 			singleStep: boolean;
 			iid?: number;
 			level?: DeliveryLevel;
+			host?: "127.0.0.1";
+			port?: number;
+			command?: string;
 	  }
 	| { kind: "stop"; reason: string; nextCommand?: string }
 	| { kind: "wait"; reason: string }
@@ -87,10 +90,17 @@ const COMMAND_WORD = /^[a-z][a-z0-9-]*$/;
 const ALWAYS_ALLOWED = new Set([
 	"status",
 	"sessions",
+	"monitor",
 	"help",
 	"auto",
 	"improve",
 ]);
+
+const MONITOR_LOOPBACK = "127.0.0.1" as const;
+const MONITOR_DEFAULT_PORT = 4319;
+const MONITOR_MIN_PORT = 1024;
+const MONITOR_MAX_PORT = 65535;
+const CANONICAL_POSITIVE_INT = /^[1-9]\d*$/;
 
 const VERB_KEYWORDS: Array<{ pattern: RegExp; verb: string }> = [
 	{ pattern: /release readiness/i, verb: "ship" },
@@ -269,6 +279,59 @@ function stopped(reason: string, nextCommand?: string): NextAction {
 		: { kind: "stop", reason };
 }
 
+function selectMonitorAction(rest: string): NextAction {
+	const trimmed = rest.trim();
+	if (trimmed === "") {
+		return {
+			kind: "run",
+			verb: "monitor",
+			singleStep: true,
+			host: MONITOR_LOOPBACK,
+			port: MONITOR_DEFAULT_PORT,
+			command: `scripts/monitor-server.ts --port ${MONITOR_DEFAULT_PORT}`,
+		};
+	}
+	const tokens = trimmed.split(/\s+/);
+	if (
+		tokens.some((token) => token === "--host" || token.startsWith("--host="))
+	) {
+		return stopped(
+			`Monitor binds only to the ${MONITOR_LOOPBACK} loopback address and rejects --host. Pass no flags or --port with an integer from ${MONITOR_MIN_PORT} to ${MONITOR_MAX_PORT}.`,
+		);
+	}
+	if (tokens.length === 2 && tokens[0] === "--port") {
+		const rawPort = tokens[1] ?? "";
+		if (CANONICAL_POSITIVE_INT.test(rawPort)) {
+			const port = Number(rawPort);
+			if (
+				Number.isInteger(port) &&
+				port >= MONITOR_MIN_PORT &&
+				port <= MONITOR_MAX_PORT
+			) {
+				return {
+					kind: "run",
+					verb: "monitor",
+					singleStep: true,
+					host: MONITOR_LOOPBACK,
+					port,
+					command: `scripts/monitor-server.ts --port ${port}`,
+				};
+			}
+		}
+		return stopped(
+			`Monitor --port must be an unprivileged integer from ${MONITOR_MIN_PORT} to ${MONITOR_MAX_PORT} on ${MONITOR_LOOPBACK} loopback only.`,
+		);
+	}
+	if (tokens[0] === "--port" || tokens[0]?.startsWith("--port=")) {
+		return stopped(
+			`Monitor --port must be an unprivileged integer from ${MONITOR_MIN_PORT} to ${MONITOR_MAX_PORT} on ${MONITOR_LOOPBACK} loopback only.`,
+		);
+	}
+	return stopped(
+		`Monitor accepts only an optional --port <${MONITOR_MIN_PORT}-${MONITOR_MAX_PORT}> argument and binds only to ${MONITOR_LOOPBACK} loopback.`,
+	);
+}
+
 function isExecuting(status: string | null): boolean {
 	if (status === null || status.trim() === "") return false;
 	const actual = status.trim().startsWith("[")
@@ -342,6 +405,10 @@ function selectForEntry(
 ): NextAction {
 	if (entry.kind === "unknown" || entry.kind === "other") {
 		return stopped("That is not a known delivery command.");
+	}
+
+	if (entry.kind === "explicit-verb" && entry.verb === "monitor") {
+		return selectMonitorAction(entry.rest);
 	}
 
 	if (isExecuting(input.status)) {

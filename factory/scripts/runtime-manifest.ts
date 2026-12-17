@@ -250,6 +250,7 @@ export const READ_ONLY_STAGES = new Set([
 	"retro",
 	"improve",
 	"status",
+	"monitor",
 	"help",
 ]);
 

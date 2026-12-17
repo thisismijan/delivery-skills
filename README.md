@@ -30,6 +30,11 @@ The pack includes:
 - multi-repo workspace discovery (`workspace-repos.ts`), deterministic
   plain-language entry routing (`entry-route.ts`), and read-only structured
   view exports (`view-export.ts` for `status`, `review`, and `readiness`)
+- localhost agent session monitor (`/delivery monitor [--port <port>]`,
+  default port `4319` on `127.0.0.1` loopback) aggregating live sessions across
+  seven providers (`delivery`, `cursor-cloud`, `claude-code`, `claude-desktop`,
+  `codex-cli`, `cursor-cli`, and `cursor-ide`) without mutating `.delivery/`
+  ledgers or resume packets
 
 ## Install
 
@@ -98,9 +103,11 @@ reference live under [`docs/README.md`](docs/README.md),
    credentials. `delivery-init.ts` idempotently adds `.delivery/` and `.review/`
    to the target repository's `.gitignore`, then reprints only unresolved
    doctor checks.
-3. Invoke the `delivery` skill with `help`, `doctor`, `init`, `status`, or `sessions`. If the
-   runtime exposes slash skills, use `/delivery help`, `/delivery doctor`,
-   `/delivery init`, `/delivery status`, or `/delivery sessions`.
+3. Invoke the `delivery` skill with `help`, `doctor`, `init`, `status`,
+   `sessions`, or `monitor`. If the runtime exposes slash skills, use
+   `/delivery help`, `/delivery doctor`, `/delivery init`, `/delivery status`,
+   `/delivery sessions`, or `/delivery monitor` (read-only; runs even before
+   `/delivery init` on `http://127.0.0.1:4319`).
 
 Read-only stages can run with a smaller capability set. Mutating stages require
 `mutation.guard` with `enforcement: "enforced"`. A missing capability produces a
@@ -171,6 +178,7 @@ one):
 /delivery <idea, PRD path, or epic key>
 /delivery auto <existing run key>
 /delivery auto max <idea, PRD path, or key>
+/delivery monitor [--port <port>]
 /delivery help
 ```
 

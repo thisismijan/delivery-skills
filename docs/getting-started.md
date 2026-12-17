@@ -140,9 +140,19 @@ and human-owned lists.
 /delivery help
 /delivery doctor
 /delivery status
+/delivery monitor [--port <port>]
 /delivery <idea or PRD path>
 /delivery auto max <idea, PRD path, or key>
 ```
+
+`/delivery monitor` starts the read-only localhost session monitor bound
+strictly to `127.0.0.1` (default port `4319`; optional unprivileged `--port`
+from `1024` to `65535`). It works immediately after install without requiring
+`/delivery init`, `.delivery/work-items.json`, or an enforced mutation guard,
+and aggregates live sessions across `delivery`, `cursor-cloud`, `claude-code`,
+`claude-desktop`, `codex-cli`, `cursor-cli`, and `cursor-ide`. See
+[workflow](workflow.md#agent-session-monitor) and
+[reference](reference.md#agent-session-monitor).
 
 The optional `min` or `max` after the verb sets the run's level: fewer
 workers and retries for cheaper runs, or more workers, every review lens, and

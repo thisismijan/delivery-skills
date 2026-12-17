@@ -7,6 +7,7 @@ Run in the **target repo** cwd with this delivery pack loaded. This is everythin
 /delivery auto min|max <...>         # the same at a cheaper or a faster, deeper level
 /delivery status [KEY]               # where everything is, and what to type next
 /delivery sessions [KEY | all]       # current sessions, subagents by stage, models, and tokens
+/delivery monitor [--port <port>]    # start the loopback session monitor UI (default 4319)
 /delivery doctor                     # live readiness and exact setup remedies
 /delivery init                       # initialize this target repository safely
 
