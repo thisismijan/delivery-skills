@@ -18,6 +18,15 @@
             "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\""
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\""
+          }
+        ]
       }
     ]
   }

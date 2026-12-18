@@ -3,9 +3,17 @@
 // installs the pack. Instructions in prose can be ignored; this check cannot,
 // so the attribution rule and the human-owned actions are enforced here.
 
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, posix, resolve } from "node:path";
+
 export interface GuardResult {
 	blocked: boolean;
 	reason?: string;
+}
+
+export interface GuardOptions {
+	env?: Record<string, string | undefined>;
+	cwd?: string;
 }
 
 const HUMAN_OWNED_MERGE =
@@ -14,13 +22,21 @@ const HUMAN_OWNED_TICKET =
 	"Only a human may close or delete a work item (a human-owned action), and a ticket changes column only through board-status.ts sync.";
 const NO_FORCE_PUSH = "A force push is refused.";
 const NO_HARD_RESET = "A hard reset can throw work away, so it is refused.";
+const NO_WORKTREE_CLEAN =
+	"A forced git clean permanently deletes untracked files, so it is refused. Use dry-run (git clean -n) to inspect instead.";
+const NO_STASH_DROP =
+	"Dropping or clearing git stashes permanently discards saved work, so it is refused.";
+const NO_CHECKOUT_DISCARD =
+	"Discarding working-tree changes with git checkout -- is irreversible, so it is refused.";
+const NO_WORKTREE_RESTORE =
+	"Discarding working-tree changes with git restore is irreversible, so it is refused. Use git restore --staged to unstage without discarding files.";
 const UNREADABLE_MESSAGE =
 	"The guard cannot inspect text this commit or merge request command reads from a file. Give the message or description inline instead.";
 
 const NO_ALIAS =
 	"A git, gh, or glab alias can hide a refused command, so defining one here is refused.";
 const NO_SUBSTITUTION =
-	"A push or reset whose arguments use shell substitution or variables cannot be inspected, so it is refused.";
+	"A git command whose arguments use shell substitution or variables cannot be inspected, so it is refused.";
 const NO_CLI_EXPANSION =
 	"A gh or glab subcommand built by shell expansion cannot be inspected, so it is refused.";
 const TOO_DEEP = "Command nesting exceeds guard inspection depth.";
@@ -183,6 +199,10 @@ interface ShellFindings {
 	ticketClose: boolean;
 	forcePush: boolean;
 	hardReset: boolean;
+	cleanForce: boolean;
+	stashDrop: boolean;
+	checkoutDiscard: boolean;
+	restoreWorktree: boolean;
 	alias: boolean;
 	substitution: boolean;
 	cliExpansion: boolean;
@@ -256,7 +276,8 @@ const LETTER = /[a-zA-Z]/;
 const UNEXPANDED = /[$`]/;
 const SHELL_EXPANSION = /[$`{*?[]/;
 const ALIAS_KEY = /^alias\./i;
-const ALIAS_HIDES_REFUSAL = /push|reset|force|hard|=!|^!/i;
+const ALIAS_HIDES_REFUSAL =
+	/push|reset|force|hard|clean|stash|checkout|restore|=!|^!/i;
 
 // True when a cluster of short options such as -uf sets `flag` before any
 // option in `takesValue`, whose value would swallow the rest of the word.
@@ -291,6 +312,158 @@ function forcesPush(word: string, previous: string): boolean {
 
 function resetsHard(word: string): boolean {
 	return abbreviates(word, "--hard", 5);
+}
+
+const CLEAN_OPTIONS_WITH_VALUE = new Set(["-e", "--exclude"]);
+const CHECKOUT_OPTIONS_WITH_VALUE = new Set([
+	"-b",
+	"-B",
+	"--orphan",
+	"--conflict",
+	"-U",
+	"--unified",
+	"--pathspec-from-file",
+]);
+const RESTORE_OPTIONS_WITH_VALUE = new Set([
+	"-s",
+	"--source",
+	"--conflict",
+	"--pathspec-from-file",
+	"-U",
+	"--unified",
+	"--inter-hunk-context",
+]);
+const CLEAN_REQUIRE_FORCE_FALSE =
+	/^clean\.requireforce=(?:0|f|false|no|off|)$/i;
+const CLEAN_REQUIRE_FORCE_ENV = /^clean\.requireforce=/i;
+
+function disablesCleanRequireForce(
+	words: string[],
+	gitIndex: number,
+	subIndex: number,
+): boolean {
+	for (let i = gitIndex + 1; i < subIndex; i++) {
+		const word = words[i] ?? "";
+		if (word === "-c") {
+			const next = words[i + 1] ?? "";
+			if (CLEAN_REQUIRE_FORCE_FALSE.test(next)) return true;
+			i++;
+		} else if (
+			word.startsWith("-c") &&
+			CLEAN_REQUIRE_FORCE_FALSE.test(word.slice(2))
+		) {
+			return true;
+		} else if (word === "--config-env") {
+			const next = words[i + 1] ?? "";
+			if (CLEAN_REQUIRE_FORCE_ENV.test(next)) return true;
+			i++;
+		} else if (
+			word.startsWith("--config-env=") &&
+			CLEAN_REQUIRE_FORCE_ENV.test(word.slice("--config-env=".length))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function cleansWorktree(
+	words: string[],
+	rest: number,
+	requireForceDisabled: boolean,
+): boolean {
+	let dryRun = false;
+	for (let i = rest; i < words.length; i++) {
+		const word = words[i] ?? "";
+		if (word === "--") break;
+		if (CLEAN_OPTIONS_WITH_VALUE.has(word)) {
+			i++;
+			continue;
+		}
+		if (abbreviates(word, "--force", 5) || setsShortFlag(word, "f", "e")) {
+			return true;
+		}
+		if (abbreviates(word, "--dry-run", 5) || setsShortFlag(word, "n", "e")) {
+			dryRun = true;
+		}
+	}
+	return requireForceDisabled && !dryRun;
+}
+
+function inspectStash(
+	words: string[],
+	rest: number,
+	endsInSubstitution: boolean,
+): { drop: boolean; substitution: boolean } {
+	for (let i = rest; i < words.length; i++) {
+		const word = words[i] ?? "";
+		if (word === "--") return { drop: false, substitution: false };
+		if (word.startsWith("-")) continue;
+		if (word === "drop" || word === "clear") {
+			return { drop: true, substitution: false };
+		}
+		if (UNEXPANDED.test(word)) {
+			return { drop: false, substitution: true };
+		}
+		return { drop: false, substitution: false };
+	}
+	return { drop: false, substitution: endsInSubstitution };
+}
+
+function discardsWithCheckout(words: string[], rest: number): boolean {
+	for (let i = rest; i < words.length; i++) {
+		const word = words[i] ?? "";
+		if (word === "--") return true;
+		if (
+			word === "--pathspec-from-file" ||
+			word.startsWith("--pathspec-from-file=")
+		) {
+			return true;
+		}
+		if (CHECKOUT_OPTIONS_WITH_VALUE.has(word)) {
+			i++;
+			continue;
+		}
+		if (word.startsWith("-")) continue;
+		if (word === ".") return true;
+	}
+	return false;
+}
+
+function restoresWorktree(words: string[], rest: number): boolean {
+	let staged = false;
+	let worktree = false;
+	let source = false;
+	let help = false;
+	for (let i = rest; i < words.length; i++) {
+		const word = words[i] ?? "";
+		if (word === "--") break;
+		if (RESTORE_OPTIONS_WITH_VALUE.has(word)) {
+			if (word === "-s" || word === "--source") source = true;
+			i++;
+			continue;
+		}
+		if (word === "-h" || word === "--help") {
+			help = true;
+			continue;
+		}
+		if (word === "--no-staged") {
+			staged = false;
+			continue;
+		}
+		if (abbreviates(word, "--source", 4) || setsShortFlag(word, "s", "U")) {
+			source = true;
+			continue;
+		}
+		if (abbreviates(word, "--worktree", 3) || setsShortFlag(word, "W", "sU")) {
+			worktree = true;
+		}
+		if (abbreviates(word, "--staged", 4) || setsShortFlag(word, "S", "sU")) {
+			staged = true;
+		}
+	}
+	if (help) return false;
+	return !(staged && !worktree && !source);
 }
 
 function readsCommitFile(word: string, previous: string): boolean {
@@ -389,6 +562,23 @@ function inspectWords(command: ShellCommand, findings: ShellFindings): void {
 			}
 			if (name === "push" && force[rest]) findings.forcePush = true;
 			if (name === "reset" && hard[rest]) findings.hardReset = true;
+			if (
+				name === "clean" &&
+				cleansWorktree(words, rest, disablesCleanRequireForce(words, j, sub))
+			) {
+				findings.cleanForce = true;
+			}
+			if (name === "stash") {
+				const stash = inspectStash(words, rest, command.endsInSubstitution);
+				if (stash.drop) findings.stashDrop = true;
+				if (stash.substitution) findings.substitution = true;
+			}
+			if (name === "checkout" && discardsWithCheckout(words, rest)) {
+				findings.checkoutDiscard = true;
+			}
+			if (name === "restore" && restoresWorktree(words, rest)) {
+				findings.restoreWorktree = true;
+			}
 			if (name === "commit" || name === "merge") {
 				findings.publishesText = true;
 				if (commitFile[rest]) findings.textFromFile = true;
@@ -434,6 +624,10 @@ export function inspectShell(text: string): ShellFindings {
 		ticketClose: false,
 		forcePush: false,
 		hardReset: false,
+		cleanForce: false,
+		stashDrop: false,
+		checkoutDiscard: false,
+		restoreWorktree: false,
 		alias: false,
 		substitution: false,
 		cliExpansion: false,
@@ -618,6 +812,10 @@ function mutationIn(command: string, shell: ShellFindings): GuardResult {
 	if (shell.ticketClose) return refuse(HUMAN_OWNED_TICKET);
 	if (shell.forcePush) return refuse(NO_FORCE_PUSH);
 	if (shell.hardReset) return refuse(NO_HARD_RESET);
+	if (shell.cleanForce) return refuse(NO_WORKTREE_CLEAN);
+	if (shell.stashDrop) return refuse(NO_STASH_DROP);
+	if (shell.checkoutDiscard) return refuse(NO_CHECKOUT_DISCARD);
+	if (shell.restoreWorktree) return refuse(NO_WORKTREE_RESTORE);
 	if (shell.alias) return refuse(NO_ALIAS);
 	if (shell.substitution) return refuse(NO_SUBSTITUTION);
 	if (shell.cliExpansion) return refuse(NO_CLI_EXPANSION);
@@ -732,6 +930,487 @@ export function nativePullRequestDecision(
 	return credit === undefined ? { blocked: false } : creditRefusal(credit[1]);
 }
 
+const FILE_EDIT_TOOLS = new Set([
+	"edit",
+	"write",
+	"multiedit",
+	"notebookedit",
+	"editnotebook",
+	"strreplace",
+	"applypatch",
+	"editfile",
+	"writefile",
+	"createfile",
+	"replaceinfile",
+	"deletefile",
+	"delete",
+]);
+
+const EDIT_PATH_KEYS = new Set([
+	"file_path",
+	"filepath",
+	"notebook_path",
+	"path",
+	"target_file",
+	"target_notebook",
+	"file",
+	"filename",
+	"new_path",
+	"destination",
+	"dest",
+]);
+
+const PROTECTED_HARNESS_PATTERNS: ReadonlyArray<RegExp> = [
+	/(?:^|\/)\.claude\/settings[^/]*\.json$/i,
+	/(?:^|\/)\.cursor\/hooks\.json$/i,
+	/(?:^|\/)\.codex\/hooks\.json$/i,
+	/(?:^|\/)\.(?:claude|cursor|codex)\/hooks(?:\/|$)/i,
+	/(?:^|\/)hooks\.json$/i,
+	/(?:^|\/)adapters\/[^/]+\/settings\.json$/i,
+	/(?:^|\/)commit-guard\.ts$/i,
+	/(?:^|\/)bar-guard\.ts$/i,
+	/(?:^|\/)_factory\/scripts(?:\/|$)/i,
+	/(?:^|\/)\.git\/hooks(?:\/|$)/i,
+	/(?:^|\/)\.delivery\/locked-tests\.json$/i,
+];
+
+function isWorkerContext(env: Record<string, string | undefined>): boolean {
+	const journal = env.DELIVERY_WORKER_JOURNAL;
+	return typeof journal === "string" && journal.trim() !== "";
+}
+
+function toPosixPath(raw: string): string {
+	return raw.trim().replace(/\\/g, "/");
+}
+
+function splitColonList(line: string): string[] {
+	const parts: string[] = [];
+	let current = "";
+	for (let i = 0; i < line.length; i++) {
+		const c = line.charAt(i);
+		const isDriveColon =
+			c === ":" &&
+			current.length === 1 &&
+			LETTER.test(current) &&
+			(line.charAt(i + 1) === "/" || line.charAt(i + 1) === "\\");
+		if (c === ":" && !isDriveColon) {
+			parts.push(current);
+			current = "";
+		} else {
+			current += c;
+		}
+	}
+	parts.push(current);
+	return parts;
+}
+
+function parseLockedEnv(
+	raw: string,
+): { ok: true; patterns: string[] } | { ok: false; reason: string } {
+	const trimmed = raw.trim();
+	if (trimmed === "") return { ok: true, patterns: [] };
+	if (trimmed.startsWith("[")) {
+		try {
+			const parsed: unknown = JSON.parse(trimmed);
+			if (
+				!Array.isArray(parsed) ||
+				!parsed.every((item) => typeof item === "string")
+			) {
+				return {
+					ok: false,
+					reason:
+						"Refused worker edit: DELIVERY_LOCKED_TEST_PATHS must be a JSON array of strings.",
+				};
+			}
+			return {
+				ok: true,
+				patterns: parsed.map((p) => p.trim()).filter(Boolean),
+			};
+		} catch {
+			return {
+				ok: false,
+				reason:
+					"Refused worker edit: DELIVERY_LOCKED_TEST_PATHS contains malformed JSON.",
+			};
+		}
+	}
+	const patterns: string[] = [];
+	for (const line of trimmed.split(/\r?\n/)) {
+		for (const part of splitColonList(line)) {
+			const item = part.trim();
+			if (item !== "") patterns.push(item);
+		}
+	}
+	return { ok: true, patterns };
+}
+
+function findRepoRootForLockedTests(cwd: string): {
+	repoRoot: string;
+	lockedFile?: string;
+} {
+	let current = resolve(cwd);
+	while (true) {
+		const candidate = resolve(current, ".delivery", "locked-tests.json");
+		if (existsSync(candidate)) {
+			return { repoRoot: current, lockedFile: candidate };
+		}
+		if (existsSync(resolve(current, ".git"))) {
+			return { repoRoot: current };
+		}
+		const parent = dirname(current);
+		if (parent === current) {
+			return { repoRoot: resolve(cwd) };
+		}
+		current = parent;
+	}
+}
+
+function parseLockedFile(
+	filePath: string,
+): { ok: true; patterns: string[] } | { ok: false; reason: string } {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(filePath, "utf8"));
+	} catch {
+		return {
+			ok: false,
+			reason:
+				"Refused worker edit: .delivery/locked-tests.json is unreadable or contains malformed JSON.",
+		};
+	}
+	let list: unknown;
+	if (Array.isArray(parsed)) {
+		list = parsed;
+	} else if (typeof parsed === "object" && parsed !== null) {
+		const rec = parsed as Record<string, unknown>;
+		list = rec.paths ?? rec.lockedPaths ?? rec.locked ?? rec.tests;
+	}
+	if (!Array.isArray(list) || !list.every((item) => typeof item === "string")) {
+		return {
+			ok: false,
+			reason:
+				"Refused worker edit: .delivery/locked-tests.json must contain a string array or an object with a string array under paths.",
+		};
+	}
+	return { ok: true, patterns: list.map((p) => p.trim()).filter(Boolean) };
+}
+
+function loadLockedTestConfig(
+	env: Record<string, string | undefined>,
+	cwd: string,
+):
+	| { ok: true; patterns: string[]; repoRoot: string }
+	| { ok: false; reason: string } {
+	const patterns: string[] = [];
+	const envRaw = env.DELIVERY_LOCKED_TEST_PATHS;
+	if (typeof envRaw === "string" && envRaw.trim() !== "") {
+		const parsed = parseLockedEnv(envRaw);
+		if (!parsed.ok) return parsed;
+		patterns.push(...parsed.patterns);
+	}
+	const { repoRoot, lockedFile } = findRepoRootForLockedTests(cwd);
+	if (lockedFile !== undefined) {
+		const parsed = parseLockedFile(lockedFile);
+		if (!parsed.ok) return parsed;
+		patterns.push(...parsed.patterns);
+	}
+	return { ok: true, patterns, repoRoot };
+}
+
+function globToRegExp(pattern: string): RegExp {
+	let out = "^";
+	for (let i = 0; i < pattern.length; i++) {
+		const c = pattern.charAt(i);
+		if (c === "*") {
+			if (pattern.charAt(i + 1) === "*") {
+				if (pattern.charAt(i + 2) === "/") {
+					out += "(?:.*/)?";
+					i += 2;
+				} else {
+					out += ".*";
+					i += 1;
+				}
+			} else {
+				out += "[^/]*";
+			}
+		} else if (c === "?") {
+			out += "[^/]";
+		} else if ("\\^$.|+()[]{}".includes(c)) {
+			out += `\\${c}`;
+		} else {
+			out += c;
+		}
+	}
+	out += "$";
+	return new RegExp(out);
+}
+
+interface NormalizedCandidate {
+	abs: string;
+	rel?: string;
+	realAbs?: string;
+}
+
+function normalizeCandidatePaths(
+	rawPath: string,
+	cwd: string,
+): NormalizedCandidate {
+	const cleaned = toPosixPath(rawPath);
+	const normCwd = posix.normalize(toPosixPath(cwd)).replace(/\/+$/, "") || "/";
+	const isAbs = cleaned.startsWith("/") || /^[A-Za-z]:\//.test(cleaned);
+	const abs = posix.normalize(isAbs ? cleaned : `${normCwd}/${cleaned}`);
+	let rel: string | undefined;
+	if (abs === normCwd) {
+		rel = "";
+	} else if (normCwd === "/" && abs.startsWith("/")) {
+		rel = abs.slice(1);
+	} else if (abs.startsWith(`${normCwd}/`)) {
+		rel = abs.slice(normCwd.length + 1);
+	}
+	let realAbs: string | undefined;
+	try {
+		const fsTarget = isAbs ? cleaned : resolve(cwd, cleaned);
+		if (existsSync(fsTarget)) {
+			realAbs = posix.normalize(toPosixPath(realpathSync(fsTarget)));
+		} else {
+			const tail: string[] = [];
+			let probe = fsTarget;
+			while (!existsSync(probe)) {
+				const parent = dirname(probe);
+				if (parent === probe) break;
+				tail.unshift(posix.basename(toPosixPath(probe)));
+				probe = parent;
+			}
+			if (existsSync(probe) && tail.length > 0) {
+				const realAncestor = posix.normalize(toPosixPath(realpathSync(probe)));
+				realAbs = posix.normalize(`${realAncestor}/${tail.join("/")}`);
+			}
+		}
+	} catch {
+		// Best-effort symlink resolution; lexical paths are always checked.
+	}
+	return { abs, rel, realAbs };
+}
+
+function matchesProtectedHarnessPath(
+	candidate: NormalizedCandidate,
+	env: Record<string, string | undefined>,
+): boolean {
+	const paths = [candidate.abs, candidate.rel, candidate.realAbs].filter(
+		(v): v is string => v !== undefined && v !== "",
+	);
+	if (
+		paths.some((p) =>
+			PROTECTED_HARNESS_PATTERNS.some((pattern) => pattern.test(p)),
+		)
+	) {
+		return true;
+	}
+	for (const root of [env.FACTORY_ROOT, env.DELIVERY_FACTORY_ROOT]) {
+		if (typeof root !== "string" || root.trim() === "") continue;
+		const scriptsDir = posix
+			.normalize(`${toPosixPath(root)}/scripts`)
+			.replace(/\/+$/, "");
+		if (paths.some((p) => p === scriptsDir || p.startsWith(`${scriptsDir}/`))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function matchesLockedPattern(
+	candidate: NormalizedCandidate,
+	rawPattern: string,
+	repoRoot: string,
+): boolean {
+	const cleaned = toPosixPath(rawPattern).replace(/\/+$/, "");
+	if (cleaned === "") return false;
+	const normRoot =
+		posix.normalize(toPosixPath(repoRoot)).replace(/\/+$/, "") || "/";
+	const hasGlob = /[*?]/.test(cleaned);
+	const targets = [candidate.abs, candidate.realAbs].filter(
+		(v): v is string => v !== undefined,
+	);
+	const relTargets: string[] = [];
+	if (candidate.rel !== undefined) relTargets.push(candidate.rel);
+	for (const t of targets) {
+		if (t.startsWith(`${normRoot}/`)) {
+			relTargets.push(t.slice(normRoot.length + 1));
+		}
+	}
+	if (hasGlob) {
+		const normalizedGlob = cleaned.replace(/^\.\//, "");
+		const re = globToRegExp(normalizedGlob);
+		if (normalizedGlob.startsWith("/")) {
+			return targets.some((t) => re.test(t));
+		}
+		return (
+			relTargets.some((r) => re.test(r)) || targets.some((t) => re.test(t))
+		);
+	}
+	const isAbs = cleaned.startsWith("/") || /^[A-Za-z]:\//.test(cleaned);
+	const patAbs = posix.normalize(isAbs ? cleaned : `${normRoot}/${cleaned}`);
+	const patRel = patAbs.startsWith(`${normRoot}/`)
+		? patAbs.slice(normRoot.length + 1)
+		: undefined;
+	const matchExactOrPrefix = (value: string, prefix: string) =>
+		value === prefix || value.startsWith(`${prefix}/`);
+	if (targets.some((t) => matchExactOrPrefix(t, patAbs))) return true;
+	if (
+		patRel !== undefined &&
+		relTargets.some((r) => matchExactOrPrefix(r, patRel))
+	) {
+		return true;
+	}
+	return false;
+}
+
+function extractPatchPaths(patchText: string): string[] {
+	const paths: string[] = [];
+	for (const line of patchText.split(/\r?\n/)) {
+		const header =
+			/^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.+?)\s*$/.exec(
+				line,
+			);
+		if (header?.[1]) {
+			paths.push(header[1]);
+			continue;
+		}
+		const unified = /^(?:\+\+\+|---)\s+(?:[ab]\/)?([^\t\r\n]+?)(?:\t.*)?$/.exec(
+			line,
+		);
+		if (unified?.[1] && unified[1].trim() !== "/dev/null") {
+			paths.push(unified[1].trim());
+			continue;
+		}
+		const diffGit = /^diff --git\s+a\/(.+?)\s+b\/(.+?)\s*$/.exec(line);
+		if (diffGit?.[1] && diffGit?.[2]) {
+			paths.push(diffGit[1], diffGit[2]);
+		}
+	}
+	return paths;
+}
+
+function collectPathsFromRecord(
+	rec: Record<string, unknown>,
+	out: string[],
+): void {
+	for (const [key, value] of Object.entries(rec)) {
+		if (EDIT_PATH_KEYS.has(key.toLowerCase()) && typeof value === "string") {
+			const trimmed = value.trim();
+			if (trimmed !== "") out.push(trimmed);
+		}
+	}
+	for (const listKey of ["edits", "files"]) {
+		const list = rec[listKey];
+		if (!Array.isArray(list)) continue;
+		for (const item of list) {
+			if (typeof item === "string" && item.trim() !== "") {
+				out.push(item.trim());
+			} else if (
+				typeof item === "object" &&
+				item !== null &&
+				!Array.isArray(item)
+			) {
+				collectPathsFromRecord(item as Record<string, unknown>, out);
+			}
+		}
+	}
+}
+
+function extractEditTargetPaths(
+	baseTool: string,
+	toolInput: unknown,
+	topLevelPayload?: Record<string, unknown>,
+): { ok: true; paths: string[] } | { ok: false; reason: string } {
+	const paths: string[] = [];
+	const input = recordIn(toolInput);
+	if (input !== undefined) {
+		collectPathsFromRecord(input, paths);
+		if (baseTool === "applypatch") {
+			for (const key of [
+				"patch",
+				"input",
+				"diff",
+				"raw_input",
+				"content",
+				"contents",
+			]) {
+				const text = input[key];
+				if (typeof text === "string") paths.push(...extractPatchPaths(text));
+			}
+		}
+	} else if (baseTool === "applypatch" && typeof toolInput === "string") {
+		paths.push(...extractPatchPaths(toolInput));
+	}
+	if (topLevelPayload !== undefined) {
+		collectPathsFromRecord(topLevelPayload, paths);
+	}
+	if (paths.some((p) => p.includes("\0"))) {
+		return {
+			ok: false,
+			reason:
+				"Refused worker edit: target file path contains an invalid NUL byte.",
+		};
+	}
+	if (paths.length === 0) {
+		return {
+			ok: false,
+			reason:
+				"Refused worker edit: could not inspect a target file path from the tool payload.",
+		};
+	}
+	return { ok: true, paths };
+}
+
+export function workerEditLockDecision(
+	toolName: string,
+	toolInput: unknown,
+	options: GuardOptions = {},
+	topLevelPayload?: Record<string, unknown>,
+): GuardResult | undefined {
+	const baseTool = normalKey(toolName.replace(/^mcp__.+?__/, ""));
+	if (!FILE_EDIT_TOOLS.has(baseTool)) return undefined;
+	const env = options.env ?? process.env;
+	if (!isWorkerContext(env)) return { blocked: false };
+
+	const extracted = extractEditTargetPaths(
+		baseTool,
+		toolInput,
+		topLevelPayload,
+	);
+	if (!extracted.ok) return { blocked: true, reason: extracted.reason };
+
+	const payloadCwd =
+		typeof topLevelPayload?.cwd === "string" && topLevelPayload.cwd !== ""
+			? topLevelPayload.cwd
+			: undefined;
+	const cwd = options.cwd ?? payloadCwd ?? process.cwd();
+	const lockedConfig = loadLockedTestConfig(env, cwd);
+	if (!lockedConfig.ok) return { blocked: true, reason: lockedConfig.reason };
+
+	for (const rawPath of extracted.paths) {
+		const candidate = normalizeCandidatePaths(rawPath, cwd);
+		if (matchesProtectedHarnessPath(candidate, env)) {
+			return {
+				blocked: true,
+				reason: `Autonomous worker edits to harness, hook, or host-settings path "${rawPath}" are refused.`,
+			};
+		}
+		if (
+			lockedConfig.patterns.some((pattern) =>
+				matchesLockedPattern(candidate, pattern, lockedConfig.repoRoot),
+			)
+		) {
+			return {
+				blocked: true,
+				reason: `Autonomous worker edits to declared locked test path "${rawPath}" are refused.`,
+			};
+		}
+	}
+	return { blocked: false };
+}
+
 export type GuardProtocol = "claude" | "cursor" | "codex";
 
 export function parseGuardProtocol(argv: string[]): GuardProtocol {
@@ -771,11 +1450,22 @@ const MALFORMED_PAYLOAD =
 const PAYLOAD_WITHOUT_COMMAND =
 	"The guard payload carries no command, so the guard refuses instead of allowing the call.";
 
-export function commandFromPayload(raw: string): Payload {
-	let payload: { command?: unknown; tool_name?: unknown; tool_input?: unknown };
+export function commandFromPayload(
+	raw: string,
+	options: GuardOptions = {},
+): Payload {
+	let payload: Record<string, unknown>;
 	let toolName: string;
 	try {
-		payload = JSON.parse(raw);
+		const decoded: unknown = JSON.parse(raw);
+		if (
+			typeof decoded !== "object" ||
+			decoded === null ||
+			Array.isArray(decoded)
+		) {
+			return { ok: false, reason: MALFORMED_PAYLOAD };
+		}
+		payload = decoded as Record<string, unknown>;
 		toolName = typeof payload.tool_name === "string" ? payload.tool_name : "";
 	} catch {
 		return { ok: false, reason: MALFORMED_PAYLOAD };
@@ -788,7 +1478,9 @@ export function commandFromPayload(raw: string): Payload {
 			typeof input === "string" ? input : JSON.stringify(input ?? {});
 		const tool = toolName.replace(/^mcp__.+?__/, "");
 		const command = `${tool} ${encoded}`;
-		const verdict = nativePullRequestDecision(toolName, input);
+		const verdict =
+			nativePullRequestDecision(toolName, input) ??
+			workerEditLockDecision(toolName, input, options, payload);
 		return verdict === undefined
 			? { ok: true, command }
 			: { ok: true, command, verdict };
@@ -826,8 +1518,11 @@ export function formatGuardStdout(
 	return JSON.stringify({ hookSpecificOutput });
 }
 
-export function evaluatePayload(raw: string): GuardResult {
-	const payload = commandFromPayload(raw);
+export function evaluatePayload(
+	raw: string,
+	options: GuardOptions = {},
+): GuardResult {
+	const payload = commandFromPayload(raw, options);
 	if (!payload.ok) return { blocked: true, reason: payload.reason };
 	return payload.verdict ?? evaluateCommand(payload.command);
 }

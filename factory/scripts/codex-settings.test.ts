@@ -40,7 +40,7 @@ test("merges the mutation hook without replacing unrelated settings or hooks", (
 		JSON.stringify(mergeCodexMutationHook(merged, command)).match(
 			/--protocol codex/g,
 		),
-	).toHaveLength(2);
+	).toHaveLength(3);
 });
 
 test("installs atomically, backs up, and records verified evidence", async () => {
@@ -91,7 +91,11 @@ test("the mutation hook guards Bash and MCP tool calls idempotently", () => {
 			PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
 		}
 	).PreToolUse;
-	expect(entries.map((entry) => entry.matcher)).toEqual(["Bash", "mcp__.*"]);
+	expect(entries.map((entry) => entry.matcher)).toEqual([
+		"Bash",
+		"mcp__.*",
+		"Edit|Write|apply_patch",
+	]);
 	for (const entry of entries) {
 		expect(entry.hooks.map((hook) => hook.command)).toEqual([command]);
 	}
@@ -115,6 +119,7 @@ test("the shipped Codex template guards Bash and MCP tool calls with --protocol 
 	expect(template.hooks.PreToolUse.map((entry) => entry.matcher)).toEqual([
 		"Bash",
 		"mcp__.*",
+		"Edit|Write|apply_patch",
 	]);
 	for (const entry of template.hooks.PreToolUse) {
 		expect(entry.hooks[0]).toEqual({

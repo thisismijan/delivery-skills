@@ -1,0 +1,12 @@
+{
+  "workItemKey": "LOCAL-8",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/commit-guard.ts",
+    "factory/scripts/claude-settings.ts",
+    "factory/scripts/codex-settings.ts",
+    "adapters/claude-code/settings.json",
+    "adapters/claude-desktop/settings.json",
+    "adapters/codex/hooks.json"
+  ]
+}
