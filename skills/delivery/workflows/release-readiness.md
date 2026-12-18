@@ -1,19 +1,14 @@
 # Release readiness
 
-Stage 4 of the delivery conductor. It sits between "the MR passed review" and
-"a person merges it". It answers one question: is this change safe to merge
-and roll out, and if it goes wrong, how do we get back?
-
-It ends with a GO or NO-GO brief. It never merges, approves, or deploys.
-
-This stage does not review code quality. Stage 3 did that. It looks only at
-what merging and rolling out the change will do.
+Stage 4 sits between Stage 3 review and merge: is this change safe to merge
+and roll out, and how do we recover if it fails? Ends with a GO or NO-GO brief
+(never merges, approves, or deploys; does not re-review code quality).
 
 ## Inputs
 
 - MR iid (required).
-- work-item key: from the ledger, else from the MR's source branch or title. If
-  neither has one, continue without it and say so in the brief.
+- work-item key: from the ledger, else MR branch or title (if absent, continue
+  and say so).
 
 ## Preconditions
 
@@ -289,20 +284,26 @@ the ledger's Approvals, scoped to this iid at this head, with their words.
 
 ### 7. Write the brief
 
-The brief is for a person deciding whether to merge. Follow the human-facing
-output rules: plain language, no internal jargon, no raw field names, and no
-AI or tool attribution.
+Write in plain language (no internal jargon, raw field names, or AI/tool
+attribution).
 
 Run `bun "${FACTORY_ROOT}/scripts/walkthrough.ts" summary "<repoRoot>" <ref> <full-head-sha>`.
-When it reports a walkthrough, put its lines under "Your walkthrough". When it
-reports none, put its line under "Steps only a person can do". It is
-information for the person merging and never changes GO or NO-GO.
+Put its lines under "Your walkthrough" when present, else under "Steps only a
+person can do" (informational only; never changes GO or NO-GO).
+
+Run `bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" check "<repoRoot>" --change "<changeName>" --head <full-head-sha> --change-dir "<changeDir>" --format brief`
+to inspect `.review/<changeName>/runtime-verify.json`. Cite a verified result
+under "Verified"; put a missing, stale, skipped, or failed line under "What
+the checks do not prove".
 
 ```markdown
 ## Release readiness: !<iid> <title>
 
 **<GO | NO-GO>**. Checked at commit <short head>. Pushing again voids this
 verdict unless the change itself stays the same.
+
+### Verified
+- <pre-MR runtime verification result citing `.review/<changeName>/runtime-verify.json`, when passed at head>
 
 ### Must fix before merging
 - <finding: what happens, where, evidence> <unverified>
@@ -361,15 +362,12 @@ before rollout" when discovery recorded none.
 - <step>
 ```
 
-Leave out any section that has nothing in it, except the two below.
+Leave out empty sections except the two below.
 
-Always include "Decisions to know about" and "What the checks do not prove".
-Take them from the MR description's sections of the same names, then add what
-later rounds decided (fixes from review and answered comments) and what this
-stage's own checks leave open, such as a pipeline that runs no deploy job. Write
-"None." under decisions only when no round decided anything. The second section
-is never empty: a GO is a judgement about what was checked, so the person
-merging needs to see what was not.
+Always include "Decisions to know about" and "What the checks do not prove",
+starting from the MR description and adding later rounds' decisions and what
+this stage left open (for example, a pipeline with no deploy job). Write "None."
+under decisions only when nothing was decided; the second section is never empty.
 
 ## Checkpoint
 

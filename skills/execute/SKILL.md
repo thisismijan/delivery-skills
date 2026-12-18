@@ -118,17 +118,16 @@ Add no scope outside the frozen plan.
    Otherwise dispatch the `implementer` with the packet as its starting input
    and the exact model from step 6, overriding the prompt's static model (a
    host that cannot override it uses `implementer-opus` only for the semantic
-   frontier case). Capture its compact handoff verbatim to
-   `<reviewDir>/implementer-handoff.md`, an audit and summary input only:
-   never pass it, the implementer's plan, or implementation reasoning to the
-   holdout reviewer.
+   frontier case).    Capture its compact handoff verbatim to
+   `<reviewDir>/implementer-handoff.md` (audit and summary input only: never
+   pass it, the implementer's plan, or implementation reasoning to the holdout
+   reviewer).
 
-8. **Green gates.** Before every test or source commit, run the formatter the
-   lint gate checks in fix mode on that commit's files (for example
-   `biome check --write`), so formatting is never
+8. **Green gates.** Before every test or source commit, format that commit's
+   files in fix mode (for example `biome check --write`), so formatting is never
    a commit of its own. When lint fails only on formatting, format, amend that
-   unpushed source commit, and re-run the gates. A fix that changes behaviour
-   the spec describes updates `<changeDir>` in the same commit. Build
+   unpushed source commit, and re-run gates. Fixes that change spec behaviour
+   update `<changeDir>` in the same commit. Build
    `<reviewDir>/green-command.json` via `toolchain-profile.ts gate-command` (`green --paths <paths...>`) when `.delivery/toolchain.json` exists (else author argv, cwd, expected test paths), using its `lintArgv`/`typecheckArgv` when present. Run
    the full green gate, lint, and typecheck **in parallel**, persist each
    result under an append-only name containing the source commit, and wait for
@@ -157,36 +156,30 @@ Add no scope outside the frozen plan.
    `.review/<changeName>/held-out-samples/`, read **Held-out samples** in
    `reference/execution-edge-cases.md` once the green gate passes.
 
-9. **Reconcile implementation state without another model call.** Using the
-   implementer's handoff and the passing gate artifacts, check the diff against
-   `specs/` and `tasks.md` and mark only the proven items done. Do not dispatch
-   the implementer or another subagent for this bookkeeping step. A missing or
-   ambiguous proof stays unchecked and escalates.
+9. **Reconcile implementation state without another model call.** Check the diff
+   against `specs/` and `tasks.md` using the implementer's handoff and passing
+   gate artifacts; mark only proven items done. Do not dispatch the implementer
+   or another subagent for this bookkeeping step. Missing or ambiguous proof
+   stays unchecked and escalates.
 
    Then check plan drift:
    ```
    bun "${FACTORY_ROOT}/scripts/plan-drift.ts" <changeDir> <default-branch> HEAD > "<reviewDir>/plan-drift.json"
    ```
-   Non-zero exit (unreadable evidence) → stop + escalate. Drift alone does not
-   stop the run: pass `plan-drift.json` to the holdout review, and name every unplanned file and any size overrun under "What the checks do not prove".
-   Then run
-   `bun "${FACTORY_ROOT}/scripts/risk-zones.ts" check-diff <repoRoot> <changeDir> <default-branch> HEAD [ledger]`
-   with the same ledger as step 2a. Exit 3 (an unapproved red zone in the
-   diff) → **stop** before the holdout review and name the paths. Exit 1 →
-   stop + escalate.
-   Then run
-   `bun "${FACTORY_ROOT}/scripts/bar-guard.ts" <repoRoot> <changeDir> <default-branch> HEAD --out "<reviewDir>/bar-guard.json"`.
-   Exit 3 (undeclared lowered-bar hit or newly added exemption) → read
-   **Lowered-bar guard failure** in `reference/execution-edge-cases.md`. Exit 1
-   → stop + escalate.
+   Non-zero exit → stop + escalate. Drift does not stop the run: pass
+   `plan-drift.json` to holdout review, and name every unplanned file and size
+   overrun under "What the checks do not prove".
+   Run `bun "${FACTORY_ROOT}/scripts/risk-zones.ts" check-diff <repoRoot> <changeDir> <default-branch> HEAD [ledger]`
+   (same ledger as 2a): exit 3 (unapproved red zone) → **stop** and name paths;
+   exit 1 → stop + escalate.
+   Run `bun "${FACTORY_ROOT}/scripts/bar-guard.ts" <repoRoot> <changeDir> <default-branch> HEAD --out "<reviewDir>/bar-guard.json"`:
+   exit 3 → read **Lowered-bar guard failure** in
+   `reference/execution-edge-cases.md`; exit 1 → stop + escalate.
 
-10. **Holdout review (before any MR exists).** The reviewer is read-only, so give it files: `git diff <default-branch>...HEAD > <reviewDir>/diff.patch`, then build its packet with every red, green, lint, and typecheck artifact from steps 5 and 8 and `plan-drift.json` from step 9 as evidence: `bun "${FACTORY_ROOT}/scripts/review-packet.ts" --ticket <work-item-file> --spec openspec/changes/<changeName> --diff <reviewDir>/diff.patch --evidence <artifact>... --out <reviewDir>/review-packet.md`. Do NOT re-run gates or roll back implementation to reconstruct evidence. `bun "${FACTORY_ROOT}/scripts/select-model.ts" review` prints `opus`, so resolve the exact available `frontier` model. When `routingProfiling` is exactly `always`, follow **Holdout review** in
-   `$FACTORY_ROOT/reference/routing-profiling.md` around the reviewer.
-   Regardless of this setting, dispatch the `holdout-reviewer` with that model,
-   the packet as its starting input, and **only** the work item, `<changeDir>`, the diff,
-   the test files, the gate-result files, and the **skip report**
-   (`<reviewDir>/skips.md`). **Never pass implementer reasoning or prior
-   chatter.** It returns a `ReviewVerdict` JSON. **No MR is opened yet.**
+9a. **Runtime verification.** On `User-facing` or `Contract` changes, follow
+   `reference/runtime-verify.md` to record `<reviewDir>/runtime-verify.json`.
+
+10. **Holdout review (before any MR exists).** The reviewer is read-only: `git diff <default-branch>...HEAD > <reviewDir>/diff.patch`, then build its packet with every red, green, lint, and typecheck artifact from steps 5 and 8, `plan-drift.json`, and any `runtime-verify.json` as evidence: `bun "${FACTORY_ROOT}/scripts/review-packet.ts" --ticket <work-item-file> --spec openspec/changes/<changeName> --diff <reviewDir>/diff.patch --evidence <artifact>... --out <reviewDir>/review-packet.md`. Do NOT re-run gates or roll back implementation to reconstruct evidence. `bun "${FACTORY_ROOT}/scripts/select-model.ts" review` prints `opus`; resolve the exact `frontier` model. When `routingProfiling` is exactly `always`, follow **Holdout review** in `$FACTORY_ROOT/reference/routing-profiling.md`. Regardless of this setting, dispatch the `holdout-reviewer` with that model, the packet, and **only** the work item, `<changeDir>`, diff, test files, gate-result files, and **skip report** (`<reviewDir>/skips.md`). **Never pass implementer reasoning or prior chatter.** It returns `ReviewVerdict` JSON. **No MR is opened yet.**
 
 11. **Let the script route the verdict.**
     ```
