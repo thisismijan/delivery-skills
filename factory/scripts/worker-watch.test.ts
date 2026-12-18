@@ -9,7 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_WORKER_IDLE_MINUTES, loadConfig } from "./config";
-import { isTerminalStatus, journalStatus, watchWorkers } from "./worker-watch";
+import {
+	WorkerDispatch,
+	isTerminalStatus,
+	journalStatus,
+	watchWorkers,
+} from "./worker-watch";
 
 const dirs: string[] = [];
 
@@ -237,4 +242,48 @@ test("auto reconciles a finished worker and ends it instead of stopping it as id
 	expect(reference).toContain(
 		"finished when its journal row ends in a terminal status",
 	);
+});
+
+test("WorkerDispatch accepts optional plannedPaths and refuses malformed entries", () => {
+	const parsed = WorkerDispatch.parse({
+		workers: [
+			{
+				key: "WORK-1",
+				dispatchedAt: NOW.toISOString(),
+				plannedPaths: ["factory/scripts/config.ts", "./docs/guide.md"],
+			},
+			{
+				key: "WORK-2",
+				dispatchedAt: NOW.toISOString(),
+			},
+		],
+	});
+	expect(parsed.workers[0]?.plannedPaths).toEqual([
+		"factory/scripts/config.ts",
+		"./docs/guide.md",
+	]);
+	expect(parsed.workers[1]?.plannedPaths).toBeUndefined();
+
+	expect(() =>
+		WorkerDispatch.parse({
+			workers: [
+				{
+					key: "WORK-1",
+					dispatchedAt: NOW.toISOString(),
+					plannedPaths: [""],
+				},
+			],
+		}),
+	).toThrow();
+	expect(() =>
+		WorkerDispatch.parse({
+			workers: [
+				{
+					key: "WORK-1",
+					dispatchedAt: NOW.toISOString(),
+					plannedPaths: "factory/scripts/config.ts",
+				},
+			],
+		}),
+	).toThrow();
 });

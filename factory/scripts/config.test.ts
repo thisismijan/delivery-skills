@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	DEFAULT_BUDGET_MODE,
@@ -11,6 +13,17 @@ import {
 } from "./config";
 
 const script = join(import.meta.dir, "config.ts");
+const dirs: string[] = [];
+afterEach(() => {
+	for (const dir of dirs.splice(0))
+		rmSync(dir, { recursive: true, force: true });
+});
+
+function tempDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "config-wave-"));
+	dirs.push(dir);
+	return dir;
+}
 
 async function readyWave(args: string[], env: Record<string, string> = {}) {
 	const child = Bun.spawn(["bun", script, "ready-wave", ...args], {
@@ -168,6 +181,183 @@ describe("selectReadyWave", () => {
 	test("a repeated key is an error", () => {
 		expect(() => selectReadyWave(["A", "A"], 4)).toThrow(/unique/);
 	});
+
+	test("holds overlapping ready keys while still dispatching disjoint later keys", () => {
+		const wave = selectReadyWave(
+			["KEY-1", "KEY-2", "KEY-3"],
+			4,
+			[],
+			undefined,
+			{
+				"KEY-1": ["factory/scripts/a.ts"],
+				"KEY-2": ["./factory/scripts/a.ts", "factory/scripts/c.ts"],
+				"KEY-3": ["factory/scripts/b.ts"],
+			},
+		);
+		expect(wave).toEqual({
+			dispatch: ["KEY-1", "KEY-3"],
+			queued: ["KEY-2"],
+			heldForOverlap: [
+				{
+					key: "KEY-2",
+					conflictsWith: ["KEY-1"],
+					overlappingPaths: ["factory/scripts/a.ts"],
+					reason:
+						"held KEY-2 for file overlap with KEY-1: factory/scripts/a.ts",
+				},
+			],
+		});
+	});
+
+	test("holds a ready key whose planned paths overlap an already-running worker", () => {
+		const wave = selectReadyWave(
+			["KEY-2", "KEY-3"],
+			4,
+			["KEY-1"],
+			undefined,
+			new Map([
+				["KEY-1", ["src/shared.ts"]],
+				["KEY-2", ["./src/shared.ts"]],
+				["KEY-3", ["src/independent.ts"]],
+			]),
+		);
+		expect(wave).toEqual({
+			dispatch: ["KEY-3"],
+			queued: ["KEY-2"],
+			heldForOverlap: [
+				{
+					key: "KEY-2",
+					conflictsWith: ["KEY-1"],
+					overlappingPaths: ["src/shared.ts"],
+					reason: "held KEY-2 for file overlap with KEY-1: src/shared.ts",
+				},
+			],
+		});
+	});
+
+	test("reports multiple conflicts and normalized paths when a key overlaps several active keys", () => {
+		const wave = selectReadyWave(["KEY-2", "KEY-3"], 4, ["KEY-1"], undefined, {
+			"KEY-1": ["src\\a.ts"],
+			"KEY-2": ["src/b.ts/"],
+			"KEY-3": ["./src/a.ts", "src/b.ts"],
+		});
+		expect(wave).toEqual({
+			dispatch: ["KEY-2"],
+			queued: ["KEY-3"],
+			heldForOverlap: [
+				{
+					key: "KEY-3",
+					conflictsWith: ["KEY-1", "KEY-2"],
+					overlappingPaths: ["src/a.ts", "src/b.ts"],
+					reason:
+						"held KEY-3 for file overlap with KEY-1, KEY-2: src/a.ts, src/b.ts",
+				},
+			],
+		});
+	});
+
+	test("omits heldForOverlap when planned paths are disjoint or absent", () => {
+		expect(
+			selectReadyWave(["KEY-1", "KEY-2"], 4, [], undefined, {
+				"KEY-1": ["src/a.ts"],
+				"KEY-2": ["src/b.ts"],
+			}),
+		).toEqual({
+			dispatch: ["KEY-1", "KEY-2"],
+			queued: [],
+		});
+		expect(selectReadyWave(["KEY-1", "KEY-2"], 4, [], undefined, {})).toEqual({
+			dispatch: ["KEY-1", "KEY-2"],
+			queued: [],
+		});
+	});
+
+	test("respects maxParallelWorktrees and maxAwaitingReview alongside overlap checks", () => {
+		// Capacity = 2 via maxParallelWorktrees: KEY-1 and KEY-3 fill both slots, KEY-2 held for overlap, KEY-4 queued by cap.
+		expect(
+			selectReadyWave(["KEY-1", "KEY-2", "KEY-3", "KEY-4"], 2, [], undefined, {
+				"KEY-1": ["src/a.ts"],
+				"KEY-2": ["src/a.ts"],
+				"KEY-3": ["src/b.ts"],
+				"KEY-4": ["src/c.ts"],
+			}),
+		).toEqual({
+			dispatch: ["KEY-1", "KEY-3"],
+			queued: ["KEY-2", "KEY-4"],
+			heldForOverlap: [
+				{
+					key: "KEY-2",
+					conflictsWith: ["KEY-1"],
+					overlappingPaths: ["src/a.ts"],
+					reason: "held KEY-2 for file overlap with KEY-1: src/a.ts",
+				},
+			],
+		});
+
+		// Review queue full -> 0 capacity -> heldForReview wins and heldForOverlap is omitted.
+		expect(
+			selectReadyWave(
+				["KEY-1", "KEY-2"],
+				4,
+				[],
+				{ awaiting: 5, maxAwaitingReview: 5 },
+				{
+					"KEY-1": ["src/a.ts"],
+					"KEY-2": ["src/a.ts"],
+				},
+			),
+		).toEqual({
+			dispatch: [],
+			queued: ["KEY-1", "KEY-2"],
+			heldForReview: true,
+		});
+
+		// Review queue has 2 slots (less than worker cap 4), only 2 keys and second overlaps first ->
+		// second is held for overlap, NOT falsely marked heldForReview.
+		expect(
+			selectReadyWave(
+				["KEY-1", "KEY-2"],
+				4,
+				[],
+				{ awaiting: 3, maxAwaitingReview: 5 },
+				{
+					"KEY-1": ["src/a.ts"],
+					"KEY-2": ["src/a.ts"],
+				},
+			),
+		).toEqual({
+			dispatch: ["KEY-1"],
+			queued: ["KEY-2"],
+			heldForOverlap: [
+				{
+					key: "KEY-2",
+					conflictsWith: ["KEY-1"],
+					overlappingPaths: ["src/a.ts"],
+					reason: "held KEY-2 for file overlap with KEY-1: src/a.ts",
+				},
+			],
+		});
+
+		// Review queue has 1 slot, KEY-1 takes it, KEY-2 overlaps KEY-1, KEY-3 is disjoint ->
+		// capacity is full after KEY-1 so KEY-2 and KEY-3 wait for review.
+		expect(
+			selectReadyWave(
+				["KEY-1", "KEY-2", "KEY-3"],
+				4,
+				[],
+				{ awaiting: 4, maxAwaitingReview: 5 },
+				{
+					"KEY-1": ["src/a.ts"],
+					"KEY-2": ["src/a.ts"],
+					"KEY-3": ["src/b.ts"],
+				},
+			),
+		).toEqual({
+			dispatch: ["KEY-1"],
+			queued: ["KEY-2", "KEY-3"],
+			heldForReview: true,
+		});
+	});
 });
 
 describe("the ready-wave command", () => {
@@ -203,4 +393,131 @@ describe("the ready-wave command", () => {
 			expect((await readyWave([JSON.stringify(keys)])).code).toBe(1);
 		},
 	);
+
+	test("accepts --planned-paths inline JSON and holds overlapping keys while dispatching disjoint later keys", async () => {
+		const run = await readyWave(
+			[
+				JSON.stringify(["KEY-1", "KEY-2", "KEY-3"]),
+				"--planned-paths",
+				JSON.stringify({
+					"KEY-1": ["factory/scripts/a.ts"],
+					"KEY-2": ["./factory/scripts/a.ts"],
+					"KEY-3": ["factory/scripts/b.ts"],
+				}),
+			],
+			{ MAX_PARALLEL_WORKTREES: "4" },
+		);
+		expect(run.code).toBe(0);
+		expect(run.stderr).toBe("");
+		expect(JSON.parse(run.stdout)).toEqual({
+			dispatch: ["KEY-1", "KEY-3"],
+			queued: ["KEY-2"],
+			heldForOverlap: [
+				{
+					key: "KEY-2",
+					conflictsWith: ["KEY-1"],
+					overlappingPaths: ["factory/scripts/a.ts"],
+					reason:
+						"held KEY-2 for file overlap with KEY-1: factory/scripts/a.ts",
+				},
+			],
+			maxParallelWorktrees: 4,
+		});
+	});
+
+	test("accepts --planned-paths file and live worker plannedPaths from dispatch.json", async () => {
+		const dir = tempDir();
+		const dispatchPath = join(dir, "dispatch.json");
+		const plannedPath = join(dir, "planned-paths.json");
+		writeFileSync(
+			dispatchPath,
+			JSON.stringify({
+				workers: [
+					{
+						key: "WORK-1",
+						dispatchedAt: "2026-12-18T10:00:00Z",
+						plannedPaths: ["./factory/scripts/config.ts"],
+					},
+					{
+						key: "WORK-9",
+						dispatchedAt: "2026-12-18T09:00:00Z",
+						finishedAt: "2026-12-18T09:30:00Z",
+						plannedPaths: ["factory/scripts/b.ts"],
+					},
+				],
+			}),
+		);
+		writeFileSync(
+			plannedPath,
+			JSON.stringify({
+				"WORK-2": ["factory/scripts/config.ts"],
+				"WORK-3": ["factory/scripts/b.ts"],
+			}),
+		);
+
+		const run = await readyWave(
+			[
+				JSON.stringify(["WORK-2", "WORK-3"]),
+				dispatchPath,
+				"--planned-paths",
+				plannedPath,
+			],
+			{ MAX_PARALLEL_WORKTREES: "4" },
+		);
+		expect(run.code).toBe(0);
+		expect(run.stderr).toBe("");
+		expect(JSON.parse(run.stdout)).toEqual({
+			dispatch: ["WORK-3"],
+			queued: ["WORK-2"],
+			heldForOverlap: [
+				{
+					key: "WORK-2",
+					conflictsWith: ["WORK-1"],
+					overlappingPaths: ["factory/scripts/config.ts"],
+					reason:
+						"held WORK-2 for file overlap with WORK-1: factory/scripts/config.ts",
+				},
+			],
+			maxParallelWorktrees: 4,
+			live: ["WORK-1"],
+		});
+	});
+
+	test("exits 1 when --planned-paths is malformed or missing", async () => {
+		expect(
+			(
+				await readyWave([
+					JSON.stringify(["WORK-1"]),
+					"--planned-paths",
+					"{not-json",
+				])
+			).code,
+		).toBe(1);
+		expect(
+			(await readyWave([JSON.stringify(["WORK-1"]), "--planned-paths"])).code,
+		).toBe(1);
+		expect(
+			(
+				await readyWave([
+					JSON.stringify(["WORK-1"]),
+					"--planned-paths",
+					join(tempDir(), "missing.json"),
+				])
+			).code,
+		).toBe(1);
+	});
+
+	test("auto-fan-out documents planned-path collection, --planned-paths, and Decisions logging", () => {
+		const root = join(import.meta.dir, "..", "..");
+		const fanOut = readFileSync(
+			join(root, "skills/delivery/reference/auto-fan-out.md"),
+			"utf8",
+		);
+		expect(fanOut).toContain('scripts/planned-paths.ts" collect');
+		expect(fanOut).toContain("--planned-paths");
+		expect(fanOut).toContain("heldForOverlap");
+		expect(fanOut).toContain(
+			"held <KEY> for file overlap with <other>: <paths>",
+		);
+	});
 });

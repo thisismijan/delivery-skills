@@ -1,0 +1,10 @@
+{
+  "workItemKey": "LOCAL-12",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/planned-paths.ts",
+    "factory/scripts/config.ts",
+    "factory/scripts/worker-watch.ts",
+    "skills/delivery/reference/auto-fan-out.md"
+  ]
+}
