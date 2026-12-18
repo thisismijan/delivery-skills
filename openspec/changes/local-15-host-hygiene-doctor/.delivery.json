@@ -1,0 +1,11 @@
+{
+  "workItemKey": "LOCAL-15",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "openspec/changes/local-15-host-hygiene-doctor",
+    "factory/scripts/hygiene-audit.ts",
+    "factory/scripts/hygiene-audit.test.ts",
+    "factory/scripts/doctor.ts",
+    "factory/scripts/doctor.test.ts"
+  ]
+}
