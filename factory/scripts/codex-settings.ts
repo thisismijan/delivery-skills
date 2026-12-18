@@ -16,6 +16,77 @@ export function codexHookCommand(factoryRoot: string): string {
 	return `bun ${JSON.stringify(join(factoryRoot, "scripts", "commit-guard.ts"))} --protocol codex`;
 }
 
+export function codexStopHookCommand(factoryRoot: string): string {
+	return `bun ${JSON.stringify(join(factoryRoot, "scripts", "stop-verify.ts"))} --protocol codex`;
+}
+
+export function mergeCodexStopHook(
+	input: unknown,
+	command: string,
+): JsonObject {
+	const settings = structuredClone(record(input));
+	const hooks = settings.hooks === undefined ? {} : record(settings.hooks);
+	settings.hooks = hooks;
+	const stop =
+		hooks.Stop === undefined
+			? []
+			: Array.isArray(hooks.Stop)
+				? structuredClone(hooks.Stop)
+				: (() => {
+						throw new Error("Codex hooks.Stop must be an array");
+					})();
+	hooks.Stop = stop;
+
+	const alreadyPresent = stop.some((entry) => {
+		if (typeof entry !== "object" || entry === null) return false;
+		const nested = (entry as JsonObject).hooks;
+		return (
+			Array.isArray(nested) &&
+			nested.some(
+				(hook) =>
+					typeof hook === "object" &&
+					hook !== null &&
+					(hook as JsonObject).type === "command" &&
+					(hook as JsonObject).command === command,
+			)
+		);
+	});
+	if (!alreadyPresent) {
+		stop.push({ hooks: [{ type: "command", command }] });
+	}
+	return settings;
+}
+
+export function codexHooksContainStopHook(
+	input: unknown,
+	factoryRoot: string,
+): boolean {
+	try {
+		const stop = record(record(input).hooks).Stop;
+		if (!Array.isArray(stop)) return false;
+		const script = join(factoryRoot, "scripts", "stop-verify.ts");
+		return stop.some((entry) => {
+			if (typeof entry !== "object" || entry === null) return false;
+			const nested = (entry as JsonObject).hooks;
+			return (
+				Array.isArray(nested) &&
+				nested.some((hook) => {
+					if (typeof hook !== "object" || hook === null) return false;
+					const { type, command } = hook as JsonObject;
+					return (
+						type === "command" &&
+						typeof command === "string" &&
+						command.includes(script) &&
+						command.includes("--protocol codex")
+					);
+				})
+			);
+		});
+	} catch {
+		return false;
+	}
+}
+
 export function mergeCodexMutationHook(
 	input: unknown,
 	command: string,
@@ -115,7 +186,10 @@ export async function installCodexMutationHook(
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const merged = mergeCodexMutationHook(current, command);
+	const merged = mergeCodexStopHook(
+		mergeCodexMutationHook(current, command),
+		codexStopHookCommand(factoryRoot),
+	);
 	await mkdir(dirname(hooksPath), { recursive: true });
 	try {
 		await copyFile(hooksPath, `${hooksPath}.delivery-backup`);
@@ -131,6 +205,9 @@ export async function installCodexMutationHook(
 	const persisted = JSON.parse(await readFile(hooksPath, "utf8")) as unknown;
 	if (!codexHooksContainGuard(persisted, factoryRoot)) {
 		throw new Error("Codex mutation hook verification failed");
+	}
+	if (!codexHooksContainStopHook(persisted, factoryRoot)) {
+		throw new Error("Codex stop verification hook verification failed");
 	}
 	await writeFile(evidencePath, "verified\n");
 }

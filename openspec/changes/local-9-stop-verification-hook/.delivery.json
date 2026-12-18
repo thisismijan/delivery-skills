@@ -1,0 +1,21 @@
+{
+  "workItemKey": "LOCAL-9",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/stop-verify.ts",
+    "factory/scripts/claude-settings.ts",
+    "factory/scripts/codex-settings.ts",
+    "factory/scripts/cursor-settings.ts",
+    "factory/scripts/adapter-contract.ts",
+    "factory/scripts/runtime-manifest.ts",
+    "adapters/claude-code/settings.json",
+    "adapters/claude-code/adapter.json",
+    "adapters/claude-desktop/settings.json",
+    "adapters/claude-desktop/adapter.json",
+    "adapters/codex/hooks.json",
+    "adapters/codex/adapter.json",
+    "adapters/cursor/hooks.json",
+    "adapters/cursor/adapter.json",
+    "openspec/changes/local-9-stop-verification-hook"
+  ]
+}
