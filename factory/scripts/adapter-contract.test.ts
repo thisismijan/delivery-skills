@@ -334,3 +334,26 @@ test("cursor, claude-code, and codex adapters advertise native usage.read backed
 		});
 	}
 });
+
+test("adapters with stop hooks advertise optional native stop.verify backed by stop-verify.ts", () => {
+	expect(
+		existsSync(join(packRoot, "factory", "scripts", "stop-verify.ts")),
+	).toBe(true);
+	for (const name of [
+		"cursor",
+		"claude-code",
+		"claude-desktop",
+		"codex",
+	] as const) {
+		const raw = JSON.parse(
+			readFileSync(join(adaptersRoot, name, "adapter.json"), "utf8"),
+		) as unknown;
+		expect(validateAdapterManifest(raw, name)).toEqual([]);
+		const runtime = parseRuntimeManifest(adapterRuntimeManifest(raw, name));
+		expect(runtime.capabilities["stop.verify"]).toEqual({
+			available: true,
+			mode: "native",
+			invocation: "scripts/stop-verify.ts",
+		});
+	}
+});

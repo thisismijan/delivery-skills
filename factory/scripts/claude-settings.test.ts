@@ -7,9 +7,12 @@ import {
 	bunOptionsWithPreload,
 	claudeSettingsCarryPreload,
 	claudeSettingsContainGuard,
+	claudeSettingsContainStopHook,
+	claudeStopHookCommand,
 	installClaudeMutationHook,
 	mergeClaudeAgentSummaryPreload,
 	mergeClaudeMutationHook,
+	mergeClaudeStopHook,
 	removeClaudeAgentSummaryPreload,
 } from "./claude-settings";
 
@@ -353,4 +356,64 @@ test("drops an env block that held only the preload and leaves unrelated setting
 		removeClaudeAgentSummaryPreload({ env: { BUN_OPTIONS: 3 } }, script)
 			.changed,
 	).toBe(false);
+});
+
+test("merges the stop-verification hook idempotently without disturbing PreToolUse or unrelated Stop hooks", () => {
+	const factory = "/skills/_factory";
+	const command = claudeStopHookCommand(factory);
+	const merged = mergeClaudeStopHook(
+		{
+			hooks: {
+				PreToolUse: [
+					{
+						matcher: "Bash",
+						hooks: [{ type: "command", command: "existing-guard" }],
+					},
+				],
+				Stop: [{ hooks: [{ type: "command", command: "other-stop.sh" }] }],
+			},
+		},
+		command,
+	);
+	expect(claudeSettingsContainStopHook(merged, factory)).toBe(true);
+	expect(JSON.stringify(merged)).toContain("existing-guard");
+	expect(JSON.stringify(merged)).toContain("other-stop.sh");
+	expect(mergeClaudeStopHook(merged, command)).toEqual(merged);
+	expect(
+		claudeSettingsContainStopHook({ hooks: { PreToolUse: [] } }, factory),
+	).toBe(false);
+});
+
+test("installClaudeMutationHook writes both PreToolUse guard and Stop verification hook", async () => {
+	const root = await mkdtemp(join(tmpdir(), "claude-settings-stop-"));
+	try {
+		const settings = join(root, "settings.json");
+		const factory = join(root, "factory");
+		await mkdir(factory, { recursive: true });
+		await installClaudeMutationHook(settings, factory, join(root, "evidence"));
+		const persisted = JSON.parse(await readFile(settings, "utf8")) as unknown;
+		expect(claudeSettingsContainGuard(persisted, factory)).toBe(true);
+		expect(claudeSettingsContainStopHook(persisted, factory)).toBe(true);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("shipped Claude Code and Claude Desktop templates wire Stop verification", () => {
+	for (const adapter of ["claude-code", "claude-desktop"] as const) {
+		const template = JSON.parse(
+			readFileSync(
+				join(import.meta.dir, "..", "..", "adapters", adapter, "settings.json"),
+				"utf8",
+			),
+		) as {
+			hooks: {
+				Stop: Array<{ hooks: Array<{ type: string; command: string }> }>;
+			};
+		};
+		expect(template.hooks.Stop[0]?.hooks[0]).toEqual({
+			type: "command",
+			command: 'bun "$DELIVERY_FACTORY_ROOT/scripts/stop-verify.ts"',
+		});
+	}
 });

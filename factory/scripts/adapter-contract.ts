@@ -17,7 +17,10 @@ export const ADAPTER_CAPABILITY_IDS = [
 	"usage.read",
 ] as const;
 
-export const OPTIONAL_ADAPTER_CAPABILITY_IDS = ["worker.dispatch"] as const;
+export const OPTIONAL_ADAPTER_CAPABILITY_IDS = [
+	"worker.dispatch",
+	"stop.verify",
+] as const;
 
 export type AdapterCapabilityId =
 	| (typeof ADAPTER_CAPABILITY_IDS)[number]
