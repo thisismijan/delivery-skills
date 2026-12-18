@@ -5,9 +5,9 @@ evidence-backed retro lessons into an isolated candidate, proves the candidate
 against the current skill, and installs it only after the operator approves that
 exact candidate.
 
-This workflow may change only the delivery skill, its bundled workflows, and its
-contract tests. Improvements to this delivery pack, factory skills, target repositories,
-review skills, CI, or the tracker remain ordinary tickets or merge requests.
+This workflow may change only the delivery skill, its workflows, and its
+contract tests. Changes to factory skills, target repos, review skills, CI, or
+the tracker remain ordinary tickets or MRs.
 
 ## Inputs
 
@@ -43,11 +43,10 @@ relative to that state root. Nothing is written beside the installed skill.
   skill/               # complete rollback copy
 ```
 
-Candidate id: `improve-<yyyymmdd>-<short-class-slug>`. If it exists, add `-2`,
-`-3`, and so on. After the checkpoint, the candidate's `skill/`, `patch.diff`,
-and `scorecard.md` are immutable. Status transitions are appended to
-`manifest.md`; existing lines are never edited. Version folders are fully
-immutable. Never overwrite a candidate or version.
+Candidate id: `improve-<yyyymmdd>-<short-class-slug>` (append `-2`, `-3`, ...
+if taken). After the checkpoint, `skill/`, `patch.diff`, and `scorecard.md` are
+immutable; append status transitions to `manifest.md` without editing prior
+lines. Version folders are immutable; never overwrite a candidate or version.
 
 The manifest records:
 
@@ -61,8 +60,8 @@ The manifest records:
   `failed`;
 - installation or rejection decision when terminal.
 
-Do not copy transcripts, ticket bodies, MR discussions, secrets, personal data,
-or product source into these folders. Link sanitized evidence.
+Do not copy transcripts, secrets, personal data, or product source here; link
+sanitized evidence.
 
 ## Status
 
@@ -128,10 +127,9 @@ Compute the baseline hash. Run the live contract suite:
 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test <skill>/checks/delivery-specs.test.ts
 ```
 
-It runs in place from the installed skill as well as from a checkout. In an
-install, the groups that need checkout-only files (`README.md`, `factory/`,
-`adapters/`) are skipped with that reason; every other test runs against the
-installed `_factory/`.
+It runs from an install or checkout. In an install, checkout-only groups
+(`README.md`, `factory/`, `adapters/`) are skipped; all other tests run against
+`_factory/`.
 
 If it is not green, stop. Self-improvement never builds on an unproved baseline.
 
@@ -207,6 +205,11 @@ candidate-versus-baseline decision still applies. The manifest records the
 ablation tree path and lists each removed or shortened section or file before
 evaluation (`prepareCandidate` in `factory/scripts/improve-intake.ts`). An
 ablation never drops a recovery table, constitution check, or approval gate.
+
+When `.delivery/routing/model-inventory.json` records a default model-tier
+upgrade, run `bun "${FACTORY_ROOT}/scripts/skill-quality.ts" hygiene <repoRoot>`
+(advisory) to spot duplicated or rationale-free uppercase imperatives, and use
+this ablation arm to evaluate prose reductions without weakening safety floors.
 
 Write `paired-plan.json` as version 2 with the shared model and timeout;
 paths to the task fixture, environment description, allowed context, tool contract, output
@@ -304,15 +307,12 @@ corrected so cross-run comparisons separate agent changes from eval-set edits.
 If either arm sets `groundTruthVersion`, or if `evalCases` is provided, every
 arm must carry a matching `groundTruthVersion`; a mismatch or missing version
 fails closed with `groundTruthVersion mismatch` or `missing groundTruthVersion`.
-Plans and evidence that omit both `groundTruthVersion` and `evalCases` remain
-valid under the existing rules.
+Omitting both `groundTruthVersion` and `evalCases` remains valid.
 
 ### 4. Adversarial evaluation
 
-Use a bounded, read-only evaluation phase. In the runtime, run three fresh subagents
-in parallel. In the runtime, a dynamic workflow may run the equivalent phase
-when that runtime is enabled. The candidate must not depend on the runtime:
-subagents remain the portable path.
+Use a bounded, read-only evaluation phase: run three fresh subagents
+in parallel (the portable path; a runtime may use an equivalent dynamic phase).
 
 Give every evaluator the same immutable brief: evidence, baseline hash,
 candidate patch, tests, output schema, and no author reasoning. Require
@@ -352,11 +352,9 @@ Write `patch.diff`, `manifest.md`, and `scorecard.md`. Show:
 - adversarial verdict;
 - rollback plan.
 
-When apply, reject, or leave pending are all viable, first follow
-`SKILL.md`'s **Human decision brief**. Compare the candidate's actual behavioral
-and operational consequences, relevant DSA and system-design implications,
-reversibility, and the evidence that would change the recommendation. A failed
-evaluation is not a viable install option.
+When all three options are viable, follow `SKILL.md`'s **Human decision brief**:
+compare behavioral, operational, DSA/design, and reversibility impacts, and what
+evidence would change the recommendation. A failed evaluation is not viable.
 
 Ask exactly:
 
