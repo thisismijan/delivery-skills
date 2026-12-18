@@ -188,6 +188,25 @@ describe("runtime manifest validation", () => {
 		);
 	});
 
+	test("accepts optional stop.verify capability without requiring a remote provider", () => {
+		const runtime = parseRuntimeManifest({
+			version: 1,
+			capabilities: {
+				"stop.verify": {
+					available: true,
+					mode: "native",
+					invocation: "scripts/stop-verify.ts",
+				},
+			},
+		});
+		expect(runtime.capabilities["stop.verify"]).toEqual({
+			available: true,
+			mode: "native",
+			invocation: "scripts/stop-verify.ts",
+		});
+		expect(missingCapability("stop.verify").remedy).toMatch(/stop\.verify/i);
+	});
+
 	test("builds a complete fail-closed default", () => {
 		const runtime = defaultRuntimeManifest();
 		expect(Object.keys(runtime.capabilities).sort()).toEqual([

@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	cursorHookCommand,
 	cursorHooksContainGuard,
+	cursorHooksContainStopHook,
+	cursorStopHookCommand,
 	installCursorMutationHook,
 	mergeCursorMutationHook,
+	mergeCursorStopHook,
 } from "./cursor-settings";
 
 test("merges the denial hook without replacing unrelated hooks", () => {
@@ -114,10 +118,55 @@ test("reinstall repairs an existing guard entry that lacks failClosed", async ()
 			hooks: Record<string, unknown[]>;
 		};
 		expect(cursorHooksContainGuard(persisted, factory)).toBe(true);
-		for (const entries of Object.values(persisted.hooks)) {
-			expect(entries).toEqual([{ command, failClosed: true }]);
+		expect(cursorHooksContainStopHook(persisted, factory)).toBe(true);
+		for (const event of [
+			"beforeShellExecution",
+			"beforeMCPExecution",
+			"preToolUse",
+		]) {
+			expect(persisted.hooks[event]).toEqual([{ command, failClosed: true }]);
 		}
+		expect(persisted.hooks.stop).toEqual([
+			{ command: cursorStopHookCommand(factory) },
+		]);
 	} finally {
 		await rm(root, { recursive: true, force: true });
 	}
+});
+
+test("merges the Cursor stop-verification hook idempotently and shipped template wires stop", () => {
+	const factory = "/skills/_factory";
+	const command = cursorStopHookCommand(factory);
+	const merged = mergeCursorStopHook(
+		{
+			version: 1,
+			hooks: {
+				stop: [{ command: "existing-stop.sh" }],
+			},
+		},
+		command,
+	);
+	expect(cursorHooksContainStopHook(merged, factory)).toBe(true);
+	expect(JSON.stringify(merged)).toContain("existing-stop.sh");
+	expect(mergeCursorStopHook(merged, command)).toEqual(merged);
+	expect(cursorHooksContainStopHook({ version: 1, hooks: {} }, factory)).toBe(
+		false,
+	);
+
+	const template = JSON.parse(
+		readFileSync(
+			join(import.meta.dir, "..", "..", "adapters", "cursor", "hooks.json"),
+			"utf8",
+		),
+	) as {
+		hooks: {
+			stop: Array<{ command: string }>;
+		};
+	};
+	expect(template.hooks.stop).toEqual([
+		{
+			command:
+				'bun "$DELIVERY_FACTORY_ROOT/scripts/stop-verify.ts" --protocol cursor',
+		},
+	]);
 });

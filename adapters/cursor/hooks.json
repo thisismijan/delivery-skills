@@ -18,6 +18,11 @@
         "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\" --protocol cursor",
         "failClosed": true
       }
+    ],
+    "stop": [
+      {
+        "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/stop-verify.ts\" --protocol cursor"
+      }
     ]
   }
 }

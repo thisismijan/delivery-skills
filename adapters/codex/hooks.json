@@ -28,6 +28,16 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/stop-verify.ts\" --protocol codex"
+          }
+        ]
+      }
     ]
   }
 }
