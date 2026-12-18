@@ -45,7 +45,7 @@ test("merges the mutation hook without replacing unrelated settings", () => {
 		JSON.stringify(mergeClaudeMutationHook(merged, command)).match(
 			/commit-guard\.ts/g,
 		),
-	).toHaveLength(2);
+	).toHaveLength(3);
 });
 
 test("installs atomically, backs up, and records verified evidence", async () => {
@@ -160,7 +160,11 @@ test("the mutation hook also guards MCP tool calls, idempotently", () => {
 			PreToolUse: Array<{ matcher: string; hooks: Array<{ command: string }> }>;
 		}
 	).PreToolUse;
-	expect(entries.map((entry) => entry.matcher)).toEqual(["Bash", "mcp__.*"]);
+	expect(entries.map((entry) => entry.matcher)).toEqual([
+		"Bash",
+		"mcp__.*",
+		"Edit|Write|MultiEdit|NotebookEdit",
+	]);
 	for (const entry of entries) {
 		expect(entry.hooks.map((hook) => hook.command)).toEqual([command]);
 	}
@@ -184,6 +188,7 @@ test("the shipped Claude template guards Bash and MCP tool calls", () => {
 	expect(template.hooks.PreToolUse.map((entry) => entry.matcher)).toEqual([
 		"Bash",
 		"mcp__.*",
+		"Edit|Write|MultiEdit|NotebookEdit",
 	]);
 });
 
@@ -269,7 +274,7 @@ test("verification requires the guard on both Bash and MCP matchers", async () =
 		const persisted = JSON.parse(await readFile(settings, "utf8")) as unknown;
 		expect(claudeSettingsContainGuard(persisted, realFactory)).toBe(true);
 		expect(JSON.stringify(persisted).match(/commit-guard\.ts/g)).toHaveLength(
-			2,
+			3,
 		);
 	} finally {
 		await rm(root, { recursive: true, force: true });

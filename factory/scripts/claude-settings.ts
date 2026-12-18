@@ -5,7 +5,11 @@ export const AGENT_SUMMARY_PRELOAD_RELATIVE = "host/no-agent-summary.js";
 
 type JsonObject = Record<string, unknown>;
 
-const GUARDED_MATCHERS = ["Bash", "mcp__.*"] as const;
+const GUARDED_MATCHERS = [
+	"Bash",
+	"mcp__.*",
+	"Edit|Write|MultiEdit|NotebookEdit",
+] as const;
 
 function preloadFlag(scriptPath: string): string {
 	return `--preload ${scriptPath.replace(/([\s"'\\])/g, "\\$1")}`;

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 
 type JsonObject = Record<string, unknown>;
 
-const GUARDED_MATCHERS = ["Bash", "mcp__.*"] as const;
+const GUARDED_MATCHERS = ["Bash", "mcp__.*", "Edit|Write|apply_patch"] as const;
 
 function record(value: unknown): JsonObject {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {

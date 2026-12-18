@@ -18,6 +18,15 @@
             "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\" --protocol codex"
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts\" --protocol codex"
+          }
+        ]
       }
     ]
   }

@@ -1481,6 +1481,7 @@ describe("portable mutation boundaries", () => {
 		expect(hooks.hooks.PreToolUse.map((entry) => entry.matcher)).toEqual([
 			"Bash",
 			"mcp__.*",
+			"Edit|Write|apply_patch",
 		]);
 		expect(hooks.hooks.PreToolUse[0]?.hooks[0]?.command).toBe(
 			'bun "$DELIVERY_FACTORY_ROOT/scripts/commit-guard.ts" --protocol codex',

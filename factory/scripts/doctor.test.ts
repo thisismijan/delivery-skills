@@ -457,7 +457,13 @@ test("the Claude mutation guard is setup until both Bash and MCP entries are liv
 		await writeFile(
 			settings,
 			JSON.stringify({
-				hooks: { PreToolUse: [entry("Bash"), entry("mcp__.*")] },
+				hooks: {
+					PreToolUse: [
+						entry("Bash"),
+						entry("mcp__.*"),
+						entry("Edit|Write|MultiEdit|NotebookEdit"),
+					],
+				},
 			}),
 		);
 		expect(
@@ -505,7 +511,13 @@ test("the Codex mutation guard is setup until both Bash and MCP entries are live
 		await writeFile(
 			hooks,
 			JSON.stringify({
-				hooks: { PreToolUse: [entry("Bash"), entry("mcp__.*")] },
+				hooks: {
+					PreToolUse: [
+						entry("Bash"),
+						entry("mcp__.*"),
+						entry("Edit|Write|apply_patch"),
+					],
+				},
 			}),
 		);
 		expect(
