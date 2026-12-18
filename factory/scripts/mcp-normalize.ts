@@ -565,7 +565,8 @@ function recentMergedResult(
 	];
 	const hasList =
 		Array.isArray(unwrapped) ||
-		(isRecord(unwrapped) && listKeys.some((key) => Array.isArray(unwrapped[key])));
+		(isRecord(unwrapped) &&
+			listKeys.some((key) => Array.isArray(unwrapped[key])));
 	if (!hasList) {
 		throw new Error(
 			"Session tool output did not contain a merged-changes listing.",
@@ -584,7 +585,9 @@ function recentMergedResult(
 			asIdentifier(value.number);
 		const title = asString(value.title);
 		const url =
-			asString(value.web_url) ?? asString(value.html_url) ?? asString(value.url);
+			asString(value.web_url) ??
+			asString(value.html_url) ??
+			asString(value.url);
 		if (!ref || !title || !url) continue;
 		const labels = extractLabels(value.labels);
 		const description = asString(value.description) ?? asString(value.body);
@@ -595,8 +598,7 @@ function recentMergedResult(
 			...(description !== undefined ? { description } : {}),
 			url,
 			mergedAt,
-			isRevert:
-				asBoolean(value.isRevert) ?? isRevertMetadata(title, labels),
+			isRevert: asBoolean(value.isRevert) ?? isRevertMetadata(title, labels),
 			labels,
 			notes: extractMergedNotes(rawNotes),
 		});
