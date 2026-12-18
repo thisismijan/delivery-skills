@@ -11,9 +11,12 @@ import {
 	ForgeFiles,
 	ForgePipeline,
 	ForgeReceipt,
+	ForgeRecentMergedResult,
 	PROVIDER_NATIVE_FORGE_PATTERN,
 	PROVIDER_NATIVE_FORGE_REGEX_SOURCE,
 	PublishForgeNoteInput,
+	RecentMergedForgeChangesInput,
+	normalizeForgeSessionResult,
 	parseForgeCliArgs,
 	parseForgeOperationInput,
 	parseForgeOperationResult,
@@ -161,6 +164,7 @@ test("normalized operations exclude merge, close, and thread resolution", () => 
 		"land",
 		"failures",
 		"retry",
+		"recent-merged",
 	]);
 	for (const operation of ["merge", "close", "delete", "approve", "resolve"]) {
 		expect(FORGE_OPERATIONS).not.toContain(operation);
@@ -958,4 +962,128 @@ test("PROVIDER_NATIVE_FORGE_PATTERN matches provider-native helpers and ignores 
 		expect(PROVIDER_NATIVE_FORGE_PATTERN.test(safe), safe).toBe(false);
 		expect(pattern.test(safe), safe).toBe(false);
 	}
+});
+
+test("recent-merged is strictly read-only, defaults limit to 50, caps at 100, and validates normalized records", async () => {
+	expect(RecentMergedForgeChangesInput.parse({})).toEqual({ limit: 50 });
+	expect(RecentMergedForgeChangesInput.parse({ limit: 25 })).toEqual({
+		limit: 25,
+	});
+	expect(RecentMergedForgeChangesInput.parse({ limit: 100 })).toEqual({
+		limit: 100,
+	});
+	expect(() => RecentMergedForgeChangesInput.parse({ limit: 0 })).toThrow();
+	expect(() => RecentMergedForgeChangesInput.parse({ limit: 101 })).toThrow();
+	expect(() => RecentMergedForgeChangesInput.parse({ limit: -5 })).toThrow();
+	expect(() => RecentMergedForgeChangesInput.parse({ limit: 12.5 })).toThrow();
+
+	const valid = ForgeRecentMergedResult.parse({
+		version: 1,
+		provider: "sample-forge",
+		changes: [
+			{
+				ref: "101",
+				title: 'Revert "feat(auth): refresh token rotation"',
+				url: "https://example.invalid/changes/101",
+				mergedAt: "2026-12-17T10:00:00.000Z",
+				isRevert: true,
+				labels: ["revert"],
+				notes: [
+					{
+						author: "alice",
+						body: "Missing null check when session is expired.",
+						createdAt: "2026-12-17T09:30:00.000Z",
+					},
+				],
+			},
+		],
+	});
+	expect(valid.changes).toHaveLength(1);
+
+	await withRoot(async (root) => {
+		const { executable, log } = await recordingAdapter(
+			root,
+			"recent-merged",
+			JSON.stringify(valid),
+		);
+		const result = await runForgeOperation({
+			operation: "recent-merged",
+			repositoryRoot: root,
+			runtime: runtime({ forge: `exec:${executable}` }),
+			input: {},
+		});
+		expect(result).toEqual(valid);
+		const recorded = JSON.parse(await Bun.file(log).text()) as {
+			argv: string[];
+			stdin: string;
+		};
+		expect(recorded.argv).toEqual(["recent-merged"]);
+		expect(JSON.parse(recorded.stdin)).toMatchObject({
+			version: 1,
+			provider: "sample-forge",
+			input: { limit: 50 },
+		});
+	});
+
+	const normalized = normalizeForgeSessionResult({
+		operation: "recent-merged",
+		provider: "gitlab",
+		raw: [
+			{
+				iid: 77,
+				title: "Revert: fix cache invalidation",
+				web_url: "https://gitlab.example/acme/app/-/merge_requests/77",
+				merged_at: "2026-12-16T12:00:00.000Z",
+				labels: ["bug", "revert"],
+				notes: [
+					{
+						author: { username: "bob" },
+						body: "Add null check on cache miss.",
+						created_at: "2026-12-16T11:30:00.000Z",
+					},
+				],
+			},
+		],
+		input: { limit: 10 },
+	});
+	expect(ForgeRecentMergedResult.parse(normalized)).toMatchObject({
+		version: 1,
+		provider: "gitlab",
+		changes: [
+			{
+				ref: "77",
+				isRevert: true,
+				labels: ["bug", "revert"],
+				notes: [{ author: "bob", body: "Add null check on cache miss." }],
+			},
+		],
+	});
+
+	expect(() =>
+		normalizeForgeSessionResult({
+			operation: "recent-merged",
+			provider: "gitlab",
+			raw: { error: "upstream timeout" },
+		}),
+	).toThrow(/merged-changes listing/i);
+
+	await withRoot(async (root) => {
+		const { executable } = await recordingAdapter(
+			root,
+			"recent-merged-plan",
+			JSON.stringify(valid),
+		);
+		expect(
+			await planForgeOperation({
+				operation: "recent-merged",
+				repositoryRoot: root,
+				runtime: runtime({ forge: `exec:${executable}` }),
+				input: { limit: 25 },
+			}),
+		).toEqual({
+			transport: "adapter",
+			provider: "sample-forge",
+			operation: "recent-merged",
+		});
+	});
 });

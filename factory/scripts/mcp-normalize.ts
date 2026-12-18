@@ -492,6 +492,128 @@ function requestedString(input: unknown, key: string): string | undefined {
 	return asString(input[key]);
 }
 
+function requestedNumber(input: unknown, key: string): number | undefined {
+	if (!isRecord(input)) return undefined;
+	return asNumber(input[key]);
+}
+
+function isRevertMetadata(title: string, labels: readonly string[]): boolean {
+	if (
+		/^\s*(?:revert(?:\s*[:("'-]|\s+branch\b|\s+merge\b|\s+pr\b|\s+mr\b|\s+#|\s+!|\s+["'])|rollback\b|back\s*out\b)/i.test(
+			title,
+		) ||
+		/\brevert\s+["'`]/i.test(title)
+	) {
+		return true;
+	}
+	return labels.some((label) => /^(?:revert|rollback)$/i.test(label.trim()));
+}
+
+function extractLabels(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	const labels: string[] = [];
+	for (const entry of raw) {
+		if (typeof entry === "string" && entry.trim()) {
+			labels.push(entry.trim());
+		} else if (isRecord(entry)) {
+			const name = asString(entry.name);
+			if (name) labels.push(name);
+		}
+	}
+	return labels;
+}
+
+function extractMergedNotes(raw: unknown): Array<{
+	author: string;
+	body: string;
+	createdAt?: string;
+}> {
+	if (!Array.isArray(raw)) return [];
+	const notes: Array<{ author: string; body: string; createdAt?: string }> = [];
+	for (const entry of raw) {
+		if (!isRecord(entry)) continue;
+		if (Array.isArray(entry.notes)) {
+			notes.push(...extractMergedNotes(entry.notes));
+			continue;
+		}
+		if (asBoolean(entry.system) === true) continue;
+		const body = asString(entry.body) ?? asString(entry.note) ?? "";
+		const createdAt = asString(entry.createdAt) ?? asString(entry.created_at);
+		notes.push({
+			author: authorOf(entry.author ?? entry.user),
+			body,
+			...(createdAt && !Number.isNaN(Date.parse(createdAt))
+				? { createdAt }
+				: {}),
+		});
+	}
+	return notes;
+}
+
+function recentMergedResult(
+	provider: string,
+	raw: unknown,
+	limit?: number,
+): Record<string, unknown> {
+	const unwrapped = unwrap(raw);
+	const listKeys = [
+		"changes",
+		"merge_requests",
+		"pull_requests",
+		"items",
+		"issues",
+	];
+	const hasList =
+		Array.isArray(unwrapped) ||
+		(isRecord(unwrapped) && listKeys.some((key) => Array.isArray(unwrapped[key])));
+	if (!hasList) {
+		throw new Error(
+			"Session tool output did not contain a merged-changes listing.",
+		);
+	}
+	const entries = listOf(unwrapped, listKeys);
+	const changes: Array<Record<string, unknown>> = [];
+	for (const entry of entries) {
+		const value = unwrap(entry);
+		if (!isRecord(value)) continue;
+		const mergedAt = asString(value.mergedAt) ?? asString(value.merged_at);
+		if (!mergedAt || Number.isNaN(Date.parse(mergedAt))) continue;
+		const ref =
+			asIdentifier(value.ref) ??
+			asIdentifier(value.iid) ??
+			asIdentifier(value.number);
+		const title = asString(value.title);
+		const url =
+			asString(value.web_url) ?? asString(value.html_url) ?? asString(value.url);
+		if (!ref || !title || !url) continue;
+		const labels = extractLabels(value.labels);
+		const description = asString(value.description) ?? asString(value.body);
+		const rawNotes = value.notes ?? value.comments ?? value.discussions;
+		changes.push({
+			ref,
+			title,
+			...(description !== undefined ? { description } : {}),
+			url,
+			mergedAt,
+			isRevert:
+				asBoolean(value.isRevert) ?? isRevertMetadata(title, labels),
+			labels,
+			notes: extractMergedNotes(rawNotes),
+		});
+	}
+	changes.sort(
+		(left, right) =>
+			Date.parse(String(right.mergedAt)) - Date.parse(String(left.mergedAt)),
+	);
+	const capped =
+		limit !== undefined && limit > 0 ? changes.slice(0, limit) : changes;
+	return {
+		version: 1,
+		provider,
+		changes: capped,
+	};
+}
+
 export function mapMcpForgeResult(options: {
 	provider: string;
 	operation: ForgeOperation;
@@ -522,6 +644,12 @@ export function mapMcpForgeResult(options: {
 					"issues",
 				]).map((entry) => forgeChange(options.provider, entry)),
 			};
+		case "recent-merged":
+			return recentMergedResult(
+				options.provider,
+				options.raw,
+				requestedNumber(options.input, "limit"),
+			);
 		case "read":
 			return forgeChange(options.provider, options.raw);
 		case "pipeline":

@@ -92,9 +92,9 @@ the inventory again and plan again.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`,
 `discussions`, `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`,
-`land`, `failures`, and `retry`. `land` runs only through the executable
-adapter, never through session tools. For `headRevision` binding, approval
-flags, and full transport rules, read `$FACTORY_ROOT/reference/provider-transport.md`.
+`land`, `failures`, `retry`, `recent-merged`. `land` runs only through the executable
+adapter, never through session tools. For `headRevision`, approval, and
+transport rules, read `$FACTORY_ROOT/reference/provider-transport.md`.
 When a stage fans out review lenses, read `$FACTORY_ROOT/reference/review-fanout.md` first.
 
 ## Text for people

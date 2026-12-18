@@ -47,6 +47,7 @@ export const GITHUB_FORGE_OPERATIONS = [
 	"note",
 	"reply",
 	"land",
+	"recent-merged",
 ] as const;
 export type GitHubForgeOperation = (typeof GITHUB_FORGE_OPERATIONS)[number];
 
@@ -1049,6 +1050,153 @@ async function handleReply(
 	});
 }
 
+const RECENT_MERGED_DEFAULT_LIMIT = 50;
+const RECENT_MERGED_MAX_LIMIT = 100;
+
+function parseRecentMergedLimit(raw: unknown): number {
+	if (raw === undefined) return RECENT_MERGED_DEFAULT_LIMIT;
+	if (
+		typeof raw !== "number" ||
+		!Number.isSafeInteger(raw) ||
+		raw < 1
+	) {
+		fail("recent-merged limit must be a positive integer.");
+	}
+	return Math.min(raw, RECENT_MERGED_MAX_LIMIT);
+}
+
+function isRevertChangeRecord(
+	title: string,
+	labels: readonly string[],
+): boolean {
+	if (
+		/^\s*(?:revert(?:\s*[:("'-]|\s+branch\b|\s+merge\b|\s+pr\b|\s+mr\b|\s+#|\s+!|\s+["'])|rollback\b|back\s*out\b)/i.test(
+			title,
+		) ||
+		/\brevert\s+["'`]/i.test(title)
+	) {
+		return true;
+	}
+	return labels.some((label) => /^(?:revert|rollback)$/i.test(label.trim()));
+}
+
+function extractLabels(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	const labels: string[] = [];
+	for (const entry of raw) {
+		if (typeof entry === "string" && entry.trim()) {
+			labels.push(entry.trim());
+		} else if (isRecord(entry)) {
+			const name = asString(entry.name)?.trim();
+			if (name) labels.push(name);
+		}
+	}
+	return labels;
+}
+
+function safeNoteAuthor(raw: unknown): string {
+	try {
+		return authorName(raw);
+	} catch {
+		return "ghost";
+	}
+}
+
+function normalizeRecentMergedNotes(
+	issueComments: unknown[],
+	reviewComments: unknown[],
+): Array<Record<string, unknown>> {
+	const notes: Array<Record<string, unknown>> = [];
+	for (const entry of [...issueComments, ...reviewComments]) {
+		if (!isRecord(entry)) fail("GitHub discussion note is malformed.");
+		const createdAt = timestamp(entry.created_at);
+		notes.push({
+			author: safeNoteAuthor(entry.user),
+			body: asString(entry.body) ?? "",
+			...(createdAt ? { createdAt } : {}),
+		});
+	}
+	return notes.sort((left, right) => {
+		const leftTime = asString(left.createdAt) ?? "";
+		const rightTime = asString(right.createdAt) ?? "";
+		return leftTime.localeCompare(rightTime);
+	});
+}
+
+async function handleRecentMerged(
+	envelope: unknown,
+	deps: GitHubDeps,
+): Promise<unknown> {
+	const { input, target, token } = await withGitHubContext(envelope, deps);
+	const limit = parseRecentMergedLimit(input.limit);
+	const perPage = deps.perPage ?? 100;
+	const maxPages = deps.maxPages ?? 50;
+	const mergedRaw: Record<string, unknown>[] = [];
+	for (let page = 1; page <= maxPages && mergedRaw.length < limit; page += 1) {
+		const body = await githubGet(
+			deps,
+			token,
+			withQuery(repoUrl(target, "/pulls"), {
+				state: "closed",
+				sort: "updated",
+				direction: "desc",
+				per_page: String(perPage),
+				page: String(page),
+			}),
+		);
+		if (!Array.isArray(body)) {
+			fail("GitHub listing was not an array.");
+		}
+		for (const entry of body) {
+			if (!isRecord(entry)) fail("GitHub pull request is malformed.");
+			if (!timestamp(entry.merged_at)) continue;
+			mergedRaw.push(entry);
+			if (mergedRaw.length >= limit) break;
+		}
+		if (body.length < perPage) break;
+	}
+	mergedRaw.sort(
+		(left, right) =>
+			Date.parse(String(right.merged_at)) - Date.parse(String(left.merged_at)),
+	);
+	const selected = mergedRaw.slice(0, limit);
+	const changes: Record<string, unknown>[] = [];
+	for (const entry of selected) {
+		const number = numericId(entry.number);
+		if (!number) fail("GitHub change is missing a pull request number.");
+		const title = requiredString(entry, "title");
+		const url = requiredString(entry, "html_url");
+		const mergedAt = timestamp(entry.merged_at);
+		if (!mergedAt) fail("GitHub merged change is missing merged_at.");
+		const labels = extractLabels(entry.labels);
+		const issueComments = await githubPaged(
+			deps,
+			token,
+			repoUrl(target, `/issues/${number}/comments`),
+		);
+		const reviewComments = await githubPaged(
+			deps,
+			token,
+			repoUrl(target, `/pulls/${number}/comments`),
+		);
+		changes.push({
+			ref: number,
+			title,
+			description: asString(entry.body) ?? "",
+			url,
+			mergedAt,
+			isRevert: isRevertChangeRecord(title, labels),
+			labels,
+			notes: normalizeRecentMergedNotes(issueComments, reviewComments),
+		});
+	}
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		changes,
+	};
+}
+
 export async function runGitHubForge(
 	operation: string,
 	envelope: unknown,
@@ -1091,6 +1239,8 @@ export async function runGitHubForge(
 			return handleNote(envelope, deps);
 		case "reply":
 			return handleReply(envelope, deps);
+		case "recent-merged":
+			return handleRecentMerged(envelope, deps);
 	}
 }
 
@@ -1104,7 +1254,7 @@ export async function handleGitHubForgeCli(options: {
 	const operation = options.argv[0];
 	if (!operation) {
 		options.stderr(
-			"usage: github-forge <find|read|pipeline|files|diff|commits|discussions|anchors|approvals|create|set-draft|note|reply|land>\n",
+			`usage: github-forge <${GITHUB_FORGE_OPERATIONS.join("|")}>\n`,
 		);
 		return 2;
 	}
