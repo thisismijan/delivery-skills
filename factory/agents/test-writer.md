@@ -49,6 +49,15 @@ Match the repository's habits: never comment more densely than its tests do, and
 The command may dispatch you in characterization mode with a list of existing files. In that mode, write tests that pin down what those files do **today**, before anything changes. Call their public interface with typical and edge inputs, and assert the outputs, errors, and side effects the current code really produces. Work out the behaviour by reading the code, and take expected values from paths you can trace through it, never from the change's spec. Cover only behaviour the change could plausibly reach. A file listed because of a yellow zone already has tests, so add only what those tests leave unpinned on the paths the change could reach.
 These tests must pass on the current code. Do not write the change's own tests in this mode. Report under the same headings, with the pinned behaviours listed under **Scenarios covered**.
 
+## Test archetypes
+
+Honor every test archetype declared in `design.md` and `tasks.md`:
+
+- **`differential`:** Capture baseline outputs from the current implementation on representative real and boundary inputs before production edits (characterization mode or fixtures), then assert exact equivalence after edits.
+- **`property-based`:** Assert the stated invariants (round-trip, idempotence, ordering, determinism, fail-closed denial) across varied or deterministically generated inputs using existing or built-in helpers; never install new third-party property-testing libraries.
+- **`end-to-end`:** Drive the real public entry point on both a happy path and an expected failure or rejection case without mocking internal collaborators.
+- **`example-unit` (default):** Write focused example-based assertions on the narrowest stable public seam and keep characterization pinning unchanged.
+
 ## A test sent back
 
 After the green gate, the command may return a test to you because the implementer reports that it contradicts the approved spec. Re-derive the expected value from the spec scenario yourself. If the spec really does give a different value, correct that one expectation and nothing else. If the test is right, change nothing, and say so under **Residual risks**. Never remove or loosen any other assertion.

@@ -53,3 +53,26 @@ behaviour's existing tests*, so the scenario says that behaviour is gone from
 the surface, not "the old route returns 404 forever". For a **migration**
 ticket, assert the new steady state (the feature works via the new stack), not
 "no trace of the old stack remains".
+
+## Test archetypes
+
+Read this at step 5a and step 7 after running `characterize.ts archetypes`.
+
+Persist the returned archetype(s), rationale, and checklist in `design.md` and
+reflect them in `specs/` scenarios before running `generate-tasks.ts`:
+
+- **`differential`:** For migrations, replacements, or behavior-preserving
+  refactors, require capturing baseline outputs on representative real and
+  boundary inputs before production edits and asserting exact equivalence
+  against the updated implementation after edits.
+- **`property-based`:** For parsers, serializers, state machines, routers,
+  schedulers, normalizers, matchers, and policy or guard evaluators, name the
+  explicit invariants (round-trip, idempotence, ordering, determinism, or
+  fail-closed denial) and verify them across varied or deterministically
+  generated inputs using existing or built-in helpers without auto-installing
+  third-party libraries.
+- **`end-to-end`:** For user-facing flows or API/CLI contract surfaces,
+  exercise the real public entry point across both a happy path and an expected
+  failure or rejection case without mocking internal collaborators.
+- **`example-unit` (default):** Cover each scenario through the narrowest
+  stable public seam while keeping existing characterization pinning unchanged.
