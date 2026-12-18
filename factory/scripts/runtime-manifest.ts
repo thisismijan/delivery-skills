@@ -16,6 +16,7 @@ export const CAPABILITY_IDS = [
 export const OPTIONAL_CAPABILITY_IDS = [
 	"worker.dispatch",
 	"observability.signals",
+	"stop.verify",
 ] as const;
 export type CapabilityId =
 	| (typeof CAPABILITY_IDS)[number]
@@ -284,6 +285,8 @@ const MISSING_REMEDIES: Record<CapabilityId, string> = {
 		"Declare how parallel workers are placed with worker.dispatch in the host's adapter file (dispatch local-worktree, or remote-worker with a verified reconciliation adapter), or advertise agent.dispatch for plain worktree workers.",
 	"observability.signals":
 		"Install an observability provider or record session integration tools, then advertise observability.signals in the runtime manifest if automated telemetry baselines and checks are required.",
+	"stop.verify":
+		"Wire the host adapter's stop hook to scripts/stop-verify.ts and advertise stop.verify in the runtime manifest so autonomous workers verify fast repository checks before stopping.",
 };
 
 export function parseRuntimeManifest(input: unknown): RuntimeManifest {

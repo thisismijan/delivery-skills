@@ -6,8 +6,11 @@ import { join } from "node:path";
 import {
 	codexHookCommand,
 	codexHooksContainGuard,
+	codexHooksContainStopHook,
+	codexStopHookCommand,
 	installCodexMutationHook,
 	mergeCodexMutationHook,
+	mergeCodexStopHook,
 } from "./codex-settings";
 
 test("merges the mutation hook without replacing unrelated settings or hooks", () => {
@@ -167,4 +170,50 @@ test("verification requires --protocol codex on both Bash and MCP matchers", asy
 		},
 	};
 	expect(codexHooksContainGuard(withoutProtocol, factory)).toBe(false);
+});
+
+test("merges the Codex stop-verification hook idempotently and install writes both PreToolUse and Stop", async () => {
+	const factory = "/skills/_factory";
+	const command = codexStopHookCommand(factory);
+	const merged = mergeCodexStopHook(
+		{
+			hooks: {
+				Stop: [{ hooks: [{ type: "command", command: "existing-stop.sh" }] }],
+			},
+		},
+		command,
+	);
+	expect(codexHooksContainStopHook(merged, factory)).toBe(true);
+	expect(JSON.stringify(merged)).toContain("existing-stop.sh");
+	expect(mergeCodexStopHook(merged, command)).toEqual(merged);
+	expect(codexHooksContainStopHook({ hooks: {} }, factory)).toBe(false);
+
+	const template = JSON.parse(
+		readFileSync(
+			join(import.meta.dir, "..", "..", "adapters", "codex", "hooks.json"),
+			"utf8",
+		),
+	) as {
+		hooks: {
+			Stop: Array<{ hooks: Array<{ type: string; command: string }> }>;
+		};
+	};
+	expect(template.hooks.Stop[0]?.hooks[0]).toEqual({
+		type: "command",
+		command:
+			'bun "$DELIVERY_FACTORY_ROOT/scripts/stop-verify.ts" --protocol codex',
+	});
+
+	const root = await mkdtemp(join(tmpdir(), "codex-settings-stop-"));
+	try {
+		const hooks = join(root, "hooks.json");
+		const realFactory = join(root, "factory");
+		await mkdir(realFactory, { recursive: true });
+		await installCodexMutationHook(hooks, realFactory, join(root, "evidence"));
+		const persisted = JSON.parse(await readFile(hooks, "utf8")) as unknown;
+		expect(codexHooksContainGuard(persisted, realFactory)).toBe(true);
+		expect(codexHooksContainStopHook(persisted, realFactory)).toBe(true);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
 });

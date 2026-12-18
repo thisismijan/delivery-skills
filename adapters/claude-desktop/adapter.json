@@ -9,6 +9,7 @@
     { "id": "tracker.item", "available": false, "mode": "unavailable" },
     { "id": "review.publish", "available": false, "mode": "unavailable" },
     { "id": "mutation.guard", "available": true, "mode": "native", "invocation": "adapters/claude-desktop/settings.json" },
-    { "id": "usage.read", "available": false, "mode": "unavailable" }
+    { "id": "usage.read", "available": false, "mode": "unavailable" },
+    { "id": "stop.verify", "available": true, "mode": "native", "invocation": "scripts/stop-verify.ts" }
   ]
 }

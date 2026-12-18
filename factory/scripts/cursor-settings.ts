@@ -14,6 +14,62 @@ export function cursorHookCommand(factoryRoot: string): string {
 	return `bun ${JSON.stringify(join(factoryRoot, "scripts", "commit-guard.ts"))} --protocol cursor`;
 }
 
+export function cursorStopHookCommand(factoryRoot: string): string {
+	return `bun ${JSON.stringify(join(factoryRoot, "scripts", "stop-verify.ts"))} --protocol cursor`;
+}
+
+export function mergeCursorStopHook(
+	input: unknown,
+	command: string,
+): JsonObject {
+	const settings = structuredClone(record(input));
+	if (settings.version === undefined) settings.version = 1;
+	if (settings.version !== 1) {
+		throw new Error("Cursor hooks version must be 1");
+	}
+	const hooks = settings.hooks === undefined ? {} : record(settings.hooks);
+	settings.hooks = hooks;
+	const entries = asHookList(hooks.stop, "stop");
+	hooks.stop = entries;
+	const alreadyPresent = entries.some(
+		(entry) =>
+			typeof entry === "object" &&
+			entry !== null &&
+			(entry as JsonObject).command === command,
+	);
+	if (!alreadyPresent) {
+		entries.push({ command });
+	}
+	return settings;
+}
+
+export function cursorHooksContainStopHook(
+	input: unknown,
+	factoryRoot: string,
+): boolean {
+	try {
+		const settings = record(input);
+		if (settings.version !== 1) return false;
+		const hooks = record(settings.hooks);
+		const entries = hooks.stop;
+		const script = join(factoryRoot, "scripts", "stop-verify.ts");
+		return (
+			Array.isArray(entries) &&
+			entries.some((entry) => {
+				if (typeof entry !== "object" || entry === null) return false;
+				const { command } = entry as JsonObject;
+				return (
+					typeof command === "string" &&
+					command.includes(script) &&
+					command.includes("--protocol cursor")
+				);
+			})
+		);
+	} catch {
+		return false;
+	}
+}
+
 const HOOK_EVENTS = [
 	"beforeShellExecution",
 	"beforeMCPExecution",
@@ -121,8 +177,15 @@ export async function installCursorMutationHook(
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const merged = mergeCursorMutationHook(current, command);
+	const merged = mergeCursorStopHook(
+		mergeCursorMutationHook(current, command),
+		cursorStopHookCommand(factoryRoot),
+	);
 	await writeCursorHooksFile(hooksPath, merged, factoryRoot);
+	const persisted = JSON.parse(await readFile(hooksPath, "utf8")) as unknown;
+	if (!cursorHooksContainStopHook(persisted, factoryRoot)) {
+		throw new Error("Cursor stop verification hook verification failed");
+	}
 	await writeFile(evidencePath, "verified\n");
 }
 
