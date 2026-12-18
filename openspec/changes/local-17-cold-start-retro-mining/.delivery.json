@@ -1,0 +1,20 @@
+{
+  "workItemKey": "LOCAL-17",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "openspec/changes/local-17-cold-start-retro-mining",
+    "factory/scripts/forge-provider.ts",
+    "factory/scripts/forge-provider.test.ts",
+    "factory/scripts/mcp-normalize.ts",
+    "factory/scripts/retro-mine.ts",
+    "factory/scripts/retro-mine.test.ts",
+    "providers/github/github-forge.ts",
+    "providers/gitlab/gitlab-forge.ts",
+    "factory/scripts/github-forge.test.ts",
+    "factory/scripts/gitlab-forge.test.ts",
+    "skills/delivery/workflows/retro.md",
+    "skills/delivery/checks/delivery-specs.test.ts",
+    "factory/RUNTIME.md",
+    "docs/reference.md"
+  ]
+}

@@ -19,11 +19,22 @@ skill become later tickets or MRs; those targeting it feed approval-gated
 
 ## Preconditions
 
-1. **Ledger.** Find it (`delivery-ledger.md`). No ledger is a terminal stop:
-   "no delivery record for <KEY>; a retro needs one".
+1. **Ledger.** Find it (`delivery-ledger.md`). If `.delivery/runs/` has no
+   ledgers, follow **Cold-start mining** below. Otherwise no ledger for `<KEY>`
+   stops: "no delivery record for <KEY>; a retro needs one".
 2. **Something finished.** At least one key in scope is `[merged !N]`,
    `[verified !N]`, `[regressed !N]`, or `[stopped: <reason>]`. Otherwise stop:
    "nothing in <KEY> has finished yet".
+
+## Cold-start mining
+
+When `.delivery/runs/` has no prior ledgers, run read-only
+`bun "${FACTORY_ROOT}/scripts/retro-mine.ts" mine <repoRoot> [--limit 50]`
+against the forge provider. Present each recurring review-comment or revert
+class (at least two merged changes) with source links and its highest fix level
+(`test`, `lint-rule`, or one-line `REVIEW.md` rule) as proposals only; edit no
+files and create no work items. On forge error, fail closed without inventing
+findings; on empty merged history, report zero classes cleanly.
 
 ## Primary sources
 
