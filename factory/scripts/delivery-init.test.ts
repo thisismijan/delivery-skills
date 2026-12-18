@@ -368,3 +368,79 @@ test("explicit --detect-toolchain persists .delivery/toolchain.json after work-i
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("delivery init detects an existing verify recipe without modifying it", async () => {
+	const box = await initSandbox();
+	try {
+		await mkdir(join(box.repo, "scripts"), { recursive: true });
+		await writeFile(
+			join(box.repo, "scripts", "check.sh"),
+			"#!/bin/sh\necho ok\n",
+		);
+		const proc = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(stdout).toContain("scripts/check.sh");
+		expect(
+			await Bun.file(join(box.repo, ".delivery", "verify.md")).exists(),
+		).toBe(false);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("delivery init scaffolds host-neutral .delivery/verify.md when operator opts in via --scaffold-verify", async () => {
+	const box = await initSandbox();
+	try {
+		const proc = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-verify",
+				"api",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(stdout).toContain(".delivery/verify.md");
+		const content = await readFile(
+			join(box.repo, ".delivery", "verify.md"),
+			"utf8",
+		);
+		expect(content).toContain("## Boot / Start");
+		expect(content).toContain("## Happy-Path Check");
+		expect(content).toContain("## Expected-Failure Check");
+		expect(content).toContain("## Cleanup");
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

@@ -5,6 +5,13 @@ import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { loadRuntimeManifest } from "./runtime-manifest";
 import type { RuntimeManifest } from "./runtime-manifest";
+import {
+	APP_KINDS,
+	type AppKind,
+	type VerifyDiscoveryResult,
+	discoverVerifyRecipe,
+	scaffoldVerifyContract,
+} from "./runtime-verify";
 import { safeGitArgv } from "./safe-git";
 import {
 	type ToolchainProfile,
@@ -66,6 +73,7 @@ export async function initializeTargetRepository(
 	},
 	options?: {
 		persistToolchain?: boolean;
+		scaffoldVerify?: boolean | { appKind?: AppKind; force?: boolean };
 	},
 ): Promise<string> {
 	const root = await repositoryRoot(cwd);
@@ -99,6 +107,11 @@ export async function initializeTargetRepository(
 		if (profile.detected) {
 			await writeToolchainProfile(root, profile);
 		}
+	}
+	if (options?.scaffoldVerify) {
+		const scaffoldOpts =
+			typeof options.scaffoldVerify === "object" ? options.scaffoldVerify : {};
+		await scaffoldVerifyContract(root, scaffoldOpts);
 	}
 	return root;
 }
@@ -167,6 +180,7 @@ export function formatInitHandoff(options: {
 	quick?: boolean;
 	remoteHint?: OriginRemoteHint | null;
 	toolchain?: { profile: ToolchainProfile; persisted: boolean };
+	verify?: { discovery: VerifyDiscoveryResult; scaffolded?: boolean };
 }): string {
 	const unresolved = formatDoctorReport(options.doctor, {
 		onlyUnresolved: true,
@@ -184,6 +198,15 @@ export function formatInitHandoff(options: {
 			? `Toolchain profile: .delivery/toolchain.json (${options.toolchain.profile.ecosystems.join(", ")})`
 			: `Detected toolchain (not yet saved): ${options.toolchain.profile.ecosystems.join(", ")}`
 		: undefined;
+	const verifyLine = options.verify
+		? options.verify.scaffolded
+			? "Runtime verification: .delivery/verify.md (scaffolded)"
+			: options.verify.discovery.found
+				? options.verify.discovery.hostNeutral
+					? `Runtime verification: ${options.verify.discovery.path} (detected)`
+					: `Runtime verification: ${options.verify.discovery.path} (detected host-local recipe; run with --scaffold-verify [cli|web|api|service] to create host-neutral .delivery/verify.md)`
+				: "Runtime verification: none detected (optional: run with --scaffold-verify [cli|web|api|service] to create .delivery/verify.md)"
+		: undefined;
 	return [
 		unresolved,
 		"",
@@ -192,6 +215,7 @@ export function formatInitHandoff(options: {
 			? `Work-item provider: ${describeSelection(options.selection.selection)}`
 			: "Work-item provider confirmation required:",
 		...(toolchainLine ? [toolchainLine] : []),
+		...(verifyLine ? [verifyLine] : []),
 		...(options.selection.state === "ready"
 			? options.quick
 				? [
@@ -233,6 +257,24 @@ export async function runDeliveryInitCli(
 	try {
 		const quick = args.includes("--quick");
 		const detectToolchainFlag = args.includes("--detect-toolchain");
+		const scaffoldVerifyIndex = args.indexOf("--scaffold-verify");
+		let scaffoldVerifyOpt: { appKind?: AppKind; force?: boolean } | undefined;
+		if (scaffoldVerifyIndex >= 0) {
+			const maybeKind = args[scaffoldVerifyIndex + 1];
+			let appKind: AppKind = "cli";
+			if (maybeKind && !maybeKind.startsWith("-")) {
+				if (!(APP_KINDS as readonly string[]).includes(maybeKind)) {
+					throw new Error(
+						`--scaffold-verify app kind must be one of ${APP_KINDS.join(", ")}`,
+					);
+				}
+				appKind = maybeKind as AppKind;
+			}
+			scaffoldVerifyOpt = {
+				appKind,
+				force: args.includes("--force-verify"),
+			};
+		}
 		const providerIndex = args.indexOf("--work-items");
 		const providerId = providerIndex >= 0 ? args[providerIndex + 1] : undefined;
 		if (providerIndex >= 0 && !providerId) {
@@ -256,6 +298,8 @@ export async function runDeliveryInitCli(
 			quick && !providerId && currentSelection.state !== "ready";
 		const shouldPersistToolchain =
 			!previewOnly && (quick || detectToolchainFlag);
+		const shouldScaffoldVerify =
+			!previewOnly && scaffoldVerifyOpt !== undefined;
 		const root = previewOnly
 			? repoRoot
 			: await initializeTargetRepository(
@@ -268,12 +312,18 @@ export async function runDeliveryInitCli(
 								settings: parseSettingArguments(args),
 							}
 						: undefined,
-					{ persistToolchain: shouldPersistToolchain },
+					{
+						persistToolchain: shouldPersistToolchain,
+						...(shouldScaffoldVerify
+							? { scaffoldVerify: scaffoldVerifyOpt }
+							: {}),
+					},
 				);
 		const toolchainProfile =
 			previewOnly || shouldPersistToolchain
 				? await detectToolchain(root)
 				: undefined;
+		const verifyDiscovery = await discoverVerifyRecipe(root);
 		const selection = await workItemSelectionStatus(root, runtime, {
 			factoryRoot,
 		});
@@ -302,6 +352,10 @@ export async function runDeliveryInitCli(
 						},
 					}
 				: {}),
+			verify: {
+				discovery: verifyDiscovery,
+				scaffolded: shouldScaffoldVerify,
+			},
 		})}\n`;
 		return {
 			exitCode: doctor.readOnlyReady && selection.state === "ready" ? 0 : 1,

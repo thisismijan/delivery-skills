@@ -1,0 +1,16 @@
+{
+  "workItemKey": "LOCAL-10",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "openspec/changes/local-10-pre-mr-runtime-verification",
+    "factory/scripts/runtime-verify.ts",
+    "factory/scripts/runtime-verify.test.ts",
+    "factory/scripts/delivery-init.ts",
+    "factory/scripts/delivery-init.test.ts",
+    "skills/execute/SKILL.md",
+    "skills/execute/reference/runtime-verify.md",
+    "skills/delivery/workflows/setup.md",
+    "skills/delivery/workflows/release-readiness.md",
+    "skills/delivery/checks/delivery-specs.test.ts"
+  ]
+}
