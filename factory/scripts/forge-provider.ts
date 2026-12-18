@@ -76,6 +76,7 @@ export const FORGE_OPERATIONS = [
 	"land",
 	"failures",
 	"retry",
+	"recent-merged",
 ] as const;
 export type ForgeOperation = (typeof FORGE_OPERATIONS)[number];
 
@@ -200,6 +201,41 @@ export const ForgeFindResult = z
 	})
 	.strict();
 export type ForgeFindResult = z.infer<typeof ForgeFindResult>;
+
+export const DEFAULT_RECENT_MERGED_LIMIT = 50;
+export const MAX_RECENT_MERGED_LIMIT = 100;
+
+export const ForgeMergedChangeNote = z
+	.object({
+		author: z.string().trim().min(1),
+		body: z.string(),
+		createdAt: z.string().datetime({ offset: true }).optional(),
+	})
+	.strict();
+export type ForgeMergedChangeNote = z.infer<typeof ForgeMergedChangeNote>;
+
+export const ForgeMergedChange = z
+	.object({
+		ref: ChangeRef,
+		title: z.string().trim().min(1),
+		description: z.string().optional(),
+		url: z.string().trim().min(1),
+		mergedAt: z.string().datetime({ offset: true }),
+		isRevert: z.boolean(),
+		labels: z.array(z.string().trim().min(1)),
+		notes: z.array(ForgeMergedChangeNote),
+	})
+	.strict();
+export type ForgeMergedChange = z.infer<typeof ForgeMergedChange>;
+
+export const ForgeRecentMergedResult = z
+	.object({
+		version: z.literal(1),
+		provider: ProviderId,
+		changes: z.array(ForgeMergedChange),
+	})
+	.strict();
+export type ForgeRecentMergedResult = z.infer<typeof ForgeRecentMergedResult>;
 
 const EvidenceIdentity = {
 	version: z.literal(1),
@@ -403,6 +439,20 @@ export const FindForgeChangesInput = z
 	.strict();
 export type FindForgeChangesInput = z.infer<typeof FindForgeChangesInput>;
 
+export const RecentMergedForgeChangesInput = z
+	.object({
+		limit: z
+			.number()
+			.int()
+			.positive()
+			.max(MAX_RECENT_MERGED_LIMIT)
+			.default(DEFAULT_RECENT_MERGED_LIMIT),
+	})
+	.strict();
+export type RecentMergedForgeChangesInput = z.input<
+	typeof RecentMergedForgeChangesInput
+>;
+
 export const ReadForgeChangeInput = z
 	.object({
 		ref: ChangeRef,
@@ -575,6 +625,7 @@ export type ForgeDryRun = z.infer<typeof ForgeDryRun>;
 
 export type ForgeOperationResult =
 	| ForgeFindResult
+	| ForgeRecentMergedResult
 	| ForgeChange
 	| ForgePipeline
 	| ForgeFiles
@@ -648,6 +699,8 @@ function operationSchema(operation: ForgeOperation): z.ZodType {
 			return LandForgeChangeInput;
 		case "retry":
 			return RetryForgePipelineInput;
+		case "recent-merged":
+			return RecentMergedForgeChangesInput;
 	}
 }
 
@@ -655,6 +708,8 @@ function resultSchema(operation: ForgeOperation): z.ZodType {
 	switch (operation) {
 		case "find":
 			return ForgeFindResult;
+		case "recent-merged":
+			return ForgeRecentMergedResult;
 		case "read":
 			return ForgeChange;
 		case "pipeline":
@@ -687,7 +742,13 @@ function requestedRef(
 	operation: ForgeOperation,
 	input: unknown,
 ): string | undefined {
-	if (operation === "find" || operation === "create") return undefined;
+	if (
+		operation === "find" ||
+		operation === "create" ||
+		operation === "recent-merged"
+	) {
+		return undefined;
+	}
 	if (
 		typeof input === "object" &&
 		input !== null &&
@@ -729,7 +790,7 @@ function assertBoundResult(
 	}
 	if ("changes" in result) {
 		for (const change of result.changes) {
-			if (change.provider !== provider) {
+			if ("provider" in change && change.provider !== provider) {
 				throw new Error(
 					"The forge provider returned a result for a different provider.",
 				);

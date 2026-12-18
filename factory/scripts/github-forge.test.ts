@@ -1085,3 +1085,145 @@ test("set-draft fails closed on missing node_id, GraphQL errors, or unchanged dr
 		),
 	).rejects.toThrow(/did not mark the pull request ready for review/);
 });
+
+test("recent-merged lists merged PRs read-only with normalized notes, labels, revert detection, and limit cap", async () => {
+	const { deps, requests } = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path.startsWith("/pulls?state=closed")) {
+			if (path.includes("page=1")) {
+				return [
+					{
+						number: 105,
+						title: "Closed without merge",
+						body: "abandoned",
+						html_url: "https://github.com/acme/app/pull/105",
+						state: "closed",
+						merged_at: null,
+						labels: [],
+					},
+					{
+						number: 104,
+						title: 'Revert "feat(auth): rotate tokens"',
+						body: "Reverts #100",
+						html_url: "https://github.com/acme/app/pull/104",
+						state: "closed",
+						merged_at: "2026-12-17T14:00:00Z",
+						labels: [{ name: "revert" }, { name: "auth" }],
+					},
+				];
+			}
+			if (path.includes("page=2")) {
+				return [
+					{
+						number: 103,
+						title: "feat(api): validate payload",
+						body: "adds zod validation",
+						html_url: "https://github.com/acme/app/pull/103",
+						state: "closed",
+						merged_at: "2026-12-16T10:00:00Z",
+						labels: [{ name: "api" }],
+					},
+					{
+						number: 102,
+						title: "chore: older merged PR beyond limit",
+						body: "",
+						html_url: "https://github.com/acme/app/pull/102",
+						state: "closed",
+						merged_at: "2026-12-15T10:00:00Z",
+						labels: [],
+					},
+				];
+			}
+			return [];
+		}
+		if (path.startsWith("/issues/104/comments")) {
+			return [
+				{
+					id: 501,
+					user: { login: "alice" },
+					body: "Unhandled rejection caused session drops in prod.",
+					created_at: "2026-12-17T13:30:00Z",
+				},
+			];
+		}
+		if (path.startsWith("/pulls/104/comments")) {
+			return [];
+		}
+		if (path.startsWith("/issues/103/comments")) {
+			return [];
+		}
+		if (path.startsWith("/pulls/103/comments")) {
+			return [
+				{
+					id: 601,
+					user: { login: "bob" },
+					body: "Missing null check when payload.user is undefined.",
+					created_at: "2026-12-16T09:15:00Z",
+				},
+			];
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+
+	const result = await runGitHubForge(
+		"recent-merged",
+		envelope({ limit: 2 }),
+		deps,
+	);
+	const parsed = parseForgeOperationResult("recent-merged", result);
+	expect(parsed).toEqual({
+		version: 1,
+		provider: "github",
+		changes: [
+			{
+				ref: "104",
+				title: 'Revert "feat(auth): rotate tokens"',
+				description: "Reverts #100",
+				url: "https://github.com/acme/app/pull/104",
+				mergedAt: "2026-12-17T14:00:00Z",
+				isRevert: true,
+				labels: ["revert", "auth"],
+				notes: [
+					{
+						author: "alice",
+						body: "Unhandled rejection caused session drops in prod.",
+						createdAt: "2026-12-17T13:30:00Z",
+					},
+				],
+			},
+			{
+				ref: "103",
+				title: "feat(api): validate payload",
+				description: "adds zod validation",
+				url: "https://github.com/acme/app/pull/103",
+				mergedAt: "2026-12-16T10:00:00Z",
+				isRevert: false,
+				labels: ["api"],
+				notes: [
+					{
+						author: "bob",
+						body: "Missing null check when payload.user is undefined.",
+						createdAt: "2026-12-16T09:15:00Z",
+					},
+				],
+			},
+		],
+	});
+	expect(requests.every((request) => request.method === "GET")).toBe(true);
+
+	const empty = recordingDeps(() => []);
+	expect(
+		parseForgeOperationResult(
+			"recent-merged",
+			await runGitHubForge("recent-merged", envelope({}), empty.deps),
+		),
+	).toEqual({
+		version: 1,
+		provider: "github",
+		changes: [],
+	});
+
+	await expect(
+		runGitHubForge("recent-merged", envelope({ limit: 0 }), empty.deps),
+	).rejects.toThrow(/positive integer/i);
+});

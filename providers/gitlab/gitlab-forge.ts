@@ -49,6 +49,7 @@ export const GITLAB_FORGE_OPERATIONS = [
 	"land",
 	"failures",
 	"retry",
+	"recent-merged",
 ] as const;
 export type GitLabForgeOperation = (typeof GITLAB_FORGE_OPERATIONS)[number];
 
@@ -1263,6 +1264,155 @@ async function handleReply(
 	});
 }
 
+const RECENT_MERGED_DEFAULT_LIMIT = 50;
+const RECENT_MERGED_MAX_LIMIT = 100;
+
+function parseRecentMergedLimit(raw: unknown): number {
+	if (raw === undefined) return RECENT_MERGED_DEFAULT_LIMIT;
+	if (
+		typeof raw !== "number" ||
+		!Number.isSafeInteger(raw) ||
+		raw < 1
+	) {
+		fail("recent-merged limit must be a positive integer.");
+	}
+	return Math.min(raw, RECENT_MERGED_MAX_LIMIT);
+}
+
+function isRevertChangeRecord(
+	title: string,
+	labels: readonly string[],
+): boolean {
+	if (
+		/^\s*(?:revert(?:\s*[:("'-]|\s+branch\b|\s+merge\b|\s+pr\b|\s+mr\b|\s+#|\s+!|\s+["'])|rollback\b|back\s*out\b)/i.test(
+			title,
+		) ||
+		/\brevert\s+["'`]/i.test(title)
+	) {
+		return true;
+	}
+	return labels.some((label) => /^(?:revert|rollback)$/i.test(label.trim()));
+}
+
+function extractLabels(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	const labels: string[] = [];
+	for (const entry of raw) {
+		if (typeof entry === "string" && entry.trim()) {
+			labels.push(entry.trim());
+		} else if (isRecord(entry)) {
+			const name = asString(entry.name)?.trim();
+			if (name) labels.push(name);
+		}
+	}
+	return labels;
+}
+
+function safeNoteAuthor(raw: unknown): string {
+	try {
+		return authorName(raw);
+	} catch {
+		return "ghost";
+	}
+}
+
+function extractDiscussionNotes(raw: unknown[]): Array<Record<string, unknown>> {
+	const notes: Array<Record<string, unknown>> = [];
+	for (const entry of raw) {
+		if (!isRecord(entry)) fail("GitLab discussion is malformed.");
+		const discussionNotes = Array.isArray(entry.notes) ? entry.notes : [];
+		for (const note of discussionNotes) {
+			if (!isRecord(note)) fail("GitLab discussion note is malformed.");
+			if (asBoolean(note.system) === true) continue;
+			const createdAt = timestamp(note.created_at);
+			notes.push({
+				author: safeNoteAuthor(note.author),
+				body: asString(note.body) ?? "",
+				...(createdAt ? { createdAt } : {}),
+			});
+		}
+	}
+	return notes.sort((left, right) => {
+		const leftTime = asString(left.createdAt) ?? "";
+		const rightTime = asString(right.createdAt) ?? "";
+		return leftTime.localeCompare(rightTime);
+	});
+}
+
+async function handleRecentMerged(
+	envelope: unknown,
+	deps: GitLabForgeDeps,
+): Promise<unknown> {
+	const { input, target, token } = await withContext(envelope, deps);
+	const limit = parseRecentMergedLimit(input.limit);
+	const perPage = deps.perPage ?? 100;
+	const maxPages = deps.maxPages ?? 50;
+	const mergedRaw: Record<string, unknown>[] = [];
+	for (let page = 1; page <= maxPages && mergedRaw.length < limit; page += 1) {
+		const query = new URLSearchParams({
+			state: "merged",
+			order_by: "updated_at",
+			sort: "desc",
+			per_page: String(perPage),
+			page: String(page),
+		}).toString();
+		const body = await gitlabGet(
+			deps,
+			token,
+			apiUrl(target, `/merge_requests?${query}`),
+		);
+		if (!Array.isArray(body)) {
+			fail("GitLab listing was not an array.");
+		}
+		for (const entry of body) {
+			if (!isRecord(entry)) fail("GitLab merge request is malformed.");
+			if (!timestamp(entry.merged_at)) continue;
+			mergedRaw.push(entry);
+			if (mergedRaw.length >= limit) break;
+		}
+		if (body.length < perPage) break;
+	}
+	mergedRaw.sort(
+		(left, right) =>
+			Date.parse(String(right.merged_at)) - Date.parse(String(left.merged_at)),
+	);
+	const selected = mergedRaw.slice(0, limit);
+	const changes: Record<string, unknown>[] = [];
+	for (const entry of selected) {
+		const iid =
+			typeof entry.iid === "number" || typeof entry.iid === "string"
+				? String(entry.iid).trim()
+				: undefined;
+		if (!iid) fail("GitLab change is missing a merge request id.");
+		const title = requiredString(entry, "title").replace(/^draft:\s*/i, "");
+		const url = requiredString(entry, "web_url");
+		const mergedAt = timestamp(entry.merged_at);
+		if (!mergedAt) fail("GitLab merged change is missing merged_at.");
+		const labels = extractLabels(entry.labels);
+		const discussions = await gitlabPaged(
+			deps,
+			token,
+			target,
+			`/merge_requests/${iid}/discussions`,
+		);
+		changes.push({
+			ref: iid,
+			title,
+			description: asString(entry.description) ?? "",
+			url,
+			mergedAt,
+			isRevert: isRevertChangeRecord(title, labels),
+			labels,
+			notes: extractDiscussionNotes(discussions),
+		});
+	}
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		changes,
+	};
+}
+
 export async function runGitLabForge(
 	operation: string,
 	envelope: unknown,
@@ -1309,6 +1459,8 @@ export async function runGitLabForge(
 			return handleNote(envelope, deps);
 		case "reply":
 			return handleReply(envelope, deps);
+		case "recent-merged":
+			return handleRecentMerged(envelope, deps);
 	}
 }
 
