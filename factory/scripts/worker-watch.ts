@@ -16,6 +16,7 @@ export const WorkerDispatch = z
 						key: z.string().regex(/^[A-Z][A-Z0-9]+-\d+$/),
 						dispatchedAt: z.string().datetime(),
 						finishedAt: z.string().datetime().optional(),
+						plannedPaths: z.array(z.string().trim().min(1)).optional(),
 					})
 					.strict(),
 			)
