@@ -941,9 +941,13 @@ arguments when running outside the target repository. Run `--help [operation]`
 for every operation's input shape.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`, `discussions`,
-`anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`. Also
-`plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
+`anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`,
+`recent-merged`. Also `plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
 refuses them when no executable adapter is advertised, and `normalize` never accepts them.
+
+`recent-merged` is strictly read-only, takes `{ "limit": 50 }` (default `50`,
+max `100`), and returns normalized merged-change records (`ref`, `title`,
+`url`, `mergedAt`, `isRevert`, `labels`, `notes`) for cold-start retro mining.
 
 `approvals` takes `{ "ref": "<change>" }` and returns who approved the change
 and whether every approval rule is met, at the head it read. `land` takes

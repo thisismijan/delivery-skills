@@ -752,3 +752,136 @@ test("land refuses a moved head, a missing approval, or an unmerged response", a
 		),
 	).rejects.toThrow(/did not merge/);
 });
+
+test("recent-merged lists merged MRs read-only with normalized notes, labels, revert detection, and GitHub parity", async () => {
+	const { deps, requests } = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path.startsWith("/merge_requests?state=merged")) {
+			if (path.includes("page=1")) {
+				return [
+					{
+						iid: 104,
+						title: 'Revert "feat(auth): rotate tokens"',
+						description: "Reverts !100",
+						web_url: "https://gitlab.example/acme/app/-/merge_requests/104",
+						state: "merged",
+						merged_at: "2026-12-17T14:00:00Z",
+						labels: ["revert", "auth"],
+					},
+					{
+						iid: 103,
+						title: "feat(api): validate payload",
+						description: "adds zod validation",
+						web_url: "https://gitlab.example/acme/app/-/merge_requests/103",
+						state: "merged",
+						merged_at: "2026-12-16T10:00:00Z",
+						labels: ["api"],
+					},
+				];
+			}
+			return [];
+		}
+		if (path.startsWith("/merge_requests/104/discussions")) {
+			return [
+				{
+					id: "d-1",
+					notes: [
+						{
+							id: 1,
+							author: { username: "alice" },
+							body: "merged",
+							system: true,
+							created_at: "2026-12-17T14:00:00Z",
+						},
+						{
+							id: 2,
+							author: { username: "alice" },
+							body: "Unhandled rejection caused session drops in prod.",
+							system: false,
+							created_at: "2026-12-17T13:30:00Z",
+						},
+					],
+				},
+			];
+		}
+		if (path.startsWith("/merge_requests/103/discussions")) {
+			return [
+				{
+					id: "d-2",
+					notes: [
+						{
+							id: 3,
+							author: { username: "bob" },
+							body: "Missing null check when payload.user is undefined.",
+							system: false,
+							created_at: "2026-12-16T09:15:00Z",
+						},
+					],
+				},
+			];
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+
+	const result = await runGitLabForge(
+		"recent-merged",
+		envelope({ limit: 2 }),
+		deps,
+	);
+	const parsed = parseForgeOperationResult("recent-merged", result);
+	expect(parsed).toEqual({
+		version: 1,
+		provider: "gitlab",
+		changes: [
+			{
+				ref: "104",
+				title: 'Revert "feat(auth): rotate tokens"',
+				description: "Reverts !100",
+				url: "https://gitlab.example/acme/app/-/merge_requests/104",
+				mergedAt: "2026-12-17T14:00:00Z",
+				isRevert: true,
+				labels: ["revert", "auth"],
+				notes: [
+					{
+						author: "alice",
+						body: "Unhandled rejection caused session drops in prod.",
+						createdAt: "2026-12-17T13:30:00Z",
+					},
+				],
+			},
+			{
+				ref: "103",
+				title: "feat(api): validate payload",
+				description: "adds zod validation",
+				url: "https://gitlab.example/acme/app/-/merge_requests/103",
+				mergedAt: "2026-12-16T10:00:00Z",
+				isRevert: false,
+				labels: ["api"],
+				notes: [
+					{
+						author: "bob",
+						body: "Missing null check when payload.user is undefined.",
+						createdAt: "2026-12-16T09:15:00Z",
+					},
+				],
+			},
+		],
+	});
+	expect(requests.every((request) => request.method === "GET")).toBe(true);
+
+	const empty = recordingDeps(() => []);
+	expect(
+		parseForgeOperationResult(
+			"recent-merged",
+			await runGitLabForge("recent-merged", envelope({}), empty.deps),
+		),
+	).toEqual({
+		version: 1,
+		provider: "gitlab",
+		changes: [],
+	});
+
+	await expect(
+		runGitLabForge("recent-merged", envelope({ limit: 0 }), empty.deps),
+	).rejects.toThrow(/positive integer/i);
+});
