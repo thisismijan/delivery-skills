@@ -27,45 +27,39 @@
   Optionally detect `.delivery/toolchain.json` (read-only) with
   `--detect-toolchain` or `scripts/toolchain-profile.ts detect "<repoRoot>" --write`
   after confirmation.
-  Then ask where created work items should land. By default a provider assigns
-  each new item to the user its credentials belong to. A provider with sprints
-  plans it into the board's active sprint once its board is recorded. Show the
-  operator the provider's placement settings from its README: who items are
-  assigned to, and which sprint or milestone they go into. Record each value
-  the operator chooses with
+  Run `bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" discover "<repoRoot>"`
+  to detect an existing verify recipe, or offer `--scaffold-verify` (host-neutral
+  `.delivery/verify.md`).
+  Then ask where created work items should land. Show the provider's placement
+  settings from its README (assignee, sprint/milestone) and record each choice
+  with
   `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --work-items <provider-id> --setting <key>=<value>`.
   When they keep the defaults, record nothing.
   Then map the board. Pick one existing ticket and run
   `bun "${FACTORY_ROOT}/scripts/board-status.ts" propose "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key>`.
-  Show the operator the board columns, each proposed phase (`ready`,
-  `in-progress`, `in-review`, `done`), and every ambiguous column or
-  unresolved phase, with the Human decision brief (`reference/decision-brief.md`). Never pick a column for
-  an unresolved phase yourself. After the operator confirms or edits the map,
-  write it with their exact words under `approval` and run
+  Show board columns, proposed phases (`ready`, `in-progress`, `in-review`,
+  `done`), and ambiguous or unresolved phases with the Human decision brief
+  (`reference/decision-brief.md`). Never pick a column for
+  an unresolved phase yourself. After confirmation, save under `approval` via
   `bun "${FACTORY_ROOT}/scripts/board-status.ts" confirm "<repoRoot>" <board-map.json>`.
-  When `propose` fails or the operator declines, record that tickets will not
-  move and continue; every sync then skips.
-  Then ask which local files git ignores should be copied into each worker's
-  worktree, such as `.env`. Run
+  When `propose` fails or they decline, record that tickets will not move;
+  every sync then skips.
+  Then ask which gitignored files (such as `.env`) to copy into worker
+  worktrees. Run
   `bun "${FACTORY_ROOT}/scripts/worktree-files.ts" propose "<repoRoot>"` and show
-  the candidate paths; never show their contents. Only exact paths the operator
-  names are saved: write them with their exact words under `approval` and run
+  candidate paths; never show their contents. Save exact operator-named paths
+  under `approval` via
   `bun "${FACTORY_ROOT}/scripts/worktree-files.ts" confirm "<repoRoot>" <worktree-files.json>`.
-  When the operator names none, write nothing; workers then get only tracked
-  files.
-  Then ask whether parallel workers should run in containers. Only when the
-  operator says yes, draft `.delivery/sandbox.json` with them: `engine`
-  (`docker` or `podman`), a local `image` that has `sleep`, git, the host's
-  command-line agent, and this pack's mutation guard installed, `network`
-  (`none`, or `open` only when they accept unrestricted egress), `env` (the
-  variable names a worker needs, never their values), `setup` (install
-  commands as argument lists), and `worker` (the host's headless command that
-  runs `/delivery auto {key}`). Show the whole draft, write their exact words
-  under `approval`, then run
+  When none are named, write nothing.
+  Then ask whether parallel workers should run in containers. When yes, draft
+  `.delivery/sandbox.json`: `engine` (`docker` or `podman`), local `image` with
+  `sleep`, git, CLI agent, and mutation guard, `network` (`none`, or `open` if
+  accepted), `env` (variable names, never their values), `setup` (install argv
+  lists), and `worker` (headless `/delivery auto {key}`). Show the draft, save
+  under `approval` via
   `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" confirm "<repoRoot>" <sandbox.json>`
-  and `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" check "<repoRoot>"`, and
-  show the result. When they decline, write nothing; workers then run in
-  plain worktrees.
+  and `bun "${FACTORY_ROOT}/scripts/sandbox-run.ts" check "<repoRoot>"`. When
+  they decline, write nothing.
 
 ## Never
 
@@ -83,5 +77,6 @@
 ## Ledger writes
 
 None. Setup writes only `.delivery/work-items.json`, `.delivery/toolchain.json`,
-the board map, `.delivery/worktree-files.json`, and `.delivery/sandbox.json`,
-each with the operator's exact words where it records a choice.
+`.delivery/verify.md` (opt-in), the board map, `.delivery/worktree-files.json`,
+and `.delivery/sandbox.json`, each with the operator's exact words where it
+records a choice.
