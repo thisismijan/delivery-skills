@@ -1,0 +1,11 @@
+{
+  "workItemKey": "LOCAL-14",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/characterize.ts",
+    "factory/scripts/characterize.test.ts",
+    "skills/draft/SKILL.md",
+    "factory/agents/test-writer.md",
+    "openspec/specs/test-gate/spec.md"
+  ]
+}

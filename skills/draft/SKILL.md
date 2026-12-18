@@ -108,6 +108,13 @@ coverage limits in `design.md`; map every scenario's test task to one in
 criterion, or contradictory feasibility evidence is a stop, not a reason to
 guess or ask for routine progression approval.
 
+**Test archetype classification.** Run
+`bun "${FACTORY_ROOT}/scripts/characterize.ts" archetypes <repoRoot> <changeDir>`
+(or `<reviewDir>/work-item.json` before step 6, re-checking `<changeDir>` in
+step 7) and follow **Test archetypes** in `reference/spec-authoring-cases.md`
+to record `differential`, `property-based`, `end-to-end`, or `example-unit`
+guidance in `design.md` and `specs/` before `generate-tasks.ts`.
+
 Read `reference/spec-authoring-cases.md` for **Held-out samples** when a
 criterion is met by a rule from sample data, and **Design record** when
 `complexitySignal` is `medium` or `high`.

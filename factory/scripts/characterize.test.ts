@@ -9,9 +9,12 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+	CHARACTERIZE_ARCHETYPES_INVOCATION,
 	CHARACTERIZE_INVOCATION,
 	characterization,
 	checkCharacterization,
+	classifyChangeArchetypes,
+	classifyTestArchetypes,
 	isCharacterizable,
 	references,
 } from "./characterize";
@@ -272,4 +275,335 @@ test("without a map, or outside yellow, a referenced file is not pinned; red is 
 		{ path: "src/ui/x.ts", reason: "no test references it" },
 		{ path: "src/billing/rules.ts", reason: "yellow zone" },
 	]);
+});
+
+test("migration and behavior-preserving refactor plans select the differential archetype", () => {
+	const migration = classifyTestArchetypes({
+		text: "## Why\n\nMigrate the billing engine to the new calculation pipeline with identical outputs.\n",
+		paths: ["src/billing/rules.ts"],
+	});
+	expect(migration.primary).toBe("differential");
+	expect(migration.archetypes).toEqual(["differential"]);
+	const rec = migration.recommendations[0];
+	expect(rec?.archetype).toBe("differential");
+	expect(rec?.signals.length).toBeGreaterThan(0);
+	expect(rec?.checklist.join(" ").toLowerCase()).toContain("before");
+	expect(rec?.checklist.join(" ").toLowerCase()).toContain("equivalence");
+
+	const refactor = classifyTestArchetypes({
+		text: "## What Changes\n\nBehavior-preserving refactor of discount calculation internals.\n",
+		paths: ["src/billing/rules.ts"],
+	});
+	expect(refactor.primary).toBe("differential");
+	expect(refactor.archetypes).toEqual(["differential"]);
+
+	const replacement = classifyTestArchetypes({
+		text: "## What Changes\n\nDrop-in replacement for the legacy report builder.\n",
+	});
+	expect(replacement.primary).toBe("differential");
+});
+
+test("invariant-heavy modules select the property-based archetype without auto-installing packages", () => {
+	const byPath = classifyTestArchetypes({
+		text: "## Why\n\nSupport nested filters.\n",
+		paths: ["src/query/query-parser.ts"],
+	});
+	expect(byPath.primary).toBe("property-based");
+	expect(byPath.archetypes).toEqual(["property-based"]);
+	const checklist = byPath.recommendations[0]?.checklist
+		.join(" ")
+		.toLowerCase();
+	expect(checklist).toContain("invariant");
+	expect(checklist).toContain("auto-install");
+
+	for (const samplePath of [
+		"src/order/state-machine.ts",
+		"src/http/router.ts",
+		"src/auth/policy-evaluator.ts",
+		"src/jobs/scheduler.ts",
+		"src/codec/serializer.ts",
+		"src/text/normalizer.ts",
+		"src/rules/commit-guard.ts",
+	]) {
+		const classified = classifyTestArchetypes({ paths: [samplePath] });
+		expect(classified.archetypes, samplePath).toContain("property-based");
+	}
+
+	const byText = classifyTestArchetypes({
+		text: "## What Changes\n\nAdd a new state machine and policy evaluator for approval transitions.\n",
+	});
+	expect(byText.primary).toBe("property-based");
+	expect(byText.archetypes).toEqual(["property-based"]);
+});
+
+test("user-facing flows and API or CLI contract surfaces select the end-to-end archetype", () => {
+	const cliContract = classifyTestArchetypes({
+		text: "## What Changes\n\nExpose a new CLI subcommand for exporting audit snapshots.\n",
+		paths: ["src/bin/audit.ts"],
+	});
+	expect(cliContract.primary).toBe("end-to-end");
+	expect(cliContract.archetypes).toEqual(["end-to-end"]);
+	const checklist = cliContract.recommendations[0]?.checklist
+		.join(" ")
+		.toLowerCase();
+	expect(checklist).toContain("happy path");
+	expect(checklist).toContain("failure");
+
+	const userFlow = classifyTestArchetypes({
+		text: "## Why\n\nAdd user-facing onboarding flow for repository setup.\n",
+		paths: ["src/onboarding/setup.ts"],
+	});
+	expect(userFlow.primary).toBe("end-to-end");
+	expect(userFlow.archetypes).toEqual(["end-to-end"]);
+
+	const apiRoute = classifyTestArchetypes({
+		text: "## What Changes\n\nAdd orders API endpoint.\n",
+		paths: ["app/api/orders/route.ts"],
+	});
+	expect(apiRoute.primary).toBe("end-to-end");
+	expect(apiRoute.archetypes).toEqual(["end-to-end"]);
+});
+
+test("combined signals return every matching archetype in priority order", () => {
+	const parserRefactor = classifyTestArchetypes({
+		text: "## Why\n\nBehavior-preserving refactor of the query parser.\n",
+		paths: ["src/query/parser.ts"],
+	});
+	expect(parserRefactor.primary).toBe("differential");
+	expect(parserRefactor.archetypes).toEqual(["differential", "property-based"]);
+	expect(parserRefactor.recommendations.map((r) => r.archetype)).toEqual([
+		"differential",
+		"property-based",
+	]);
+
+	const cliRouterMigration = classifyTestArchetypes({
+		text: "## What Changes\n\nMigrate the CLI command router to a new dispatch table with exact parity.\n",
+		paths: ["src/cli/router.ts"],
+	});
+	expect(cliRouterMigration.primary).toBe("differential");
+	expect(cliRouterMigration.archetypes).toEqual([
+		"differential",
+		"property-based",
+		"end-to-end",
+	]);
+});
+
+test("out-of-scope sections do not trigger false-positive archetypes on ordinary feature changes", async () => {
+	const root = repo();
+	write(root, ".delivery/zones", "yellow src/billing\n");
+	write(
+		root,
+		"openspec/changes/ordinary/proposal.md",
+		[
+			"## Why",
+			"",
+			"Add a seasonal discount badge to the button label.",
+			"",
+			"## Impact",
+			"",
+			"`src/billing/rules.ts`, `src/ui/button.ts`",
+			"",
+			"## Out of Scope",
+			"",
+			"### Non-goals",
+			"",
+			"- Migrating legacy parsers.",
+			"",
+			"### Still out of scope",
+			"",
+			"- Rewriting the CLI router.",
+			"",
+		].join("\n"),
+	);
+	write(
+		root,
+		"openspec/changes/ordinary/design.md",
+		[
+			"## Architecture",
+			"",
+			"Update the discount badge copy.",
+			"",
+			"## Rejected Alternatives",
+			"",
+			"- Rewriting the parser or migrating the CLI router.",
+			"",
+		].join("\n"),
+	);
+	const changeDir = join(root, "openspec/changes/ordinary");
+
+	const archetypes = await classifyChangeArchetypes(root, changeDir);
+	expect(archetypes.primary).toBe("example-unit");
+	expect(archetypes.archetypes).toEqual(["example-unit"]);
+	expect(archetypes.recommendations).toHaveLength(1);
+
+	const briefPath = join(root, ".review/ordinary-brief.md");
+	write(
+		root,
+		".review/ordinary-brief.md",
+		"## Why\n\nUpdate button copy.\n\n## Impact\n\n`src/ui/button.ts`\n\n## Out of Scope\n\n- Migrating `src/query/parser.ts`.\n",
+	);
+	const briefResult = await classifyChangeArchetypes(root, briefPath);
+	expect(briefResult.archetypes).toEqual(["example-unit"]);
+	expect(briefResult.planned).toEqual(["src/ui/button.ts"]);
+
+	const check = await checkCharacterization(root, changeDir);
+	expect(Object.keys(check).sort()).toEqual([
+		"characterize",
+		"covered",
+		"pinned",
+		"planned",
+		"uncovered",
+	]);
+	expect(check).toMatchObject({
+		characterize: true,
+		uncovered: ["src/ui/button.ts"],
+		pinned: [
+			{ path: "src/ui/button.ts", reason: "no test references it" },
+			{ path: "src/billing/rules.ts", reason: "yellow zone" },
+		],
+	});
+});
+
+test("archetypes CLI classifies change directories, work-item JSON files, and fails closed on missing input", async () => {
+	const root = repo();
+	write(
+		root,
+		"src/query/parser.ts",
+		"export const parse = (s: string) => s;\n",
+	);
+	git(root, "add", ".");
+	git(root, "commit", "-q", "-m", "add parser");
+
+	const changeDir = join(root, "openspec/changes/parser-refactor");
+	write(
+		root,
+		"openspec/changes/parser-refactor/proposal.md",
+		"## Why\n\nRefactor parser internals while keeping identical behavior.\n\n## Impact\n\n`src/query/parser.ts`\n",
+	);
+	write(
+		root,
+		"openspec/changes/parser-refactor/design.md",
+		"## Architecture\n\nPreserve token stream parity.\n",
+	);
+
+	const dirRun = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"archetypes",
+			root,
+			changeDir,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(dirRun.exitCode).toBe(0);
+	const dirOutput = JSON.parse(dirRun.stdout.toString());
+	expect(dirOutput.primary).toBe("differential");
+	expect(dirOutput.archetypes).toEqual(["differential", "property-based"]);
+	expect(dirOutput.planned).toEqual(["src/query/parser.ts"]);
+
+	const workItemPath = join(root, ".review/work-item.json");
+	write(
+		root,
+		".review/work-item.json",
+		JSON.stringify({
+			title: "Add CLI command for policy evaluator",
+			body: "## What to build\n\nExpose a user-facing CLI subcommand backed by the policy evaluator.\n",
+		}),
+	);
+	const fileRun = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"archetypes",
+			root,
+			workItemPath,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(fileRun.exitCode).toBe(0);
+	const fileOutput = JSON.parse(fileRun.stdout.toString());
+	expect(fileOutput.archetypes).toEqual(["property-based", "end-to-end"]);
+
+	const missingRun = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"archetypes",
+			root,
+			join(root, "openspec/changes/does-not-exist"),
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(missingRun.exitCode).toBe(1);
+
+	const usageRun = Bun.spawnSync(
+		[process.execPath, join(import.meta.dir, "characterize.ts"), "unknown"],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(usageRun.exitCode).toBe(2);
+
+	const badJsonPath = join(root, ".review/not-an-object.json");
+	write(root, ".review/not-an-object.json", '["array"]');
+	const badJsonRun = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"archetypes",
+			root,
+			badJsonPath,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(badJsonRun.exitCode).toBe(1);
+
+	const splitChangeDir = join(root, "openspec/changes/split-sections");
+	write(
+		root,
+		"openspec/changes/split-sections/proposal.md",
+		"## Why\n\nUpdate checkout.\n\n## Out of Scope\n\n- Rewriting parsers.\n",
+	);
+	write(
+		root,
+		"openspec/changes/split-sections/design.md",
+		"### Approach\n\nAdd user-facing checkout flow.\n",
+	);
+	const splitResult = await classifyChangeArchetypes(root, splitChangeDir);
+	expect(splitResult.archetypes).toEqual(["end-to-end"]);
+});
+
+test("draft classifies test archetypes and test-writer enforces declared archetypes", () => {
+	const root = join(import.meta.dir, "..", "..");
+	const draft = readFileSync(join(root, "skills/draft/SKILL.md"), "utf8")
+		.replaceAll('"${FACTORY_ROOT}/scripts/', "scripts/")
+		.replaceAll('.ts"', ".ts");
+	expect(draft).toContain(CHARACTERIZE_ARCHETYPES_INVOCATION);
+	expect(draft).toContain("reference/spec-authoring-cases.md");
+	const flatDraft = draft.replace(/\s+/g, " ").toLowerCase();
+	expect(flatDraft).toContain("differential");
+	expect(flatDraft).toContain("property-based");
+	expect(flatDraft).toContain("end-to-end");
+
+	const draftRef = readFileSync(
+		join(root, "skills/draft/reference/spec-authoring-cases.md"),
+		"utf8",
+	);
+	expect(draftRef).toContain("## Test archetypes");
+	const flatDraftRef = draftRef.replace(/\s+/g, " ").toLowerCase();
+	expect(flatDraftRef).toContain("baseline");
+	expect(flatDraftRef).toContain("invariant");
+	expect(flatDraftRef).toContain("happy path");
+
+	const writer = readFileSync(
+		join(root, "factory/agents/test-writer.md"),
+		"utf8",
+	);
+	expect(writer).toContain("## Test archetypes");
+	const flatWriter = writer.replace(/\s+/g, " ").toLowerCase();
+	expect(flatWriter).toContain("differential");
+	expect(flatWriter).toContain("baseline");
+	expect(flatWriter).toContain("property-based");
+	expect(flatWriter).toContain("invariant");
+	expect(flatWriter).toContain("end-to-end");
+	expect(flatWriter).toMatch(/never.*install|do not.*install/);
 });
