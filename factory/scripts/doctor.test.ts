@@ -1055,3 +1055,150 @@ test("doctor probes a persisted third-party v2 provider manifest with allOf/anyO
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("runDoctor reports advisory hygiene gaps for broad allow rules, disabled native sandboxes, uncovered canary .env, and remote sessions without blocking readiness or leaking secrets", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	const canary = "CANARY_SUPER_SECRET_12345";
+	const envSecret = "CLAUDE_API_CANARY_67890";
+	try {
+		const claudeSettings = join(box.root, "claude-settings.json");
+		const cursorSettings = join(box.root, "cursor-settings.json");
+		const codexConfig = join(box.root, "codex-config.toml");
+
+		await writeFile(
+			claudeSettings,
+			JSON.stringify({
+				env: { ANTHROPIC_API_KEY: envSecret },
+				sandbox: { enabled: false },
+				permissions: {
+					allow: ["Bash(git push *)", "Bash(rm *)", "Bash(curl *)", "Bash(*)"],
+					deny: [],
+				},
+			}),
+		);
+		await writeFile(
+			cursorSettings,
+			JSON.stringify({
+				sandbox: { enabled: false },
+				permissions: { allow: ["Shell(sudo *)"] },
+			}),
+		);
+		await writeFile(
+			codexConfig,
+			['approval_policy = "never"', 'sandbox_mode = "danger-full-access"'].join(
+				"\n",
+			),
+		);
+		await writeFile(join(box.repo, ".gitignore"), ".env\n.env.*\n");
+		await writeFile(join(box.repo, ".env"), `SECRET=${canary}\n`);
+		await writeFile(join(box.repo, ".env.example"), "SECRET=placeholder\n");
+
+		const result = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: {
+				HOME: box.home,
+				PATH: "/usr/bin:/bin",
+				CLAUDE_SETTINGS_FILE: claudeSettings,
+				CURSOR_SETTINGS_FILE: cursorSettings,
+				CODEX_CONFIG_FILE: codexConfig,
+				CURSOR_CLOUD_AGENT: "1",
+			},
+			home: box.home,
+			interactive: true,
+			which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+			runningBunPath: "/usr/bin/bun",
+			bunVersion: "1.4.2",
+		});
+
+		expect(result.readOnlyReady).toBe(true);
+		expect(result.fullLifecycleReady).toBe(true);
+
+		const allowCheck = result.checks.find(
+			(check) => check.name === "Host allow-rule hygiene",
+		);
+		const sandboxCheck = result.checks.find(
+			(check) => check.name === "Host native OS sandbox",
+		);
+		const secretCheck = result.checks.find(
+			(check) => check.name === "Secret-file read-deny hygiene",
+		);
+		const remoteCheck = result.checks.find(
+			(check) => check.name === "Remote session hook coverage",
+		);
+
+		expect(allowCheck).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		expect(allowCheck?.detail).toContain("Bash(git push *)");
+		expect(sandboxCheck).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		expect(sandboxCheck?.detail).toContain("sandbox-run.ts");
+		expect(secretCheck).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		expect(secretCheck?.detail).toContain(".env");
+		expect(secretCheck?.detail).not.toContain(".env.example");
+		expect(remoteCheck).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		expect(remoteCheck?.detail).toContain("CURSOR_CLOUD_AGENT");
+		expect(remoteCheck?.detail).toContain("branch protection");
+		expect(remoteCheck?.detail).toContain("CODEOWNERS");
+
+		const rendered = formatDoctorReport(result);
+		expect(rendered).toContain("Full lifecycle is ready");
+		expect(rendered).not.toContain(canary);
+		expect(rendered).not.toContain(envSecret);
+
+		// Verify covered .env and enabled native sandbox report Ready now.
+		await writeFile(
+			claudeSettings,
+			JSON.stringify({
+				sandbox: { enabled: true },
+				permissions: {
+					allow: ["Bash(git status)"],
+					deny: ["Read(.env*)", "Read(~/.ssh/*)", "Read(~/.aws/*)"],
+				},
+			}),
+		);
+		const clean = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: {
+				HOME: box.home,
+				PATH: "/usr/bin:/bin",
+				CLAUDE_SETTINGS_FILE: claudeSettings,
+			},
+			home: box.home,
+			interactive: true,
+			which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+			runningBunPath: "/usr/bin/bun",
+			bunVersion: "1.4.2",
+		});
+		expect(
+			clean.checks.find((c) => c.name === "Host allow-rule hygiene"),
+		).toMatchObject({ category: "Ready now", ok: true });
+		expect(
+			clean.checks.find((c) => c.name === "Host native OS sandbox"),
+		).toMatchObject({ category: "Ready now", ok: true });
+		expect(
+			clean.checks.find((c) => c.name === "Secret-file read-deny hygiene"),
+		).toMatchObject({ category: "Ready now", ok: true });
+		expect(
+			clean.checks.find((c) => c.name === "Remote session hook coverage"),
+		).toMatchObject({ category: "Ready now", ok: true });
+		expect(formatDoctorReport(clean)).not.toContain(canary);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
