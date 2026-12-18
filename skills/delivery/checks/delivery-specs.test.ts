@@ -3506,3 +3506,34 @@ describe("ROAD-6 fast-track quick and debug entries", () => {
 		expect(debugEntry).toMatch(/mutation guard|work-item/i);
 	});
 });
+
+describe("cold-start merged-change and revert mining in retro", () => {
+	const retro = spec("retro.md");
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	test("Preconditions routes repositories without prior ledgers to Cold-start mining", () => {
+		const pre = flat(section(retro, "## Preconditions"));
+		expect(pre).toContain(".delivery/runs/");
+		expect(pre).toMatch(/Cold-start mining/i);
+		expect(pre).toContain("no delivery record for <KEY>");
+	});
+
+	test("Cold-start mining runs retro-mine.ts mine read-only and ranks proposals without editing files", () => {
+		const coldStart = flat(section(retro, "## Cold-start mining"));
+		expect(coldStart).toContain(
+			'bun "${FACTORY_ROOT}/scripts/retro-mine.ts" mine <repoRoot> [--limit 50]',
+		);
+		expect(coldStart).toMatch(/read-only/i);
+		expect(coldStart).toMatch(/at least two merged changes/i);
+		expect(coldStart).toContain("`test`");
+		expect(coldStart).toContain("`lint-rule`");
+		expect(coldStart).toContain("`REVIEW.md`");
+		expect(coldStart).toMatch(/edit no files/i);
+		expect(coldStart).toMatch(/create no work items/i);
+		expect(coldStart).toMatch(/fail closed/i);
+		expect(coldStart).toMatch(/empty merged history/i);
+		expect(coldStart).not.toMatch(
+			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+		);
+	});
+});
