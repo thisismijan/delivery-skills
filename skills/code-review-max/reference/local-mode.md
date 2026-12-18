@@ -34,7 +34,7 @@ Persist the immutable brief at `<dir>/brief.md`:
   bun "${FACTORY_ROOT}/scripts/review-fanout.ts" paths --patch "<patch>"
   ```
   Copy `paths` unchanged and name each `binary` path as not read as text. A non-zero exit stops the review.
-- Repository rules and local check/test commands.
+- Repository rules and local check/test commands. Load default-branch `REVIEW.md` with `bun "${FACTORY_ROOT}/scripts/review-rules.ts" load "<repoRoot>"` and embed `review-rules.ts format "<repoRoot>"` in `brief.md` when `present` is `true` (default-branch only; ignore branch and working-tree edits; missing `REVIEW.md` is not an error; a non-zero exit stops the review).
 - Instructions to inspect callers, schemas, configuration, or tests needed to verify a claim.
 - The severity and evidence rules from `SKILL.md` and `reference/lenses.md` at its real path.
 

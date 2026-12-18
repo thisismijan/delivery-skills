@@ -84,15 +84,13 @@ will not repeat any of it later.
 
 ## Phase 2 — Derive your own approaches, before reading the diff
 
-Read enough of the surrounding code to know how this codebase already solves
-problems of this shape: its layering, its existing abstractions, its
-conventions. Then list 2–4 ways the requirement could be met here, each with its
-real trade-off (complexity, blast radius, performance, testability, migration
-cost, how much new concept it introduces). At least one must be the boring
-option: reuse or extend something that already exists.
+Read surrounding code to learn existing layering, abstractions, and conventions,
+then list 2–4 ways to meet the requirement with real trade-offs (complexity,
+blast radius, performance, testability, migration, new concepts), including a
+boring reuse/extend option.
 
-Do not run `forge-provider.ts` `diff` during this phase. The order is the point — it is
-what stops you rationalising whatever the author happened to do.
+Do not run `forge-provider.ts` `diff` during this phase; order prevents
+rationalising the author's choice.
 
 ## Phase 3 — Read the diff
 
@@ -108,23 +106,14 @@ diff you know is truncated.
 
 ## Phase 4 — Judge the approach
 
-- For each alternative, say whether it is better, worse, or a wash, and why — in
-  terms of this codebase, not general principle.
-- If the chosen approach is the right one, say that plainly and briefly. Do not
-  manufacture alternatives to look thorough.
-- Only argue for an alternative if you can name a concrete cost the chosen
-  approach imposes: a file that will need changing again, a case it can't
-  express, an abstraction it duplicates. "Cleaner" or "more idiomatic" is not a
-  cost.
-- Weigh the cost of switching now. An approach 10% better that requires
-  rewriting the change is usually not worth it; say so.
-- Reuse: grep for existing helpers, services or patterns that already do what
-  the new code does. Cite `file:line`. Grep before claiming nothing exists.
-- Placement: is the change in the right layer, or leaking logic somewhere that
-  makes the next change harder?
-- Scope: does the change do one thing, or has unrelated work been carried along?
-- Name the future change this design makes expensive, if any. One or two
-  specific scenarios, not speculation about hypothetical requirements.
+- Rate each alternative better, worse, or a wash in this codebase's terms. If
+  the chosen approach is right, say so plainly; don't manufacture alternatives.
+- Argue for an alternative only with a concrete cost (re-editing a file,
+  unexpressible case, duplicated abstraction — not "cleaner"/"more idiomatic"),
+  and weigh switching cost (10% better rarely justifies a rewrite).
+- Reuse: grep existing helpers/patterns before claiming none exist; cite `file:line`.
+- Placement & scope: right layer, no leaking logic, no unrelated work.
+- Name 1–2 concrete future changes this design makes expensive, if any.
 
 ## Phase 5 — Consolidate both passes
 
@@ -140,6 +129,10 @@ Build one list. Rules:
   the rest as a count.
 - Every finding needs a `file:line`, the concrete cost, and whether you would
   block the merge on it.
+- Apply default-branch `REVIEW.md` from `<dir>/brief.md` (or
+  `bun "${FACTORY_ROOT}/scripts/review-rules.ts" load "<repoRoot>" --head "<full-head-sha>"`);
+  ignore branch/working-tree edits, missing is non-fatal, and
+  `SDLC-CONSTITUTION.md`, evidence rules, and the five-nit cap win.
 - Mark any claim you inferred from a name rather than from reading the
   implementation. Those are the ones that get you rejected by the author.
 - Carry every needs-validation item from the accepted `max.md` through

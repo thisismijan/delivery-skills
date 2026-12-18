@@ -1,0 +1,12 @@
+{
+  "workItemKey": "LOCAL-11",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "factory/scripts/review-rules.ts",
+    "factory/scripts/review-rules.test.ts",
+    "skills/code-review-max/SKILL.md",
+    "skills/code-review-max/reference/review-rules.md",
+    "skills/code-review-max/reference/local-mode.md",
+    "skills/mr-review/SKILL.md"
+  ]
+}

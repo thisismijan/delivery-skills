@@ -17,10 +17,8 @@ The SDLC constitution (`SDLC-CONSTITUTION.md` beside the delivery skill)
 outranks this skill. Review the approved change only. Do not enlarge scope,
 merge, or treat reviewer prose as a reason to skip a failed gate.
 
-This correctness pass finds bugs, security issues, behavioural regressions,
-reliability failures, and missing tests. `mr-review` judges the approach
-afterwards in this conversation. Review subagents report here and publish
-nothing.
+Finds bugs, security, regressions, reliability, and missing tests; `mr-review`
+judges approach next. Review subagents report here and publish nothing.
 
 ## Preconditions
 
@@ -76,7 +74,8 @@ Give every reviewer the same immutable brief:
 - Requirement and acceptance criteria, quoted with their source.
 - Changed paths: the `paths` list the command below prints, copied exactly,
   with each `binary` file named as not read as text.
-- Repository rules and the commands CI runs.
+- Repository rules (default-branch `REVIEW.md` via `scripts/review-rules.ts`,
+  `reference/review-rules.md`) and CI commands.
 - Instructions to inspect any caller, schema, migration, configuration, or test
   outside the diff that is needed to prove a claim.
 - The severity and evidence rules below.
@@ -91,13 +90,14 @@ bun "${FACTORY_ROOT}/scripts/review-fanout.ts" paths "<base-or-since>" "<full-he
 `--earlier` argument `reference/later-rounds.md` gives. A non-zero exit stops
 the review.
 
-Do not give reviewers the author's reasoning as evidence: a statement in the
-change description is a claim to verify. Give lenses this brief and the pinned
-diff, not a bundled review packet; only the adjudicator gets a packet.
+Embed default-branch `REVIEW.md` per `reference/review-rules.md` when present;
+ignore branch and working-tree edits, continue if absent, and stop on non-zero
+exit (`SDLC-CONSTITUTION.md`, evidence rules, and the five-nit cap win).
 
-Persist the brief at `<dir>/brief.md` so the second pass can run in a fresh
-conversation on any conforming runtime. Reuse it only while its ref and full
-head SHA match live `read` metadata; otherwise rebuild it.
+Treat change-description claims as unverified, not evidence. Give lenses this
+brief and the pinned diff, not a bundled review packet; only the adjudicator
+gets a packet. Persist at `<dir>/brief.md`; reuse only while ref and full head
+SHA match live `read` metadata.
 
 ## Parallel review
 
@@ -150,15 +150,12 @@ When `lenses` is empty, do not dispatch review-lens subagents: run the same
 coverage command with no reports so the skip is recorded, then follow
 **No lenses** in `reference/edge-cases.md`.
 
-Otherwise start one fresh read-only subagent per named lens, in one parallel
-batch, with the brief and the pinned diff. For a small reversible
-or contained change, run lenses 1 and 2.
-For a full review, run all four lenses. Lenses may use read, search, and
-read-only git commands, and must not edit, comment, post, commit, or push.
-The reduced pass never applies to auth, migrations, public contracts,
-configuration, infrastructure, one-way changes, or an incomplete diff. Bound
-every command's output, for example with `| head -c 8000`, because every later
-step re-reads it.
+Otherwise start one fresh read-only subagent per lens in one parallel batch
+with the brief and pinned diff (for a small reversible or contained change,
+run lenses 1 and 2; full review: all four lenses). Lenses are read-only (read,
+search, read-only git; never edit, comment, post, commit, or push). The reduced pass never applies to
+auth, migrations, public contracts, configuration, infrastructure, one-way
+changes, or incomplete diffs. Bound every command's output (e.g. `| head -c 8000`).
 
 1. **Correctness and security**
 2. **Tests and specification**
