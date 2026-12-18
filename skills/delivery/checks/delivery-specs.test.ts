@@ -1393,6 +1393,29 @@ describe("approval-gated self-improvement", () => {
 		expect(improve).toMatch(/weaker ablation is not preferred/);
 	});
 
+	test("improve and retro guide prompt-hygiene ablation on model-tier upgrades without weakening safety floors", () => {
+		const paired = section(improve, "### 3a. Paired benchmark").replace(
+			/\s+/g,
+			" ",
+		);
+		expect(paired).toContain(".delivery/routing/model-inventory.json");
+		expect(paired).toContain('scripts/skill-quality.ts" hygiene');
+		expect(paired).toMatch(/model[- ]tier upgrade/i);
+		expect(paired).toMatch(/prose reduction/i);
+		expect(paired).toMatch(/safety floor/i);
+
+		const evalStep = section(
+			retro,
+			"### 11b. Evaluate session models by stage",
+		).replace(/\s+/g, " ");
+		expect(evalStep).toContain(".delivery/routing/model-inventory.json");
+		expect(evalStep).toContain('scripts/skill-quality.ts" hygiene');
+		expect(evalStep).toMatch(/model[- ]tier upgrade/i);
+		expect(evalStep).toMatch(/ablation arm/i);
+		expect(evalStep).toMatch(/prose reduction/i);
+		expect(evalStep).toMatch(/safety floor/i);
+	});
+
 	test("retro acceptance cannot install a candidate", () => {
 		expect(retro).toMatch(
 			/Accepting a proposal approves investigation, not a patch\s+and not installation\./,

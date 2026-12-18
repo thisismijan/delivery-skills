@@ -1,19 +1,16 @@
 # Retro
 
-Stage 6 of the delivery conductor. It looks back over a ticket or a whole epic
-and proposes changes to the **environment** the work ran in: groom, draft, the
-factory's gates, the reviewers, the conductor, and the target repo's checks. It
-does not propose changes to the product code that shipped.
+Stage 6 of the delivery conductor. It reviews a ticket or epic and proposes
+changes to the **environment** (groom, draft, gates, reviewers, conductor, repo
+checks), not the shipped product code.
 
-It also writes an educational engineering postmortem: a problem-solving
-narrative that reconstructs the attempts, failures, pivots, and final design,
-then extracts lessons about data structures, algorithms, and system design.
-This is a learning artifact, not an incident report and not a changelog.
+It also writes an educational postmortem reconstructing attempts, failures,
+pivots, and final design to extract DSA and system-design lessons, not an
+incident report or changelog.
 
-It proposes; it applies nothing. Each accepted proposal outside the delivery
-skill becomes its own ticket or MR through the normal process, in a later
-session. An accepted proposal targeting the delivery skill becomes evidence for
-the separate approval-gated `/delivery improve` workflow.
+It proposes only and applies nothing. Accepted proposals outside the delivery
+skill become later tickets or MRs; those targeting it feed approval-gated
+`/delivery improve`.
 
 ## Inputs
 
@@ -30,9 +27,8 @@ the separate approval-gated `/delivery improve` workflow.
 
 ## Primary sources
 
-Read the record of what happened, not anyone's summary of it. For each key in
-scope, read whatever exists of the following; a source that exists but cannot be
-read is recorded as a gap.
+Read primary records, not summaries. For each key in scope, read what exists
+and record unreadable sources as gaps:
 
 - The ledger: decisions, stops, approvals, and voided verdicts.
 - Grooming `decisions.md` files under `.delivery/grooming/`: the operator's
@@ -75,9 +71,8 @@ final code:
 5. **The final design.** Explain the representation, invariants, boundaries,
    and why this design survived cases that defeated the earlier attempts.
 
-Do not invent an abandoned approach because the final implementation has only
-one visible form. If history is incomplete, label the gap. Do not quote private
-reasoning from a transcript when the same fact is available in code or a test.
+Do not invent abandoned approaches when history is incomplete; label the gap.
+Cite code or tests rather than private transcript reasoning.
 
 ### 3. Analyse DSA and system design
 
@@ -137,15 +132,12 @@ Decisions section. Use this structure:
 ## Exercises for the reader
 ```
 
-Use as many numbered attempt sections as the evidence supports. Every claim
+Add numbered attempts supported by evidence. Every claim
 about an attempt or failure links to a commit, diff, test, gate artifact, review
-thread, or decision. Keep code excerpts short. End with two to five questions
-that ask the reader to vary a constraint, construct a counterexample, or defend
-an alternative design.
+thread, or decision. Keep excerpts short. End with 2 to 5 questions varying a
+constraint, counterexample, or alternative.
 
-The prose should be direct and chronological: problem, attempted model,
-counterexample, revised model, resulting trade-off. Do not imitate any named
-author's wording or verbal mannerisms.
+Write directly and chronologically without imitating any named author.
 
 ### 5. Find the corrections
 
@@ -164,13 +156,11 @@ and which stage *did*.
 
 ### 6. Group corrections into mistake classes
 
-Group corrections that share a root cause into a class. Name the class by the
-mistake, not the symptom: "draft omits the down path for migrations", not
-"migration review comment".
+Group corrections by root cause, named by mistake not symptom ("draft omits
+migration down path", not "migration review comment").
 
-A class **qualifies** for a proposal when it has occurred twice or more, counting
-this scope and earlier Lessons together. A single occurrence is recorded in
-Lessons as `candidate` and not acted on, unless it reached production.
+A class **qualifies** at 2+ occurrences across this scope and prior Lessons (or
+1 if it reached production); otherwise record as `candidate`.
 
 ### 7. Choose the fix level
 
@@ -192,18 +182,14 @@ in this scope and earlier retros. Propose removing them.
 
 ### 8. Prove each proposal
 
-A proposal is only credible if it would have caught a real past case. For each:
+Each proposal must catch a real past case:
 
-- The correction it would have caught, linked.
-- How to prove that: the check fails on that past commit or diff, or the review
-  rule flags that past finding.
-- Where it goes: delivery groom, draft, or execute; a factory gate; review
-  standards; the conductor or a workflow spec; or the target repo.
-- What it costs: runtime per job, false-positive risk, maintenance.
+- Linked correction it would have caught.
+- Proof: the check fails on that commit/diff, or the rule flags that finding.
+- Target: stage skill, factory gate, review standard, conductor, or target repo.
+- Cost: runtime, false-positive risk, maintenance.
 
-If the target repo guards its contributor rules with tests, the proposal says so.
-When the repository keeps such a test, a rule change there ships with that
-test kept green.
+If the target repo tests its contributor rules, note it and keep that test green.
 
 ### 9. Track dismissed findings
 
@@ -372,6 +358,12 @@ Present it in plain words, with no field names:
   - **Review diversity and spend concentration.** Note review runs where every
     seat used a single model family, and any stage and model pair that used half
     or more of the run's measured tokens.
+  - **Model-tier upgrades and prompt hygiene.** Check
+    `.delivery/routing/model-inventory.json` for default model-tier upgrades
+    since prior runs. When a tier upgrades, run
+    `bun "${FACTORY_ROOT}/scripts/skill-quality.ts" hygiene <repoRoot>`
+    read-only and recommend evaluating prose reductions through
+    `/delivery improve`'s ablation arm without weakening safety floors.
 
 Any model or routing change becomes a proposal through steps 7 and 8 like any
 other. Retro never edits model catalogues, model overrides, or routing policy in

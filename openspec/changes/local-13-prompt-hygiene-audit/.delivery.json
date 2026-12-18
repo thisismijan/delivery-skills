@@ -1,0 +1,13 @@
+{
+  "workItemKey": "LOCAL-13",
+  "complexitySignal": "medium",
+  "affectedAreas": [
+    "openspec/changes/local-13-prompt-hygiene-audit",
+    "openspec/specs/stage-skill-quality/spec.md",
+    "factory/scripts/skill-quality.ts",
+    "factory/scripts/skill-quality.test.ts",
+    "skills/delivery/workflows/improve.md",
+    "skills/delivery/workflows/retro.md",
+    "skills/delivery/checks/delivery-specs.test.ts"
+  ]
+}

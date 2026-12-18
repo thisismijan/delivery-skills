@@ -42,3 +42,25 @@ The pack's delivery contract suite SHALL run the skill-quality check for every a
 - **WHEN** the delivery contract suite runs
 - **THEN** every allowlisted workflow is checked
 - **AND** a planted missing recovery table fails the suite
+
+### Requirement: Advisory prompt-hygiene audit classifies uppercase imperative rules
+
+`factory/scripts/skill-quality.ts` SHALL provide `auditPromptHygiene` and a `hygiene [repo-root] [--files <path>...]` CLI subcommand that scans markdown skill files (`skills/**/*.md`) and optional repository instruction files (`CLAUDE.md`, `AGENTS.md`, or explicit `--files`) outside fenced code blocks for uppercase imperative rules (`MUST`, `MUST NOT`, `NEVER`, `ALWAYS`, `IMPORTANT`, `CRITICAL`, `REQUIRED`). Each imperative line SHALL be classified into `hook-enforced`, `deterministically-enforceable`, or `judgement`, checked for inline rationale, and emitted as deterministic advisory JSON (`{ ok: true, scannedFiles, totalImperatives, counts: { hookEnforced, deterministicallyEnforceable, judgement }, findings }`). Advisory hygiene findings SHALL NEVER cause `skill-quality.ts check` or `skill-quality.ts hygiene` to exit non-zero on valid inputs.
+
+#### Scenario: Hook-enforced duplicates, deterministically enforceable prose, and judgement rules are classified deterministically
+
+- **WHEN** `skill-quality.ts hygiene` runs on markdown files containing uppercase imperative rules
+- **THEN** `hook-enforced` lines without rationale emit `duplicate-without-rationale` naming the backing guard
+- **AND** `deterministically-enforceable` lines emit `enforceable-in-code`
+- **AND** `judgement` lines without rationale emit `judgement-missing-rationale`
+- **AND** fenced code blocks are ignored and `skill-quality.ts check` remains green
+
+### Requirement: Model-upgrade ablation guidance in retro and improve workflows
+
+When `.delivery/routing/model-inventory.json` records a default model-tier upgrade, `skills/delivery/workflows/retro.md` and `skills/delivery/workflows/improve.md` SHALL recommend running `skill-quality.ts hygiene` read-only and evaluating prose reductions through `improve.md`'s existing ablation arm without weakening safety floors or exceeding recorded skill size ceilings.
+
+#### Scenario: Retro and improve document model-upgrade prompt-hygiene ablation
+
+- **WHEN** `skills/delivery/workflows/retro.md` and `skills/delivery/workflows/improve.md` are checked by the delivery contract suite
+- **THEN** both workflows reference `.delivery/routing/model-inventory.json`, `skill-quality.ts hygiene`, and evaluating prose reductions via the ablation arm without weakening safety floors
+- **AND** both workflows stay within their ceilings in `factory/skill-size-ceilings.json`
