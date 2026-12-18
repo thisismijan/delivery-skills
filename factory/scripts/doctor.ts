@@ -30,7 +30,10 @@ import {
 	storeHookBootstrapCommand,
 } from "./cursor-store-hook";
 import { probeHostUsageStore } from "./host-usage-reader";
+import { hygieneDoctorChecks } from "./hygiene-audit";
 import { resolveStateRoot } from "./improvement-state";
+
+export { hygieneDoctorChecks };
 import {
 	loadMcpInventory,
 	mcpInventoryRelativePath,
@@ -1059,6 +1062,15 @@ export async function runDoctor(options: {
 	const legacyToken = legacyTokenMigrationDoctorCheck(home);
 	if (legacyToken) checks.push(legacyToken);
 	checks.push(openspecDoctorCheck(which, probe));
+	checks.push(
+		...(await hygieneDoctorChecks({
+			cwd: options.cwd,
+			env,
+			home,
+			runtime,
+			inGit,
+		})),
+	);
 
 	for (const name of [
 		"Merge or close a change",
