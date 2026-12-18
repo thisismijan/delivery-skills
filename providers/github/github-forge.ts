@@ -1055,11 +1055,7 @@ const RECENT_MERGED_MAX_LIMIT = 100;
 
 function parseRecentMergedLimit(raw: unknown): number {
 	if (raw === undefined) return RECENT_MERGED_DEFAULT_LIMIT;
-	if (
-		typeof raw !== "number" ||
-		!Number.isSafeInteger(raw) ||
-		raw < 1
-	) {
+	if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
 		fail("recent-merged limit must be a positive integer.");
 	}
 	return Math.min(raw, RECENT_MERGED_MAX_LIMIT);

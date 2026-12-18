@@ -352,16 +352,17 @@ export function isRevertChange(change: {
 	if (REVERT_TITLE_PATTERN.test(title) || REVERT_QUOTED_PATTERN.test(title)) {
 		return true;
 	}
-	if (
-		change.labels?.some((label) => REVERT_LABEL_PATTERN.test(label.trim()))
-	) {
+	if (change.labels?.some((label) => REVERT_LABEL_PATTERN.test(label.trim()))) {
 		return true;
 	}
 	const firstDescLine = (change.description ?? "")
 		.split(/\r?\n/)
 		.find((line) => line.trim().length > 0)
 		?.trim();
-	if (firstDescLine && /^reverts\s+(?:[#!]|\w+\/\w+[#!])?\d+/i.test(firstDescLine)) {
+	if (
+		firstDescLine &&
+		/^reverts\s+(?:[#!]|\w+\/\w+[#!])?\d+/i.test(firstDescLine)
+	) {
 		return true;
 	}
 	return false;
@@ -584,7 +585,8 @@ export function mineMergedChanges(
 		};
 	}
 
-	const configuredAuthors = options.factoryAuthors ?? loadConfig().factoryAuthors;
+	const configuredAuthors =
+		options.factoryAuthors ?? loadConfig().factoryAuthors;
 	const factoryAuthorSet = new Set(
 		configuredAuthors.map((author) => author.trim().toLowerCase()),
 	);

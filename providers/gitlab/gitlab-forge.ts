@@ -1269,11 +1269,7 @@ const RECENT_MERGED_MAX_LIMIT = 100;
 
 function parseRecentMergedLimit(raw: unknown): number {
 	if (raw === undefined) return RECENT_MERGED_DEFAULT_LIMIT;
-	if (
-		typeof raw !== "number" ||
-		!Number.isSafeInteger(raw) ||
-		raw < 1
-	) {
+	if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
 		fail("recent-merged limit must be a positive integer.");
 	}
 	return Math.min(raw, RECENT_MERGED_MAX_LIMIT);
@@ -1316,7 +1312,9 @@ function safeNoteAuthor(raw: unknown): string {
 	}
 }
 
-function extractDiscussionNotes(raw: unknown[]): Array<Record<string, unknown>> {
+function extractDiscussionNotes(
+	raw: unknown[],
+): Array<Record<string, unknown>> {
 	const notes: Array<Record<string, unknown>> = [];
 	for (const entry of raw) {
 		if (!isRecord(entry)) fail("GitLab discussion is malformed.");
