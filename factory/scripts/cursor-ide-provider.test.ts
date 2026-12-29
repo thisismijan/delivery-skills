@@ -919,3 +919,255 @@ test("reports live context token counts from contextTokensUsed or promptTokenBre
 	});
 	expect(none.capabilities.hasTokens).toBe(false);
 });
+
+test("extracts workspacePath from composer metadata, workspace.json, and parent subagent links", async () => {
+	const root = tempDir("ide-workspace-path-");
+	const globalDb = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(globalDb, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"parent-1": {
+				composerId: "parent-1",
+				name: "Parent chat",
+				trackedGitRepos: [{ repoPath: "/tmp/example/repo-a" }],
+				subagentComposerIds: ["child-via-list"],
+				createdAt: minutesAgoMs(15),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+			"child-via-list": {
+				composerId: "child-via-list",
+				name: "Subagent listed by parent",
+				createdAt: minutesAgoMs(14),
+				lastUpdatedAt: minutesAgoMs(2),
+			},
+			"child-via-subinfo": {
+				composerId: "child-via-subinfo",
+				name: "Subagent referencing parent",
+				subagentInfo: { parentComposerId: "parent-1" },
+				createdAt: minutesAgoMs(13),
+				lastUpdatedAt: minutesAgoMs(3),
+			},
+			"uri-only": {
+				composerId: "uri-only",
+				name: "Workspace URI composer",
+				workspaceIdentifier: {
+					uri: {
+						external: "file:///tmp/example/repo-b",
+					},
+				},
+				createdAt: minutesAgoMs(12),
+				lastUpdatedAt: minutesAgoMs(4),
+			},
+			"bad-path": {
+				composerId: "bad-path",
+				name: "Rejects relative and dash paths",
+				trackedGitRepos: [{ repoPath: "--evil-flag" }],
+				workspaceUris: ["https://example.com/not-local"],
+				createdAt: minutesAgoMs(11),
+				lastUpdatedAt: minutesAgoMs(5),
+			},
+		},
+	});
+
+	const wsDir = join(root, "workspaceStorage", "ws-hash-1");
+	mkdirSync(wsDir, { recursive: true });
+	writeFileSync(
+		join(wsDir, "workspace.json"),
+		JSON.stringify({ folder: "file:///tmp/example/repo-c" }),
+	);
+	seedStateDb(join(wsDir, "state.vscdb"), {
+		journalMode: "DELETE",
+		itemTableComposers: [
+			{
+				composerId: "ws-json-chat",
+				name: "Workspace JSON chat",
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		],
+	});
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(byId(res.sessions, "cursor-ide:parent-1").workspacePath).toBe(
+		"/tmp/example/repo-a",
+	);
+	expect(byId(res.sessions, "cursor-ide:child-via-list").workspacePath).toBe(
+		"/tmp/example/repo-a",
+	);
+	expect(byId(res.sessions, "cursor-ide:child-via-subinfo").workspacePath).toBe(
+		"/tmp/example/repo-a",
+	);
+	expect(byId(res.sessions, "cursor-ide:child-via-subinfo").repo).toBe(
+		"repo-a",
+	);
+	expect(byId(res.sessions, "cursor-ide:uri-only").workspacePath).toBe(
+		"/tmp/example/repo-b",
+	);
+	expect(byId(res.sessions, "cursor-ide:ws-json-chat").workspacePath).toBe(
+		"/tmp/example/repo-c",
+	);
+	expect(
+		byId(res.sessions, "cursor-ide:bad-path").workspacePath,
+	).toBeUndefined();
+});
+
+test("workspacePath handles workspaceUris, .code-workspace normalization, refuses symlinked workspace.json, and writes zero bytes", async () => {
+	const root = tempDir("ide-ws-hardening-");
+	const outsideDir = tempDir("ide-ws-outside-");
+	const outsideWsJson = join(outsideDir, "workspace.json");
+	writeFileSync(
+		outsideWsJson,
+		JSON.stringify({ folder: "file:///tmp/example/leaked-repo" }),
+	);
+
+	const globalDb = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(globalDb, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"ws-uris-file": {
+				composerId: "ws-uris-file",
+				name: "Workspace URIs .code-workspace",
+				workspaceUris: [
+					"https://example.com/ignored",
+					"file:///tmp/example/monorepo/dev.code-workspace",
+				],
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		},
+	});
+
+	const symWsDir = join(root, "workspaceStorage", "ws-symlink-json");
+	mkdirSync(symWsDir, { recursive: true });
+	symlinkSync(outsideWsJson, join(symWsDir, "workspace.json"));
+	seedStateDb(join(symWsDir, "state.vscdb"), {
+		journalMode: "DELETE",
+		itemTableComposers: [
+			{
+				composerId: "sym-ws-chat",
+				name: "Symlinked workspace.json chat",
+				createdAt: minutesAgoMs(9),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		],
+	});
+
+	const before = snapshotTree(root);
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(byId(res.sessions, "cursor-ide:ws-uris-file").workspacePath).toBe(
+		"/tmp/example/monorepo",
+	);
+	expect(
+		byId(res.sessions, "cursor-ide:sym-ws-chat").workspacePath,
+	).toBeUndefined();
+	expect(byId(res.sessions, "cursor-ide:sym-ws-chat").repo).toBeUndefined();
+	expect(snapshotTree(root)).toEqual(before);
+});
+
+test("rejects non-local workspaceIdentifier URIs (vscode-remote, ssh) even when fsPath/path are set and skips oversized workspace.json", async () => {
+	const root = tempDir("ide-remote-uri-");
+	const globalDb = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(globalDb, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"remote-ssh-scheme": {
+				composerId: "remote-ssh-scheme",
+				name: "SSH remote workspace",
+				workspaceIdentifier: {
+					uri: {
+						scheme: "vscode-remote",
+						authority: "ssh-remote+prod-box",
+						fsPath: "/home/ubuntu/remote-only-repo",
+						path: "/home/ubuntu/remote-only-repo",
+						external:
+							"vscode-remote://ssh-remote%2Bprod-box/home/ubuntu/remote-only-repo",
+					},
+				},
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+			"remote-external-only": {
+				composerId: "remote-external-only",
+				name: "External ssh URI without scheme field",
+				workspaceIdentifier: {
+					uri: {
+						fsPath: "/srv/remote-app",
+						path: "/srv/remote-app",
+						external: "ssh://devbox/srv/remote-app",
+					},
+				},
+				createdAt: minutesAgoMs(9),
+				lastUpdatedAt: minutesAgoMs(2),
+			},
+			"local-file-scheme": {
+				composerId: "local-file-scheme",
+				name: "Local file URI",
+				workspaceIdentifier: {
+					uri: {
+						scheme: "file",
+						fsPath: "/tmp/example/local-repo",
+						path: "/tmp/example/local-repo",
+						external: "file:///tmp/example/local-repo",
+					},
+				},
+				createdAt: minutesAgoMs(8),
+				lastUpdatedAt: minutesAgoMs(3),
+			},
+		},
+	});
+
+	const oversizedWsDir = join(root, "workspaceStorage", "ws-oversized");
+	mkdirSync(oversizedWsDir, { recursive: true });
+	writeFileSync(
+		join(oversizedWsDir, "workspace.json"),
+		JSON.stringify({
+			folder: "file:///tmp/example/oversized-repo",
+			pad: "x".repeat(260 * 1024),
+		}),
+	);
+	seedStateDb(join(oversizedWsDir, "state.vscdb"), {
+		journalMode: "DELETE",
+		itemTableComposers: [
+			{
+				composerId: "oversized-ws-chat",
+				name: "Oversized workspace.json chat",
+				createdAt: minutesAgoMs(7),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		],
+	});
+
+	const before = snapshotTree(root);
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(
+		byId(res.sessions, "cursor-ide:remote-ssh-scheme").workspacePath,
+	).toBeUndefined();
+	expect(
+		byId(res.sessions, "cursor-ide:remote-external-only").workspacePath,
+	).toBeUndefined();
+	expect(byId(res.sessions, "cursor-ide:local-file-scheme").workspacePath).toBe(
+		"/tmp/example/local-repo",
+	);
+	expect(
+		byId(res.sessions, "cursor-ide:oversized-ws-chat").workspacePath,
+	).toBeUndefined();
+	expect(
+		byId(res.sessions, "cursor-ide:oversized-ws-chat").repo,
+	).toBeUndefined();
+	expect(snapshotTree(root)).toEqual(before);
+});

@@ -67,6 +67,7 @@ export type SessionPeek = z.infer<typeof SessionPeek>;
 
 export const OpenTargetKind = z.enum([
 	"cursor-workspace",
+	"cursor-app",
 	"url",
 	"claude-desktop",
 	"terminal",
@@ -121,6 +122,10 @@ export interface OpenSessionOptions extends SessionDiscoveryOptions {
 const DEFAULT_MAX_EVENTS = 5;
 const MAX_TAIL_BYTES = 256 * 1024;
 const MAX_HEAD_BYTES = 64 * 1024;
+const MAX_CURSOR_PROJECTS = 256;
+const MAX_SUBAGENT_DIRS = 512;
+const USER_QUERY_OPEN_TAG = "<user_query>";
+const USER_QUERY_CLOSE_TAG = "</user_query>";
 const DEFAULT_GIT_TIMEOUT_MS = 2_000;
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -190,6 +195,45 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
 	return candidateReal.startsWith(prefix);
 }
 
+async function verifySegmentsWithinRoot(
+	rootReal: string,
+	baseReal: string,
+	segments: readonly string[],
+	kind: "file" | "dir",
+): Promise<string | undefined> {
+	if (segments.length === 0) return undefined;
+	try {
+		let cur = baseReal;
+		for (let i = 0; i < segments.length; i++) {
+			const segment = segments[i] as string;
+			if (
+				segment === "" ||
+				segment === "." ||
+				segment === ".." ||
+				segment.includes(sep) ||
+				segment.includes("/") ||
+				segment.includes("\\")
+			) {
+				return undefined;
+			}
+			cur = join(cur, segment);
+			const st = await lstat(cur);
+			if (st.isSymbolicLink()) return undefined;
+			const isLast = i === segments.length - 1;
+			if (!isLast && !st.isDirectory()) return undefined;
+			if (isLast && kind === "file" && !st.isFile()) return undefined;
+			if (isLast && kind === "dir" && !st.isDirectory()) return undefined;
+		}
+		const targetReal = await realpath(cur);
+		if (targetReal === rootReal || !isInsideRoot(rootReal, targetReal)) {
+			return undefined;
+		}
+		return targetReal;
+	} catch {
+		return undefined;
+	}
+}
+
 async function verifyPathWithinRoot(
 	rootDir: string,
 	targetPath: string,
@@ -211,33 +255,16 @@ async function verifyPathWithinRoot(
 		const rootStat = await lstat(rootReal);
 		if (!rootStat.isDirectory()) return undefined;
 		const segments = rel.split(sep).filter(Boolean);
-		let cur = rootReal;
-		for (let i = 0; i < segments.length; i++) {
-			cur = join(cur, segments[i] as string);
-			const st = await lstat(cur);
-			if (st.isSymbolicLink()) return undefined;
-			const isLast = i === segments.length - 1;
-			if (!isLast && !st.isDirectory()) return undefined;
-			if (isLast && kind === "file" && !st.isFile()) return undefined;
-			if (isLast && kind === "dir" && !st.isDirectory()) return undefined;
-		}
-		const targetReal = await realpath(cur);
-		if (targetReal === rootReal || !isInsideRoot(rootReal, targetReal)) {
-			return undefined;
-		}
-		return targetReal;
+		return await verifySegmentsWithinRoot(rootReal, rootReal, segments, kind);
 	} catch {
 		return undefined;
 	}
 }
 
-async function readTailBounded(
-	filePath: string,
-	rootDir: string,
+async function readTailFromVerifiedFile(
+	safePath: string,
 	maxBytes = MAX_TAIL_BYTES,
 ): Promise<string | undefined> {
-	const safePath = await verifyPathWithinRoot(rootDir, filePath, "file");
-	if (!safePath) return undefined;
 	try {
 		const st = await lstat(safePath);
 		if (st.isSymbolicLink() || !st.isFile()) return undefined;
@@ -259,6 +286,16 @@ async function readTailBounded(
 	} catch {
 		return undefined;
 	}
+}
+
+async function readTailBounded(
+	filePath: string,
+	rootDir: string,
+	maxBytes = MAX_TAIL_BYTES,
+): Promise<string | undefined> {
+	const safePath = await verifyPathWithinRoot(rootDir, filePath, "file");
+	if (!safePath) return undefined;
+	return readTailFromVerifiedFile(safePath, maxBytes);
 }
 
 async function readHeadBounded(
@@ -636,6 +673,265 @@ async function readDeliveryPeek(
 	return { events, ...(cwd ? { cwd } : {}) };
 }
 
+function unwrapUserQueryText(raw: string): string {
+	const lower = raw.toLowerCase();
+	const start = lower.indexOf(USER_QUERY_OPEN_TAG);
+	if (start === -1) return raw;
+	const contentStart = start + USER_QUERY_OPEN_TAG.length;
+	const end = lower.indexOf(USER_QUERY_CLOSE_TAG, contentStart);
+	if (end === -1) return raw;
+	const source = lower.length === raw.length ? raw : lower;
+	const inner = source.slice(contentStart, end).trim();
+	return inner ? inner : raw;
+}
+
+function parseCursorTranscriptText(text: string): {
+	events: PeekEvent[];
+	cwd?: string;
+} {
+	const events: PeekEvent[] = [];
+	let cwd: string | undefined;
+	for (const line of text.split("\n")) {
+		const row = parseJsonLine(line.trim());
+		if (!row) continue;
+		cwd ??= str(row.cwd) ?? str(row.workspacePath);
+		const timestamp = str(row.timestamp) ?? str(row.createdAt);
+		const role = str(row.role)?.toLowerCase();
+		const type = str(row.type)?.toLowerCase();
+		const messageObj = isRecord(row.message) ? row.message : undefined;
+		const rawContent = messageObj
+			? messageObj.content
+			: (row.content ?? row.text ?? row.message);
+
+		if (role === "user" || type === "user") {
+			if (row.isMeta === true || row.isSidechain === true) continue;
+			if (Array.isArray(rawContent)) {
+				for (const block of rawContent) {
+					if (typeof block === "string") {
+						const t = str(block);
+						if (t) pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+					} else if (isRecord(block)) {
+						const blockType = str(block.type)?.toLowerCase();
+						if (blockType === "tool_result") {
+							const tool =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								tool ? `Tool: ${tool}` : extractTextContent(block.content),
+								timestamp,
+							);
+						} else if (blockType === "text" || blockType === undefined) {
+							const t = str(block.text) ?? str(block.content);
+							if (t) {
+								pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+							}
+						}
+					}
+				}
+			} else {
+				const t = extractTextContent(rawContent);
+				if (t) pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+			}
+		} else if (
+			role === "tool" ||
+			type === "tool" ||
+			type === "tool_use" ||
+			type === "tool_call" ||
+			type === "tool_result"
+		) {
+			const tool = str(row.tool_name) ?? str(row.toolName) ?? str(row.name);
+			pushEvent(
+				events,
+				"tool",
+				tool ? `Tool: ${tool}` : extractTextContent(rawContent),
+				timestamp,
+			);
+		} else if (role === "assistant" || type === "assistant") {
+			if (Array.isArray(rawContent)) {
+				for (const block of rawContent) {
+					if (typeof block === "string") {
+						pushEvent(events, "assistant", str(block), timestamp);
+					} else if (isRecord(block)) {
+						const blockType = str(block.type)?.toLowerCase();
+						if (blockType === "tool_use" || blockType === "tool_call") {
+							const name =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								name ? `Tool: ${name}` : "Tool call",
+								timestamp,
+							);
+						} else if (blockType === "tool_result") {
+							const name =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								name ? `Tool: ${name}` : extractTextContent(block.content),
+								timestamp,
+							);
+						} else if (blockType === "text" || blockType === undefined) {
+							pushEvent(
+								events,
+								"assistant",
+								str(block.text) ?? str(block.content),
+								timestamp,
+							);
+						}
+					}
+				}
+			} else {
+				pushEvent(
+					events,
+					"assistant",
+					extractTextContent(rawContent),
+					timestamp,
+				);
+			}
+		}
+	}
+	return { events, ...(cwd ? { cwd } : {}) };
+}
+
+async function readCursorIdePeek(
+	sessionId: string,
+	cursorHome: string,
+): Promise<{ events: PeekEvent[]; cwd?: string }> {
+	if (!sessionId.startsWith("cursor-ide:")) {
+		return { events: [] };
+	}
+	const composerId = sessionId.slice("cursor-ide:".length);
+	if (!isSafeId(composerId) || !existsSync(cursorHome)) {
+		return { events: [] };
+	}
+
+	let cursorHomeReal: string;
+	try {
+		cursorHomeReal = await realpath(resolve(cursorHome));
+		const rootStat = await lstat(cursorHomeReal);
+		if (!rootStat.isDirectory()) return { events: [] };
+	} catch {
+		return { events: [] };
+	}
+
+	const projectsRootReal = await verifySegmentsWithinRoot(
+		cursorHomeReal,
+		cursorHomeReal,
+		["projects"],
+		"dir",
+	);
+	if (!projectsRootReal) {
+		return { events: [] };
+	}
+
+	const txDirs: string[] = [];
+	try {
+		const projects = (
+			await readdir(projectsRootReal, { withFileTypes: true })
+		).sort((a, b) => a.name.localeCompare(b.name));
+		let scannedProjects = 0;
+		for (const proj of projects) {
+			if (proj.isSymbolicLink() || !proj.isDirectory()) continue;
+			if (scannedProjects >= MAX_CURSOR_PROJECTS) break;
+			scannedProjects += 1;
+			const txDirReal = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				projectsRootReal,
+				[proj.name, "agent-transcripts"],
+				"dir",
+			);
+			if (!txDirReal) continue;
+			txDirs.push(txDirReal);
+		}
+	} catch {
+		return { events: [] };
+	}
+
+	for (const txDirReal of txDirs) {
+		const flatFile = await verifySegmentsWithinRoot(
+			cursorHomeReal,
+			txDirReal,
+			[`${composerId}.jsonl`],
+			"file",
+		);
+		if (flatFile) {
+			const text = await readTailFromVerifiedFile(flatFile);
+			if (text) {
+				const parsed = parseCursorTranscriptText(text);
+				if (parsed.events.length > 0 || parsed.cwd) {
+					return parsed;
+				}
+			}
+		}
+
+		const composerDirReal = await verifySegmentsWithinRoot(
+			cursorHomeReal,
+			txDirReal,
+			[composerId],
+			"dir",
+		);
+		if (!composerDirReal) continue;
+
+		for (const fileName of [`${composerId}.jsonl`, "transcript.jsonl"]) {
+			const nestedFile = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				composerDirReal,
+				[fileName],
+				"file",
+			);
+			if (!nestedFile) continue;
+			const text = await readTailFromVerifiedFile(nestedFile);
+			if (!text) continue;
+			const parsed = parseCursorTranscriptText(text);
+			if (parsed.events.length > 0 || parsed.cwd) {
+				return parsed;
+			}
+		}
+	}
+
+	let scannedSubagentDirs = 0;
+	for (const txDirReal of txDirs) {
+		if (scannedSubagentDirs >= MAX_SUBAGENT_DIRS) break;
+		let entries: Dirent[];
+		try {
+			entries = (await readdir(txDirReal, { withFileTypes: true })).sort(
+				(a, b) => a.name.localeCompare(b.name),
+			);
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+			if (scannedSubagentDirs >= MAX_SUBAGENT_DIRS) break;
+			scannedSubagentDirs += 1;
+			const subagentsDirReal = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				txDirReal,
+				[entry.name, "subagents"],
+				"dir",
+			);
+			if (!subagentsDirReal) continue;
+			const subFile = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				subagentsDirReal,
+				[`${composerId}.jsonl`],
+				"file",
+			);
+			if (!subFile) continue;
+			const text = await readTailFromVerifiedFile(subFile);
+			if (!text) continue;
+			const parsed = parseCursorTranscriptText(text);
+			if (parsed.events.length > 0 || parsed.cwd) {
+				return parsed;
+			}
+		}
+	}
+
+	return { events: [] };
+}
+
 async function readCursorCliPeek(
 	sessionId: string,
 	cursorHome: string,
@@ -657,6 +953,7 @@ async function readCursorCliPeek(
 				if (!(await verifyPathWithinRoot(cursorHome, txDir, "dir"))) continue;
 				candidates.push(
 					join(txDir, `${chatId}.jsonl`),
+					join(txDir, chatId, `${chatId}.jsonl`),
 					join(txDir, chatId, "transcript.jsonl"),
 				);
 			}
@@ -680,29 +977,9 @@ async function readCursorCliPeek(
 	for (const candidate of candidates) {
 		const text = await readTailBounded(candidate, cursorHome);
 		if (!text) continue;
-		const events: PeekEvent[] = [];
-		let cwd: string | undefined;
-		for (const line of text.split("\n")) {
-			const row = parseJsonLine(line.trim());
-			if (!row) continue;
-			cwd ??= str(row.cwd) ?? str(row.workspacePath);
-			const timestamp = str(row.timestamp) ?? str(row.createdAt);
-			const role = str(row.role)?.toLowerCase();
-			const type = str(row.type)?.toLowerCase();
-			const content = extractTextContent(
-				row.content ?? row.text ?? row.message,
-			);
-			if (role === "user" || type === "user") {
-				pushEvent(events, "user", content, timestamp);
-			} else if (role === "tool" || type === "tool_result") {
-				const tool = str(row.tool_name) ?? str(row.toolName);
-				pushEvent(events, "tool", tool ? `Tool: ${tool}` : content, timestamp);
-			} else if (role === "assistant" || type === "assistant") {
-				pushEvent(events, "assistant", content, timestamp);
-			}
-		}
-		if (events.length > 0 || cwd) {
-			return { events, ...(cwd ? { cwd } : {}) };
+		const parsed = parseCursorTranscriptText(text);
+		if (parsed.events.length > 0 || parsed.cwd) {
+			return parsed;
 		}
 	}
 	return { events: [] };
@@ -914,6 +1191,10 @@ export async function readSessionPeek(
 		const res = await readCursorCliPeek(session.id, cursorHome);
 		events = res.events;
 		discoveredCwd = res.cwd;
+	} else if (session.provider === "cursor-ide") {
+		const res = await readCursorIdePeek(session.id, cursorHome);
+		events = res.events;
+		discoveredCwd = res.cwd;
 	}
 
 	if (events.length === 0 && str(session.currentActivity)) {
@@ -1070,6 +1351,16 @@ function resolveOpenTarget(
 				targetKind: "url",
 				target: safeUrl,
 				argv: urlOpenArgv(platform, safeUrl),
+			};
+		}
+		if (session.provider === "cursor-ide" && candidateWorkspace === undefined) {
+			const argv =
+				platform === "darwin" ? ["open", "-a", "Cursor"] : ["cursor"];
+			return {
+				ok: true,
+				targetKind: "cursor-app",
+				target: "Cursor",
+				argv,
 			};
 		}
 		return {
