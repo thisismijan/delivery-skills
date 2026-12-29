@@ -143,9 +143,21 @@ test("GET / serves the dashboard HTML with CSP, nosniff and the monitor controls
 	expect(response.headers.get("x-content-type-options")).toBe("nosniff");
 	const html = await response.text();
 	expect(html).toContain("/api/sessions");
-	for (const badge of ["canKill", "hasTokens", "hasLiveActivity"]) {
-		expect(html).toContain(badge);
-	}
+	expect(html).not.toContain('"cap "');
+	expect(html).not.toContain(".cap{");
+	expect(html).not.toContain("hasTokens");
+	expect(html).not.toContain("hasLiveActivity");
+	const headerMatch = /<header class="topbar">([\s\S]*?)<\/header>/.exec(html);
+	expect(headerMatch).not.toBeNull();
+	expect(headerMatch?.[1]).not.toContain("view-cards");
+	expect(headerMatch?.[1]).not.toContain("view-timeline");
+	const sessionsPanelMatch =
+		/<div id="panel-sessions"[\s\S]*?(?=<div id="panel-runs")/.exec(html);
+	expect(sessionsPanelMatch).not.toBeNull();
+	expect(sessionsPanelMatch?.[0]).toContain('id="view-cards"');
+	expect(sessionsPanelMatch?.[0]).toContain('id="view-timeline"');
+	expect(html).toContain('id="provider-strip"');
+	expect(html).toContain("aria-pressed");
 	expect(html).toContain("Unavailable");
 	expect(html).toContain("textContent");
 	expect(html).not.toContain("innerHTML");
