@@ -3456,6 +3456,565 @@ test("keyboard triage ignores keystrokes while confirm dialog is open, on conten
 	expect(env.node("cards").byClass("focused")).toHaveLength(1);
 });
 
+function bootKeyboardTriageEnv(options: {
+	snapshots: AgentSession[][];
+	costSummary?: unknown;
+}) {
+	const html = renderMonitorHtml("deadbeef");
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<
+		string,
+		FakeNode & {
+			tagName: string;
+			focus: () => void;
+			blur: () => void;
+			scrollIntoView: () => void;
+		}
+	>();
+	const focusedNodes: FakeNode[] = [];
+	const blurredNodes: FakeNode[] = [];
+
+	const fakeDocument = {
+		title: "Delivery Mission Control",
+		activeElement: null as FakeNode | null,
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => attachFocusHelpers(new FakeNode(tag), tag),
+		createElementNS: (_ns: string, tag: string) =>
+			attachFocusHelpers(new FakeNode(tag), tag),
+		addEventListener: (name: string, fn: (event: unknown) => void) => {
+			docListeners[name] = [...(docListeners[name] ?? []), fn];
+		},
+	};
+	const docListeners: Record<string, ((event: unknown) => void)[]> = {};
+
+	function attachFocusHelpers(n: FakeNode, tag: string) {
+		const enhanced = n as FakeNode & {
+			tagName: string;
+			focus: () => void;
+			blur: () => void;
+			scrollIntoView: () => void;
+		};
+		enhanced.tagName = tag.toUpperCase();
+		enhanced.focus = () => {
+			fakeDocument.activeElement = enhanced;
+			focusedNodes.push(enhanced);
+		};
+		enhanced.blur = () => {
+			if (fakeDocument.activeElement === enhanced) {
+				fakeDocument.activeElement = null;
+			}
+			blurredNodes.push(enhanced);
+		};
+		enhanced.scrollIntoView = () => {};
+		return enhanced;
+	}
+
+	for (const match of html.matchAll(/<([a-z0-9]+)[^>]*\bid="([^"]+)"/gi)) {
+		const tag = match[1] as string;
+		const id = match[2] as string;
+		const node = attachFocusHelpers(new FakeNode(tag.toLowerCase()), tag);
+		if (
+			id === "collision-radar" ||
+			id === "timeline-panel" ||
+			id === "confirm-dialog" ||
+			id === "guardrails-dialog" ||
+			id === "shortcuts-dialog" ||
+			id === "monthly-usd-popover" ||
+			id === "verdict-drawer" ||
+			id === "result-banner" ||
+			id === "panel-runs" ||
+			id === "panel-digest"
+		) {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	nodes.get("filter-repo")?.appendChild(new FakeNode("option"));
+
+	const peekFetches: string[] = [];
+	let pollIndex = 0;
+	const fakeFetch = async (url: string, init?: RequestInit) => {
+		if (init?.method === "POST") {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ ok: true, status: "sent", message: "ok" }),
+			};
+		}
+		if (url.includes("/peek")) {
+			peekFetches.push(url);
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					id: "s1",
+					available: true,
+					source: "test",
+					events: [
+						{
+							ts: "2026-10-29T11:59:00.000Z",
+							kind: "tool",
+							summary: "Running tests",
+						},
+					],
+				}),
+			};
+		}
+		if (url === "/api/guardrails") {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					enabled: true,
+					maxMonthlyUsd: 50,
+					maxActiveSessions: 6,
+					maxTokensPerMinute: 100000,
+					maxSpinningSessions: 2,
+					autoKillSpinning: false,
+				}),
+			};
+		}
+		if (url.startsWith("/api/runs")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					runs: [],
+					summary: {
+						totalRuns: 0,
+						activeRuns: 0,
+						pausedRuns: 0,
+						doneRuns: 0,
+						pendingInboxCount: 0,
+					},
+				}),
+			};
+		}
+		if (url.startsWith("/api/digest")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					totalPapercuts: 0,
+					clusters: [],
+					seedCommands: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/timeline")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					window: "24h",
+					windowHours: 24,
+					windowStart: "2026-10-28T12:00:00.000Z",
+					windowEnd: "2026-10-29T12:00:00.000Z",
+					totalActiveMs: 0,
+					totalHumanWaitMs: 0,
+					longestWaitSession: null,
+					sessions: [],
+				}),
+			};
+		}
+		const current =
+			options.snapshots[Math.min(pollIndex, options.snapshots.length - 1)] ??
+			[];
+		pollIndex++;
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{
+						provider: "cursor-cloud",
+						mode: "available",
+						sessionCount: current.length,
+					},
+				],
+				sessions: current,
+				...(options.costSummary === undefined
+					? {}
+					: { costSummary: options.costSummary }),
+			}),
+		};
+	};
+
+	new Function("document", "fetch", "setTimeout", "clearTimeout", script)(
+		fakeDocument,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+	);
+
+	const dispatchKey = (
+		key: string,
+		target: Record<string, unknown> = { tagName: "BODY" },
+		extra: Record<string, unknown> = {},
+	) => {
+		let prevented = false;
+		for (const fn of docListeners.keydown ?? []) {
+			fn({
+				key,
+				target,
+				preventDefault: () => {
+					prevented = true;
+				},
+				...extra,
+			});
+		}
+		return prevented;
+	};
+
+	return {
+		html,
+		script,
+		node: (id: string) =>
+			nodes.get(id) as FakeNode & {
+				tagName: string;
+				focus: () => void;
+				blur: () => void;
+			},
+		document: fakeDocument,
+		focusedNodes,
+		blurredNodes,
+		peekFetches,
+		dispatchKey,
+	};
+}
+
+test("MUX-13: / focuses search even with zero visible sessions, p toggles Peek, and ? toggles textContent-only cheatsheet modal", async () => {
+	const s1 = session("s-alpha", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+		task: "alpha task",
+	});
+	const s2 = session("s-beta", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+		task: "beta task",
+	});
+	const env = bootKeyboardTriageEnv({ snapshots: [[s1, s2]] });
+	await settle();
+
+	// HTML contains accessible #shortcuts-dialog initially hidden
+	expect(env.html).toContain('id="shortcuts-dialog"');
+	expect(env.html).toMatch(/id="shortcuts-dialog"[^>]*role="dialog"/);
+	expect(env.html).toMatch(/id="shortcuts-dialog"[^>]*aria-modal="true"/);
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+
+	// `/` focuses #filter-search with preventDefault
+	const search = env.node("filter-search");
+	expect(env.dispatchKey("/")).toBe(true);
+	expect(env.document.activeElement).toBe(search);
+
+	// Even when filter hides all sessions (visibleSessions().length === 0), `/` still focuses #filter-search
+	search.value = "no-such-session-match";
+	for (const fn of search.listeners.input ?? []) fn({ target: search });
+	expect(env.node("kpi-sessions").textContent).toBe("0");
+	search.blur();
+	expect(env.document.activeElement).toBeNull();
+	expect(env.dispatchKey("/")).toBe(true);
+	expect(env.document.activeElement).toBe(search);
+
+	// Clear search so both sessions are visible again
+	search.value = "";
+	for (const fn of search.listeners.input ?? []) fn({ target: search });
+	search.blur();
+	expect(env.node("kpi-sessions").textContent).toBe("2");
+
+	// On non-Sessions tabs, `/` and `p` do not fire on hidden cards, while `?` still works
+	env.node("tab-runs").click();
+	await settle();
+	expect(env.dispatchKey("/")).toBe(false);
+	expect(env.document.activeElement).not.toBe(search);
+	expect(env.dispatchKey("p")).toBe(false);
+	expect(env.peekFetches).toHaveLength(0);
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(env.node("shortcuts-dialog").hidden).toBe(false);
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+
+	// Return to Sessions tab, focus first card with `j`, toggle Peek on and off with `p`
+	env.node("tab-sessions").click();
+	expect(env.dispatchKey("j")).toBe(true);
+	expect(env.node("cards").byClass("focused")).toHaveLength(1);
+
+	expect(env.dispatchKey("p")).toBe(true);
+	await settle();
+	expect(env.peekFetches).toHaveLength(1);
+	expect(env.peekFetches[0]).toContain("/api/sessions/s-alpha/peek");
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(1);
+	expect(env.node("cards").byClass("peek-btn")[0]?.textContent).toBe(
+		"Hide Peek",
+	);
+	expect(env.node("cards").byClass("focused")).toHaveLength(1);
+
+	// Second `p` closes Peek consistently with `.peek-btn`
+	expect(env.dispatchKey("p")).toBe(true);
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(0);
+	expect(env.node("cards").byClass("peek-btn")[0]?.textContent).toBe("Peek");
+
+	// `?` opens textContent-only cheatsheet modal listing all 8 supported shortcuts
+	expect(env.dispatchKey("?")).toBe(true);
+	const shortcutsDlg = env.node("shortcuts-dialog");
+	expect(shortcutsDlg.hidden).toBe(false);
+	const keyLabels = shortcutsDlg
+		.byClass("shortcut-key")
+		.map((n) => n.textContent);
+	for (const k of ["j", "k", "v", "o", "/", "p", "Escape", "?"]) {
+		expect(keyLabels).toContain(k);
+	}
+	expect(shortcutsDlg.byClass("shortcut-desc")).toHaveLength(8);
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(env.script).not.toContain(forbidden);
+	}
+
+	// While cheatsheet modal is open, j/k/v/o///p are ignored
+	for (const key of ["j", "k", "v", "o", "/", "p"]) {
+		expect(env.dispatchKey(key)).toBe(false);
+	}
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(0);
+
+	// Pressing `?` again closes cheatsheet modal
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(shortcutsDlg.hidden).toBe(true);
+
+	// Re-open with `?` -> Close button closes modal
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(shortcutsDlg.hidden).toBe(false);
+	shortcutsDlg.byClass("shortcuts-close")[0]?.click();
+	expect(shortcutsDlg.hidden).toBe(true);
+
+	// Re-open with `?` -> clicking inside .dialog keeps it open, clicking backdrop closes it
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(shortcutsDlg.hidden).toBe(false);
+	const innerBox = shortcutsDlg.byClass("dialog")[0] as FakeNode;
+	for (const fn of shortcutsDlg.listeners.click ?? []) fn({ target: innerBox });
+	expect(shortcutsDlg.hidden).toBe(false);
+	shortcutsDlg.click();
+	expect(shortcutsDlg.hidden).toBe(true);
+});
+
+test("MUX-13: Escape closes topmost open overlay first without clearing search, then clears and blurs #filter-search", async () => {
+	const s1 = session("s-alpha", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+		task: "alpha task",
+	});
+	const s2 = session("s-beta", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+		task: "beta task",
+	});
+	const env = bootKeyboardTriageEnv({
+		snapshots: [[s1, s2]],
+		costSummary: {
+			month: "2026-10",
+			monthlyUsd: 12.0,
+			activeTokensPerMinute: null,
+			spinningCount: 0,
+			measuredSessions: 1,
+			unmeasuredSessions: 1,
+			byProvider: [
+				{
+					provider: "cursor-cloud",
+					monthlyUsd: 12.0,
+					totalTokens: 1_000_000,
+					sessionCount: 2,
+					measuredSessions: 1,
+					unmeasuredSessions: 1,
+					pricingNote: "Baseline",
+				},
+			],
+		},
+	});
+	await settle();
+
+	const search = env.node("filter-search");
+	search.value = "alpha";
+	for (const fn of search.listeners.input ?? []) fn({ target: search });
+	search.focus();
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+
+	// Test #shortcuts-dialog dismissed first by Escape without clearing search
+	expect(env.dispatchKey("?")).toBe(true);
+	expect(env.node("shortcuts-dialog").hidden).toBe(false);
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+	expect(search.value).toBe("alpha");
+
+	// Stack Peek + Monthly USD popover + Verdict drawer + Guardrails modal + Confirm modal
+	expect(env.dispatchKey("j")).toBe(true);
+	expect(env.dispatchKey("p")).toBe(true);
+	await settle();
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(1);
+
+	env.node("kpi-monthly-usd").click();
+	expect(env.node("monthly-usd-popover").hidden).toBe(false);
+
+	const drawer = env.node("verdict-drawer");
+	drawer.appendChild(new FakeNode("div"));
+	drawer.hidden = false;
+
+	env.node("guardrails-btn").click();
+	await settle();
+	expect(env.node("guardrails-dialog").hidden).toBe(false);
+
+	env.node("cards").byClass("kill-btn")[0]?.click();
+	expect(env.node("confirm-dialog").hidden).toBe(false);
+
+	// 1. Escape closes #confirm-dialog first
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(env.node("confirm-dialog").hidden).toBe(true);
+	expect(env.node("guardrails-dialog").hidden).toBe(false);
+	expect(search.value).toBe("alpha");
+
+	// 2. Escape closes #guardrails-dialog even when focus is inside a Guardrails numeric input
+	const grInput = env
+		.node("guardrails-dialog")
+		.byClass("gr-max-usd")[0] as FakeNode;
+	expect(
+		env.dispatchKey("Escape", grInput as unknown as Record<string, unknown>),
+	).toBe(true);
+	expect(env.node("guardrails-dialog").hidden).toBe(true);
+	expect(drawer.hidden).toBe(false);
+	expect(search.value).toBe("alpha");
+
+	// 3. Escape closes #verdict-drawer
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(drawer.hidden).toBe(true);
+	expect(env.node("monthly-usd-popover").hidden).toBe(false);
+	expect(search.value).toBe("alpha");
+
+	// 4. Escape closes #monthly-usd-popover and refocuses #kpi-monthly-usd
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(env.node("monthly-usd-popover").hidden).toBe(true);
+	expect(env.document.activeElement).toBe(env.node("kpi-monthly-usd"));
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(1);
+	expect(search.value).toBe("alpha");
+
+	// 5. Escape closes visible Peek panel without clearing search
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(env.node("cards").byClass("peek-drawer")).toHaveLength(0);
+	expect(env.node("cards").byClass("peek-btn")[0]?.textContent).toBe("Peek");
+	expect(search.value).toBe("alpha");
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+
+	// 6. With no overlay open, Escape clears #filter-search (restoring all sessions) and blurs it
+	search.focus();
+	expect(
+		env.dispatchKey("Escape", search as unknown as Record<string, unknown>),
+	).toBe(true);
+	expect(search.value).toBe("");
+	expect(env.node("kpi-sessions").textContent).toBe("2");
+	expect(env.document.activeElement).toBeNull();
+	expect(env.blurredNodes).toContain(search);
+
+	// 7. Focusing empty #filter-search with `/` and pressing Escape blurs it
+	expect(env.dispatchKey("/")).toBe(true);
+	expect(env.document.activeElement).toBe(search);
+	expect(
+		env.dispatchKey("Escape", search as unknown as Record<string, unknown>),
+	).toBe(true);
+	expect(env.document.activeElement).toBeNull();
+});
+
+test("MUX-13: editable targets, open confirm/guardrails modals, and modifier keys ignore non-Escape shortcuts", async () => {
+	const s1 = session("cursor-cloud:bc-edit", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+		status: "active",
+	});
+	const env = bootKeyboardTriageEnv({ snapshots: [[s1]] });
+	await settle();
+
+	const search = env.node("filter-search");
+	const followupInput = env
+		.node("cards")
+		.byClass("followup-input")[0] as FakeNode;
+	const nonEscapeShortcuts = ["/", "p", "j", "k", "v", "o", "?"];
+
+	// Focus inside #filter-search, .followup-input, textarea, select, and contentEditable ignores all non-Escape shortcuts
+	const editableTargets: Record<string, unknown>[] = [
+		search as unknown as Record<string, unknown>,
+		followupInput as unknown as Record<string, unknown>,
+		{ tagName: "TEXTAREA" },
+		{ tagName: "SELECT" },
+		{ tagName: "DIV", isContentEditable: true },
+	];
+	for (const target of editableTargets) {
+		for (const key of nonEscapeShortcuts) {
+			expect(env.dispatchKey(key, target)).toBe(false);
+		}
+	}
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+	expect(env.peekFetches).toHaveLength(0);
+
+	// Guardrails numeric input ignores all non-Escape shortcuts while still allowing Escape
+	env.node("guardrails-btn").click();
+	await settle();
+	const grNumInput = env
+		.node("guardrails-dialog")
+		.byClass("gr-max-usd")[0] as FakeNode;
+	for (const key of nonEscapeShortcuts) {
+		expect(
+			env.dispatchKey(key, grNumInput as unknown as Record<string, unknown>),
+		).toBe(false);
+		expect(env.dispatchKey(key)).toBe(false);
+	}
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+	expect(
+		env.dispatchKey("Escape", grNumInput as unknown as Record<string, unknown>),
+	).toBe(true);
+	expect(env.node("guardrails-dialog").hidden).toBe(true);
+
+	// Confirm dialog ignores all non-Escape shortcuts including `?`, while Escape closes it
+	env.node("cards").byClass("kill-btn")[0]?.click();
+	expect(env.node("confirm-dialog").hidden).toBe(false);
+	for (const key of nonEscapeShortcuts) {
+		expect(env.dispatchKey(key)).toBe(false);
+	}
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(env.node("confirm-dialog").hidden).toBe(true);
+
+	// Modifier keys ignore all shortcuts including Escape
+	for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+		for (const key of [...nonEscapeShortcuts, "Escape"]) {
+			expect(env.dispatchKey(key, { tagName: "BODY" }, mod)).toBe(false);
+		}
+	}
+	expect(env.node("cards").byClass("focused")).toHaveLength(0);
+	expect(env.node("shortcuts-dialog").hidden).toBe(true);
+});
+
 test("refreshTimeline drops out-of-order stale window responses and aborts prior timeline fetches", async () => {
 	const html = renderMonitorHtml();
 	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
@@ -4814,14 +5373,20 @@ test("Monthly USD popover dismisses on toggle click, outside click, and Escape w
 	expect(env.node("panel-runs").hidden).toBe(false);
 	expect(env.node("panel-sessions").hidden).toBe(true);
 
-	// 4. Switch back to Sessions tab, open confirm-dialog, verify Escape does not hijack the open modal
+	// 4. Switch back to Sessions tab, open popover and confirm-dialog, verify Escape dismisses confirm-dialog first without closing popover or altering filters
 	env.node("tab-sessions").click();
 	expect(env.node("kpi-sessions").textContent).toBe("1");
+	trigger.click();
+	expect(popover.hidden).toBe(false);
 	env.node("cards").byClass("kill-btn")[0]?.click();
 	expect(env.node("confirm-dialog").hidden).toBe(false);
 	const preventedDuringModal = env.dispatchKey("Escape");
-	expect(preventedDuringModal).toBe(false);
-	expect(env.node("confirm-dialog").hidden).toBe(false);
+	expect(preventedDuringModal).toBe(true);
+	expect(env.node("confirm-dialog").hidden).toBe(true);
+	expect(popover.hidden).toBe(false);
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+	expect(env.dispatchKey("Escape")).toBe(true);
+	expect(popover.hidden).toBe(true);
 });
 
 interface ThemeEnvOptions {
