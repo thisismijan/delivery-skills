@@ -2259,6 +2259,267 @@ test("Guardrails modal displays configError notice when config file is corrupt a
 	expect(posts[0]?.url).toBe("/api/guardrails");
 });
 
+test("Guardrails modal renders explicit units and concise helper text for all numeric fields", async () => {
+	const { node } = boot(
+		[session("A", true)],
+		undefined,
+		{},
+		{
+			guardrailsConfig: {
+				enabled: true,
+				maxStalledMinutes: 20,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 150,
+				maxActiveCap: 8,
+			},
+		},
+	);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+
+	const dialog = node("guardrails-dialog");
+	expect(dialog.hidden).toBe(false);
+
+	const groups = dialog.byClass("gr-field-group");
+	expect(groups).toHaveLength(3);
+
+	const stalledGroup = groups.find(
+		(g) => g.byClass("gr-max-stalled").length > 0,
+	);
+	const usdGroup = groups.find((g) => g.byClass("gr-usd-threshold").length > 0);
+	const capGroup = groups.find((g) => g.byClass("gr-max-active").length > 0);
+
+	expect(stalledGroup?.byClass("gr-unit")[0]?.textContent).toBe("minutes");
+	expect(stalledGroup?.byClass("gr-helper")[0]?.textContent).toContain(
+		"1-1440",
+	);
+
+	expect(usdGroup?.byClass("gr-unit")[0]?.textContent).toBe("USD/month");
+	expect(usdGroup?.byClass("gr-helper")[0]?.textContent).toContain(
+		"0 disables",
+	);
+
+	expect(capGroup?.byClass("gr-unit")[0]?.textContent).toBe("sessions");
+	expect(capGroup?.byClass("gr-helper")[0]?.textContent).toContain("1-500");
+
+	expect(dialog.byClass("gr-enabled")[0]?.checked).toBe(true);
+	expect(dialog.byClass("gr-max-stalled")[0]?.value).toBe("20");
+	expect(dialog.byClass("gr-auto-stop")[0]?.checked).toBe(false);
+	expect(dialog.byClass("gr-usd-threshold")[0]?.value).toBe("150");
+	expect(dialog.byClass("gr-max-active")[0]?.value).toBe("8");
+});
+
+test("Guardrails modal live preview warns immediately when thresholds trigger against live spend or active sessions and clears when raised or disabled", async () => {
+	const emit = (target: FakeNode | undefined, eventName: string) => {
+		if (!target) return;
+		for (const fn of target.listeners[eventName] ?? []) fn({ target });
+	};
+	const liveSessions = [
+		session("s1", true, { status: "active" }),
+		session("s2", true, { status: "active" }),
+		session("s3", true, { status: "active" }),
+		session("s4", true, { status: "active" }),
+		session("s5", true, { status: "active" }),
+		session("s6", false, { status: "finished" }),
+	];
+	const { node, posts } = boot(
+		liveSessions,
+		undefined,
+		{},
+		{
+			costSummary: { monthlyUsd: 40, todayUsd: 12, byProvider: [] },
+			guardrailsConfig: {
+				enabled: true,
+				maxStalledMinutes: 15,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 100,
+				maxActiveCap: 10,
+			},
+		},
+	);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+
+	const dialog = node("guardrails-dialog");
+	const preview = dialog.byClass("gr-preview-warning")[0];
+	const enabledInput = dialog.byClass("gr-enabled")[0];
+	const usdInput = dialog.byClass("gr-usd-threshold")[0];
+	const capInput = dialog.byClass("gr-max-active")[0];
+
+	expect(preview).toBeDefined();
+	expect(preview?.getAttribute("role")).toBe("status");
+	expect(preview?.hidden).toBe(true);
+	expect(preview?.textContent).toBe("");
+
+	// Monthly USD below live $40.00 triggers immediately
+	if (usdInput) usdInput.value = "30";
+	emit(usdInput, "input");
+	expect(preview?.hidden).toBe(false);
+	expect(preview?.textContent).toContain("$40.00");
+	expect(preview?.textContent).toContain("$30.00");
+	expect(posts).toEqual([]);
+
+	// Exact equality ($40.00 >= $40.00) also matches evaluateGuardrails
+	if (usdInput) usdInput.value = "40";
+	emit(usdInput, "input");
+	expect(preview?.hidden).toBe(false);
+	expect(preview?.textContent).toContain("$40.00");
+
+	// Raising USD above $40.00 clears immediately without submitting
+	if (usdInput) usdInput.value = "40.01";
+	emit(usdInput, "input");
+	expect(preview?.hidden).toBe(true);
+	expect(preview?.textContent).toBe("");
+	expect(posts).toEqual([]);
+
+	// Active cap below live 5 active sessions triggers immediately
+	if (capInput) capInput.value = "4";
+	emit(capInput, "input");
+	expect(preview?.hidden).toBe(false);
+	expect(preview?.textContent).toContain("4");
+	expect(preview?.textContent).toContain("5");
+
+	// Both monthly USD and active cap triggering simultaneously
+	if (usdInput) usdInput.value = "35";
+	emit(usdInput, "input");
+	expect(preview?.hidden).toBe(false);
+	expect(preview?.textContent).toContain("$40.00");
+	expect(preview?.textContent).toContain("5");
+
+	// Disabling guardrails clears immediately without submitting
+	if (enabledInput) enabledInput.checked = false;
+	emit(enabledInput, "change");
+	expect(preview?.hidden).toBe(true);
+	expect(preview?.textContent).toBe("");
+	expect(posts).toEqual([]);
+
+	// Re-enabling guardrails restores the preview warning immediately
+	if (enabledInput) enabledInput.checked = true;
+	emit(enabledInput, "change");
+	expect(preview?.hidden).toBe(false);
+
+	// Raising both thresholds above live values (cap === 5 does not exceed 5) clears immediately
+	if (usdInput) usdInput.value = "50";
+	emit(usdInput, "change");
+	if (capInput) capInput.value = "5";
+	emit(capInput, "change");
+	expect(preview?.hidden).toBe(true);
+	expect(preview?.textContent).toBe("");
+	expect(posts).toEqual([]);
+});
+
+test("Guardrails modal live preview shows on open, handles zero/empty/non-numeric/missing snapshot cleanly, and keeps Save functional", async () => {
+	const emit = (target: FakeNode | undefined, eventName: string) => {
+		if (!target) return;
+		for (const fn of target.listeners[eventName] ?? []) fn({ target });
+	};
+	const liveSessions = [
+		session("a1", true, { status: "active" }),
+		session("a2", true, { status: "active" }),
+		session("a3", true, { status: "active" }),
+		session("a4", true, { status: "active" }),
+		session("a5", true, { status: "active" }),
+	];
+
+	// 1. Opens with thresholds already below live values -> warns immediately on open
+	const { node, posts } = boot(
+		liveSessions,
+		undefined,
+		{},
+		{
+			costSummary: { monthlyUsd: 40, todayUsd: 10, byProvider: [] },
+			guardrailsConfig: {
+				enabled: true,
+				maxStalledMinutes: 15,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 25,
+				maxActiveCap: 3,
+			},
+		},
+	);
+	await settle();
+
+	node("guardrails-btn").click();
+	await settle();
+
+	const dialog = node("guardrails-dialog");
+	const preview = dialog.byClass("gr-preview-warning")[0];
+	const usdInput = dialog.byClass("gr-usd-threshold")[0];
+	const capInput = dialog.byClass("gr-max-active")[0];
+	const saveBtn = dialog.byClass("gr-save")[0];
+
+	expect(preview?.hidden).toBe(false);
+	expect(preview?.textContent).toContain("$40.00");
+	expect(preview?.textContent).toContain("5");
+
+	// 2. Zero (disabled USD), empty, whitespace, and non-numeric values never emit NaN or false warnings
+	for (const badVal of ["0", "", "   ", "abc"]) {
+		if (usdInput) usdInput.value = badVal;
+		emit(usdInput, "input");
+		if (capInput) capInput.value = badVal;
+		emit(capInput, "input");
+		expect(preview?.hidden).toBe(true);
+		expect(preview?.textContent).not.toContain("NaN");
+	}
+
+	// 3. Save remains enabled and submits POST /api/guardrails even while preview warning is visible
+	if (usdInput) usdInput.value = "25";
+	emit(usdInput, "input");
+	if (capInput) capInput.value = "3";
+	emit(capInput, "input");
+	expect(preview?.hidden).toBe(false);
+	expect(saveBtn?.disabled).toBe(false);
+
+	saveBtn?.click();
+	await settle();
+
+	expect(dialog.hidden).toBe(true);
+	expect(posts).toHaveLength(1);
+	expect(posts[0]?.url).toBe("/api/guardrails");
+	expect(posts[0]?.body).toEqual({
+		enabled: true,
+		maxStalledMinutes: 15,
+		autoStopSpinning: false,
+		monthlyUsdAlertThreshold: 25,
+		maxActiveCap: 3,
+	});
+	expect(node("result-banner").textContent).toContain("Guardrails saved");
+
+	// 4. Missing costSummary / empty sessions does not warn or throw
+	const noCost = boot(
+		[],
+		undefined,
+		{},
+		{
+			guardrailsConfig: {
+				enabled: true,
+				maxStalledMinutes: 15,
+				autoStopSpinning: false,
+				monthlyUsdAlertThreshold: 1,
+				maxActiveCap: 1,
+			},
+		},
+	);
+	await settle();
+	noCost.node("guardrails-btn").click();
+	await settle();
+	const noCostPreview = noCost
+		.node("guardrails-dialog")
+		.byClass("gr-preview-warning")[0];
+	expect(noCostPreview?.hidden).toBe(true);
+	expect(noCostPreview?.textContent).toBe("");
+
+	// 5. Strict textContent-only DOM construction in rendered HTML/script
+	const html = renderMonitorHtml();
+	expect(html).not.toMatch(
+		/\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/,
+	);
+});
+
 function bootInteractive(options: {
 	snapshots: AgentSession[][];
 	postResult?: (post: Posted) => unknown;

@@ -2920,14 +2920,61 @@ function checkboxField(labelText, className, checked) {
   return { row: row, input: input };
 }
 
-function numberField(labelText, className, value) {
+function numberField(labelText, className, value, opts) {
+  var group = el("div", "gr-field-group");
   var row = el("label", "field");
   row.appendChild(el("span", "", labelText));
+  var control = el("span", "gr-field-control");
+  control.style.display = "inline-flex";
+  control.style.alignItems = "center";
+  control.style.gap = "6px";
   var input = el("input", className);
   input.type = "number";
   input.value = String(value);
-  row.appendChild(input);
-  return { row: row, input: input };
+  control.appendChild(input);
+  if (opts && opts.unit) {
+    control.appendChild(el("span", "tag mono gr-unit", opts.unit));
+  }
+  row.appendChild(control);
+  group.appendChild(row);
+  if (opts && opts.helper) {
+    var helper = el("div", "activity gr-helper", opts.helper);
+    helper.style.marginTop = "2px";
+    group.appendChild(helper);
+  }
+  return { row: group, input: input };
+}
+
+function parseFiniteGuardrailNumber(raw) {
+  if (raw === null || raw === undefined) return null;
+  var text = String(raw).trim();
+  if (!text) return null;
+  var n = Number(text);
+  return isFinite(n) ? n : null;
+}
+
+function computeGuardrailsPreview(enabled, rawUsd, rawCap, snapshot) {
+  if (!enabled || !snapshot) return [];
+  var warnings = [];
+  var liveMonthlyUsd = snapshot.costSummary && typeof snapshot.costSummary.monthlyUsd === "number" && isFinite(snapshot.costSummary.monthlyUsd)
+    ? snapshot.costSummary.monthlyUsd
+    : null;
+  var enteredUsd = parseFiniteGuardrailNumber(rawUsd);
+  if (liveMonthlyUsd !== null && enteredUsd !== null && enteredUsd > 0 && liveMonthlyUsd >= enteredUsd) {
+    warnings.push(
+      "Monthly USD threshold ($" + enteredUsd.toFixed(2) + " USD/month) would trigger immediately against current live monthly spend ($" + liveMonthlyUsd.toFixed(2) + ")."
+    );
+  }
+  var liveActive = Array.isArray(snapshot.sessions)
+    ? snapshot.sessions.filter(function (s) { return s && s.status === "active"; }).length
+    : null;
+  var enteredCap = parseFiniteGuardrailNumber(rawCap);
+  if (liveActive !== null && enteredCap !== null && enteredCap > 0 && liveActive > enteredCap) {
+    warnings.push(
+      "Max active sessions cap (" + enteredCap + " sessions) would trigger immediately against current live active sessions (" + liveActive + ")."
+    );
+  }
+  return warnings;
 }
 
 function renderGuardrailsDialog(cfg) {
@@ -2936,16 +2983,52 @@ function renderGuardrailsDialog(cfg) {
   box.appendChild(el("h2", "", "Guardrails Configuration"));
 
   var enabledF = checkboxField("Enable guardrails", "gr-enabled", cfg.enabled);
-  var stalledF = numberField("Max stalled minutes", "gr-max-stalled", cfg.maxStalledMinutes);
+  var stalledF = numberField("Max stalled minutes", "gr-max-stalled", cfg.maxStalledMinutes, {
+    unit: "minutes",
+    helper: "Alerts when an active session shows no progress for this many minutes (1-1440)."
+  });
   var autoStopF = checkboxField("Auto-stop spinning (canKill only)", "gr-auto-stop", cfg.autoStopSpinning);
-  var usdF = numberField("Monthly USD alert threshold", "gr-usd-threshold", cfg.monthlyUsdAlertThreshold);
-  var capF = numberField("Max active sessions cap", "gr-max-active", cfg.maxActiveCap);
+  var usdF = numberField("Monthly USD alert threshold", "gr-usd-threshold", cfg.monthlyUsdAlertThreshold, {
+    unit: "USD/month",
+    helper: "Alerts when live monthly USD spend reaches this amount (0 disables)."
+  });
+  var capF = numberField("Max active sessions cap", "gr-max-active", cfg.maxActiveCap, {
+    unit: "sessions",
+    helper: "Alerts when active sessions exceed this cap (1-500)."
+  });
 
   box.appendChild(enabledF.row);
   box.appendChild(stalledF.row);
   box.appendChild(autoStopF.row);
   box.appendChild(usdF.row);
   box.appendChild(capF.row);
+
+  var previewNode = el("div", "notice gr-preview-warning", "");
+  previewNode.setAttribute("role", "status");
+  previewNode.hidden = true;
+  function updatePreview() {
+    var warnings = computeGuardrailsPreview(
+      !!enabledF.input.checked,
+      usdF.input.value,
+      capF.input.value,
+      state.snapshot
+    );
+    if (warnings.length === 0) {
+      previewNode.textContent = "";
+      previewNode.hidden = true;
+    } else {
+      previewNode.textContent = "Preview warning: " + warnings.join(" ");
+      previewNode.hidden = false;
+    }
+  }
+  enabledF.input.addEventListener("change", updatePreview);
+  enabledF.input.addEventListener("input", updatePreview);
+  usdF.input.addEventListener("input", updatePreview);
+  usdF.input.addEventListener("change", updatePreview);
+  capF.input.addEventListener("input", updatePreview);
+  capF.input.addEventListener("change", updatePreview);
+  updatePreview();
+  box.appendChild(previewNode);
 
   var errNode = el("div", "error gr-error", "");
   if (cfg && cfg.configError) {
