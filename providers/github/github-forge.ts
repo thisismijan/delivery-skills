@@ -196,6 +196,9 @@ export function normalizeChange(
 		description: asString(raw.body) ?? "",
 		author: authorName(raw.user),
 		url: requiredString(raw, "html_url"),
+		...(asString(raw.created_at)
+			? { createdAt: asString(raw.created_at) }
+			: {}),
 		revisions,
 		pipeline: pipeline ?? { available: false },
 		mergeability: mergeabilityEvidence(raw),
@@ -869,7 +872,10 @@ async function handleCreate(
 ): Promise<unknown> {
 	const { input, target, token } = await withGitHubContext(envelope, deps);
 	requireApproved(input);
-	if (input.draft !== true) fail("GitHub change creation must be draft.");
+	const draft = asBoolean(input.draft);
+	if (draft === undefined) {
+		fail("GitHub change creation requires a draft boolean.");
+	}
 	const created = await githubCall(
 		deps,
 		token,
@@ -880,7 +886,7 @@ async function handleCreate(
 			head: requireText(input, "sourceBranch"),
 			base: requireText(input, "targetBranch"),
 			body: asString(input.description) ?? "",
-			draft: true,
+			draft,
 		},
 	);
 	const change = normalizeChange(created);

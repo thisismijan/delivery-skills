@@ -18,7 +18,7 @@ When the plan is approved, ask once whether an infrastructure CI failure may be 
 
 ## Review rounds and model escalation
 
-Review, then address-comments, then review again counts as one round. After `maxReviewRounds` rounds (`MAX_REVIEW_ROUNDS`, default 3; the run level sets 2 at `min` and 4 at `max`) without `[ready !N]`, stop and ask the operator how to proceed.
+After `/execute` opens a non-draft MR, Stage 3 runs `scripts/mr-comment-wait.ts <change.json> <discussions.json> [<opened-at-iso>]` before the first review pass, waiting up to `mrCommentWaitMinutes` (`MR_COMMENT_WAIT_MINUTES`, default 30) for external MR comments (proceeding earlier as soon as any external comment arrives). Review, then one batched `/address-comments` round (covering both review findings and external MR comments), then one delta review counts as one round. After `maxReviewRounds` rounds (`MAX_REVIEW_ROUNDS`, default 3; the run level sets 2 at `min` and 4 at `max`) without `[ready !N]`, stop and ask the operator how to proceed.
 
 `/address-comments` records every round in `.review/<changeName>/review-rounds.json` with `review-rounds.ts`, in auto and in single steps. A bug that breaks an assumption an earlier round already broke gets a premise check before any patch, and the same assumption again after that check stops for the operator.
 

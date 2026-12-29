@@ -15,9 +15,9 @@ Read this when you need the next step for a ledger status, such as the `Next:` l
 | `[triage: duplicate <KEY>]` | Nothing | Nothing; the key is done |
 | `[groomed]` | Draft, once every blocker is `[merged !N]` or later | Nothing |
 | `[drafted]` | Execute | Nothing |
-| `[executing]` | Recover: review once a matching merge request exists; wait while a live owner still builds; resume execute directly after an interruption because continuous authorization is already recorded | Nothing |
-| `[reviewed-blocked !N]` | Address comments, then review the new head | Nothing |
-| `[addressed !N]` | Review the new head | Nothing |
+| `[executing]` | Recover: on a matching open MR, wait up to 30m via `mr-comment-wait.ts` then review; wait while a live owner builds; resume execute directly after interruption under continuous authorization | Nothing |
+| `[reviewed-blocked !N]` | Address all comments (findings and MR comments), then review the new head | Nothing |
+| `[addressed !N]` | Review the new head (delta) | Nothing |
 | `[ready !N]` | Release readiness, which reads the comments on the change before any GO | Nothing |
 | `[no-go !N]` | Classify the readiness blockers: address code/comment blockers (every unanswered comment on the change is a comment blocker, fixed in one batched round) then run ship again; wait on the pipeline; update a conflicted branch as **Land** says; ask only for operator-owned risk acceptance, or for the operator to acknowledge a needs-validation fact when it is the only blocker left | Whether to accept an operator-owned risk, or to acknowledge a needs-validation item |
 | `[go !N]` | Before landing, read the comments on the change again, then land it (see **Land**). `landed` sets `[merged !N]`; `wait` sets `[waiting: <reason>]`; `stop` sets `[no-go !N]` for a new comment or a moved head, otherwise `[stopped: <reason>]` | Nothing; a person approves the change on the forge |

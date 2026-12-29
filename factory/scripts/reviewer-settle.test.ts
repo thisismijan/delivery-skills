@@ -345,3 +345,35 @@ describe("replaying a recorded run", () => {
 		}
 	});
 });
+
+describe("non-draft opened changes", () => {
+	test("settles using openedAt when the change opened non-draft and was never converted to draft", () => {
+		const waiting = settle({
+			discussions: discussions([], []),
+			openedAt: "2026-10-22T10:00:00Z",
+			now: new Date("2026-10-22T10:15:00Z"),
+		});
+		expect(waiting.decision).toBe("wait");
+		if (waiting.decision === "wait") {
+			expect(waiting.reasons[0]).toContain("the change opened at");
+		}
+		const done = settle({
+			discussions: discussions([], []),
+			openedAt: "2026-10-22T10:00:00Z",
+			now: new Date("2026-10-22T10:31:00Z"),
+		});
+		expect(done.decision).toBe("settled");
+	});
+
+	test("still asks when a change was converted to draft and never left draft", () => {
+		const result = settle({
+			discussions: discussions(
+				[],
+				[{ kind: "draft", actor: "operator", at: "2026-10-22T10:02:00Z" }],
+			),
+			openedAt: "2026-10-22T10:00:00Z",
+			now: new Date("2026-10-22T11:00:00Z"),
+		});
+		expect(result.decision).toBe("ask");
+	});
+});

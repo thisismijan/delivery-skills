@@ -28,7 +28,7 @@ labelled checkpoints.
 
 No level changes any of these:
 
-- holdout review, the `/code-review-max` and `/mr-review` chain, and the
+- `/delivery quick` holdout review, the Stage 3 `/code-review-max` and `/mr-review` chain, and the
   frontier model for review;
 - every review lens on a change that touches a sensitive surface, changes a
   dependency, is one-way, or was not fully classified;

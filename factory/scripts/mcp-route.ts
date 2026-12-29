@@ -342,9 +342,17 @@ export function planMcpOperation(options: {
 		}
 		input = { ...input, blockedBy: input.blockedBy[0] };
 	}
+	const args = interpolateArguments(planned.arguments, input);
+	if (
+		options.kind === "forge" &&
+		options.operation === "create" &&
+		typeof input.draft === "boolean"
+	) {
+		args.draft = input.draft;
+	}
 	return {
 		...planned,
-		arguments: interpolateArguments(planned.arguments, input),
+		arguments: args,
 	};
 }
 

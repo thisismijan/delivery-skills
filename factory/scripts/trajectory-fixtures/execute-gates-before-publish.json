@@ -1,0 +1,10 @@
+{
+	"id": "execute-gates-before-publish",
+	"description": "Execute runs the lowered-bar guard and checks the change description before creating the non-draft change.",
+	"steps": [
+		{ "script": "bar-guard.ts" },
+		{ "script": "change-description.ts", "args": "check" },
+		{ "script": "forge-provider.ts", "args": "create" }
+	],
+	"workflows": ["skills/execute/SKILL.md"]
+}

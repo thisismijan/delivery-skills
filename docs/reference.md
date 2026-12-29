@@ -57,6 +57,7 @@ Environment:
 | `MODEL_ESCALATE_AFTER_FIX_ATTEMPTS` | Green-gate or comment fix attempt at which `select-model.ts implement` moves to opus (`scripts/config.ts`, default 2) |
 | `WORKER_IDLE_MINUTES` | Minutes without a journal write before auto stops a parallel worker as idle (`scripts/config.ts`, default 20) |
 | `MAX_AWAITING_REVIEW` | Open changes, plus workers still building one, that may wait on the operator before auto starts more work (`scripts/config.ts`, default 5) |
+| `MR_COMMENT_WAIT_MINUTES` | Minutes Stage 3 waits after `/execute` opens a non-draft MR for external MR comments before running `/code-review-max` and `/mr-review`; carries on immediately once external comments arrive (`scripts/config.ts`, `scripts/mr-comment-wait.ts`, default 30) |
 | `REVIEW_SETTLE_MINUTES` | Reviewing minutes a change waits after it leaves draft, is pushed, or is commented on before it may be queued, unless every commenting reviewer already approved (`scripts/config.ts`, default 30) |
 | `REVIEW_QUIET_HOURS` | Daily range such as `19:00-08:45` whose minutes do not count toward the settle window, so overnight changes wait for the morning review pass. Unset by default |
 | `REVIEW_TIMEZONE` | Time zone for `REVIEW_QUIET_HOURS` (`scripts/config.ts`, default `UTC`). An unknown zone fails closed |
@@ -512,7 +513,8 @@ is not emitted. Pair it with query-before-brief: the conductor reads
 for mid-run papercut or Lessons seeds. The plan always sets `install: false`.
 
 `trajectory-check.ts` lists or checks CI fixtures for freeze-before-mutate,
-spend-before-fan-out, holdout-before-publish, land-through-gate, and
+spend-before-fan-out, holdout-before-publish, execute-gates-before-publish,
+land-through-gate, and
 query-before-dispatch. Trajectory checks run in the contract suite only; they
 never block a live run.
 
@@ -580,7 +582,7 @@ reviewer does not see it.
 bun "$FACTORY_ROOT/scripts/plan-drift.ts" <changeDir> <base> <head>
 ```
 
-`/execute` runs this after the green gate and before the holdout review. It
+`/execute` runs this after the green gate and before opening the MR. It
 compares the files the build changed (outside `openspec/`, `.delivery/`, and
 `.review/`) with the paths the proposal's Impact section names in backticks and
 the feasibility `affectedAreas` that `/draft` records in the change metadata
@@ -589,7 +591,7 @@ planned when it equals a planned path or sits under a planned folder. Test
 files are expected and never drift. A low-complexity change larger than the
 contained-diff limits is a size overrun. It prints the planned paths, the
 unplanned files, and the reasons, and exits 0 whatever it finds; drift is
-reported to the holdout reviewer and in the change description, not used to
+reported in the change description for Stage 3 review, not used to
 stop the run. It exits 1 only when the metadata, proposal, or diff cannot be
 read.
 
@@ -619,7 +621,7 @@ ledger beside its journal.
 
 `check-diff` applies the same rule to the build's real diff after the green
 gate, so a change that strays into a red zone its plan did not name stops
-before the holdout review. `/delivery doctor` reports the number of zones in
+before opening the MR. `/delivery doctor` reports the number of zones in
 each kind when a map exists, and a setup item naming the line when it cannot
 be read.
 

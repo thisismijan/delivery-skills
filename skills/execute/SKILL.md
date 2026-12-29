@@ -1,6 +1,6 @@
 ---
 name: execute
-description: Build an approved OpenSpec change test-first, pass holdout review, and open a draft MR. Use when the operator asks to build a change or types /execute, or the delivery conductor dispatches this stage. Not for a question about a change, spec, or review.
+description: Build an approved OpenSpec change test-first, pass local gates, and open an MR. Use when the operator asks to build a change or types /execute, or the delivery conductor dispatches this stage. Not for a question about a change, spec, or review.
 ---
 
 Resolve this SKILL.md to its real path and load the first existing runtime:
@@ -20,9 +20,9 @@ Add no scope outside the frozen plan.
 
 ## Hard rules for this stage
 
-- **Tests first.** Write tests before implementation and prove they fail (red gate), unless `apply-mechanical-edit.ts` reports `apply` is `script`, when the existing suite plus green, lint, and typecheck is the proof. Never modify tests to make them pass. Never skip holdout.
-- **No pressure bypass.** Time pressure never permits skipping the red gate (except a scripted mechanical-edit unit), the green gate, holdout review, or operator-owned action.
-- **Review comes first, then the MR.** The holdout reviewer judges the **committed branch diff and the gate results**; **the MR opens only after it says `approve`**, and unreviewed, sent-back, rejected, or escalated work never gets one. **Open the change as soon as the first holdout review is satisfied, then check back on it**: the first `approve` opens the draft in the same step; never hold it back for extra local review rounds. Reviewers, people or automated, often comment only once a change is posted, and release readiness answers them in one `/address-comments` round before reporting it ready.
+- **Tests first.** Write tests before implementation and prove they fail (red gate), unless `apply-mechanical-edit.ts` reports `apply` is `script`, when the existing suite plus green, lint, and typecheck is the proof. Never modify tests to make them pass.
+- **No pressure bypass.** Time pressure never permits skipping the red gate (except a scripted mechanical-edit unit), the green gate, `bar-guard.ts`, or an operator-owned action.
+- **Local gates first, then a non-draft MR.** Push and open a non-draft MR (`draft: false`) as soon as green, lint, typecheck, `plan-drift.ts`, `risk-zones.ts check-diff`, `bar-guard.ts`, and any required runtime verification pass; never hold it back for pre-MR review loops. Stage 3 waits up to `MR_COMMENT_WAIT_MINUTES` (default 30) via `scripts/mr-comment-wait.ts` for external MR comments, then runs `/code-review-max` + `/mr-review`, one batched `/address-comments` round, and one delta pass.
 - **Gated writes only:** the branch commit and push, the post-approval change, and notes on it and the selected work item. **The factory NEVER merges, closes, or resolves threads.** It moves the ticket only forward, only through `board-status.ts sync`; humans own those and every other status change.
 - **Fail closed:** a missing spec, several matching specs, a gate that never ran, or a gate still red once attempts run out means stop + escalate. Code that is not green never gets an MR.
 - **Confirmed provider.** Never infer one.
@@ -166,9 +166,8 @@ Add no scope outside the frozen plan.
    ```
    bun "${FACTORY_ROOT}/scripts/plan-drift.ts" <changeDir> <default-branch> HEAD > "<reviewDir>/plan-drift.json"
    ```
-   Non-zero exit → stop + escalate. Drift does not stop the run: pass
-   `plan-drift.json` to holdout review, and name every unplanned file and size
-   overrun under "What the checks do not prove".
+   Non-zero exit → stop + escalate. Drift does not stop the run: name every
+   unplanned file and size overrun under "What the checks do not prove".
    Run `bun "${FACTORY_ROOT}/scripts/risk-zones.ts" check-diff <repoRoot> <changeDir> <default-branch> HEAD [ledger]`
    (same ledger as 2a): exit 3 (unapproved red zone) → **stop** and name paths;
    exit 1 → stop + escalate.
@@ -179,32 +178,24 @@ Add no scope outside the frozen plan.
 9a. **Runtime verification.** On `User-facing` or `Contract` changes, follow
    `reference/runtime-verify.md` to record `<reviewDir>/runtime-verify.json`.
 
-10. **Holdout review (before any MR exists).** The reviewer is read-only: `git diff <default-branch>...HEAD > <reviewDir>/diff.patch`, then build its packet with every red, green, lint, and typecheck artifact from steps 5 and 8, `plan-drift.json`, and any `runtime-verify.json` as evidence: `bun "${FACTORY_ROOT}/scripts/review-packet.ts" --ticket <work-item-file> --spec openspec/changes/<changeName> --diff <reviewDir>/diff.patch --evidence <artifact>... --out <reviewDir>/review-packet.md`. Do NOT re-run gates or roll back implementation to reconstruct evidence. `bun "${FACTORY_ROOT}/scripts/select-model.ts" review` prints `opus`; resolve the exact `frontier` model. When `routingProfiling` is exactly `always`, follow **Holdout review** in `$FACTORY_ROOT/reference/routing-profiling.md`. Regardless of this setting, dispatch the `holdout-reviewer` with that model, the packet, and **only** the work item, `<changeDir>`, diff, test files, gate-result files, and **skip report** (`<reviewDir>/skips.md`). **Never pass implementer reasoning or prior chatter.** It returns `ReviewVerdict` JSON. **No MR is opened yet.**
-
-11. **Let the script route the verdict.**
+10. **Push and open a non-draft change.** Once steps 9 and 9a pass, push the branch (`git push -u origin <changeName>`) and **build the title, which always opens with the work-item reference** (Rule 3):
     ```
-    bun "${FACTORY_ROOT}/scripts/review-route.ts" "<reviewDir>/holdout-verdict.json" <attempt> <maxAttempts>
+    bun "${FACTORY_ROOT}/scripts/mr-title.ts" <work-item-key> "<ticket summary>"
     ```
-    `maxAttempts` is the `maxFixAttempts` value `bun "${FACTORY_ROOT}/scripts/config.ts"` prints (2 unless configured); `attempt` starts at 1 and rises by one per fix loop. Non-zero exit (a malformed verdict) → **stop + escalate**. Otherwise act on `action`:
-    - **`approve`** → **open a draft change now**. Push the branch (`git push -u origin <changeName>`) and **build the title, which always opens with the work-item reference** (Rule 3):
-      ```
-      bun "${FACTORY_ROOT}/scripts/mr-title.ts" <work-item-key> "<ticket summary>"
-      ```
-      Write the description in plain human prose (no field-name dumps or em dashes; see `CONVENTIONS.md`): `Closes`, the spec link, a short paragraph on what the change does and how, and any frontier justification. Surface every material `Skipped`, `Not checked`, or `Residual risks` item from both compact handoffs in plain language, never as internal headings, raw worker output, or reasoning. Note each `<reviewDir>/skips.md` scenario as verified but deliberately untested because it only describes the migration moment. Never drop skips or unresolved risks silently. Cite only persisted gate artifacts, never a worker's claimed result. End with:
-      - `### Decisions made for you`: every choice the approved spec did not make, from both handoffs' **Decisions**, each with why in plain words (a default, an edge case's behaviour, a clash between requirements, a scope cut). `None.` only when both handoffs report none.
-      - `### What the checks do not prove`: what the tests fake or stub (a service, the network, the clock), behaviour no test exercises (every **Not checked** item and skipped scenario), and any rule tested only against the sample data it was written from. Never `None`.
+    Write the description in plain human prose (no field-name dumps or em dashes; see `CONVENTIONS.md`): `Closes`, the spec link, a short paragraph on what the change does and how, and any frontier justification. Surface every material `Skipped`, `Not checked`, or `Residual risks` item from both compact handoffs in plain language, never as internal headings, raw worker output, or reasoning. Note each `<reviewDir>/skips.md` scenario as verified but deliberately untested because it only describes the migration moment. Never drop skips or unresolved risks silently. Cite only persisted gate artifacts, never a worker's claimed result. End with:
+    - `### Decisions made for you`: every choice the approved spec did not make, from both handoffs' **Decisions**, each with why in plain words (a default, an edge case's behaviour, a clash between requirements, a scope cut). `None.` only when both handoffs report none.
+    - `### What the checks do not prove`: what the tests fake or stub (a service, the network, the clock), behaviour no test exercises (every **Not checked** item and skipped scenario), and any rule tested only against the sample data it was written from. Never `None`.
 
-      Write `<reviewDir>/create-input.json` for a draft change from `<changeName>` to `<default-branch>` (see `forge-provider.ts --help create` for input shape) and check it:
-      ```
-      bun "${FACTORY_ROOT}/scripts/change-description.ts" check "<reviewDir>/create-input.json"
-      ```
-      Non-zero exit → rewrite the description to answer each problem it prints, then check again. Never create the change without a passing check. Then run `bun "${FACTORY_ROOT}/scripts/change-publication.ts" reconcile "<reviewDir>/reconcile-input.json"` (`reference/re-entry.md` gives its input and the `update` steps); `escalate` stops. Create the draft change only on `create`; it always squashes its commits on merge:
-      ```
-      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" create "<reviewDir>/create-input.json"
-      ```
-      Non-zero exit → **stop + escalate**. Record the returned change `ref`. Move the ticket with `bun "${FACTORY_ROOT}/scripts/board-status.ts" sync "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key> in-review` under the same skip and failure rule; Stage 3 review, not execute, marks it ready. Render the holdout outcome with `bun "${FACTORY_ROOT}/scripts/review-summary.ts" '<verdict-json>'` (Rule 2: never paste raw verdict fields). Post it, with the change URL, saying the review passed and a human merges, as a change note **and** one selected-provider note (via `scripts/audit.ts`), the latter only through `work-item-provider.ts note <note.json>`. For the change note, write its body under `.review/` and `<reviewDir>/note-input.json` (see `forge-provider.ts --help note`), then:
-      ```
-      bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<reviewDir>/note-input.json"
-      ```
-      Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at APPROVED.** Never run `/openspec-archive`; it belongs after the human's merge.
-    - **`fix`** or **`escalate`** → read **Verdict routes other than approve** in `reference/execution-edge-cases.md`. Neither opens an MR; `escalate` pushes the branch, posts the reason, and stops (NEEDS_HUMAN).
+    Write `<reviewDir>/create-input.json` for a non-draft change (`draft: false`) from `<changeName>` to `<default-branch>` (see `forge-provider.ts --help create` for input shape) and check it:
+    ```
+    bun "${FACTORY_ROOT}/scripts/change-description.ts" check "<reviewDir>/create-input.json"
+    ```
+    Non-zero exit → rewrite the description to answer each problem it prints, then check again. Never create the change without a passing check. Then run `bun "${FACTORY_ROOT}/scripts/change-publication.ts" reconcile "<reviewDir>/reconcile-input.json"` (`reference/re-entry.md` gives its input and the `update` steps); `escalate` stops. Create the non-draft change only on `create`; it always squashes its commits on merge:
+    ```
+    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" create "<reviewDir>/create-input.json"
+    ```
+    Non-zero exit → **stop + escalate**. Record the returned change `ref`, URL, and opening timestamp. Move the ticket with `bun "${FACTORY_ROOT}/scripts/board-status.ts" sync "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key> in-review` under the same skip and failure rule; Stage 3 review, not execute, marks it ready. Post a brief summary of the local gate artifacts and change URL as a change note **and** one selected-provider note (via `scripts/audit.ts`), the latter only through `work-item-provider.ts note <note.json>`. For the change note, write its body under `.review/` and `<reviewDir>/note-input.json` (see `forge-provider.ts --help note`), then:
+    ```
+    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<reviewDir>/note-input.json"
+    ```
+    Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at MR_OPENED.** Never run `/openspec-archive`; it belongs after the human's merge.

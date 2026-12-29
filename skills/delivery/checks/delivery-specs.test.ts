@@ -2247,18 +2247,15 @@ describe("comments on an open change", () => {
 	const readiness = spec("release-readiness.md");
 	const scoping = 'bun "${FACTORY_ROOT}/scripts/forge-comments.ts"';
 
-	test("execute opens the draft change on the first satisfied holdout review, then checks back", () => {
-		expect(EXECUTE).toMatch(
-			/Open the change as soon as the first holdout review is satisfied, then check back on it/,
-		);
-		expect(EXECUTE).toMatch(/never hold it back for extra local review rounds/);
-		expect(EXECUTE).toMatch(
-			/people or automated, often comment only once a change is posted/,
-		);
+	test("ticket-to-mr and mr-review-to-ready open a non-draft MR and wait for MR comments before Stage 3 review", () => {
 		expect(spec("ticket-to-mr.md")).toMatch(
-			/opens on the \*\*first\*\* holdout `approve`/,
+			/Non-draft MR opens once local gates pass/,
 		);
-		expect(spec("ticket-to-mr.md")).toMatch(/Check back on it/);
+		expect(spec("ticket-to-mr.md")).toMatch(/scripts\/mr-comment-wait\.ts/);
+		expect(spec("mr-review-to-ready.md")).toMatch(
+			/scripts\/mr-comment-wait\.ts/,
+		);
+		expect(spec("mr-review-to-ready.md")).toMatch(/MR_COMMENT_WAIT_MINUTES/);
 	});
 
 	test("release readiness reads the change's comments with address-comments scoping and blocks on unanswered ones", () => {
@@ -2307,6 +2304,7 @@ describe("comments on an open change", () => {
 		expect(ADDRESS_COMMENTS).toMatch(
 			/Every open comment on the change, from people or automated reviewers, is handled in this one round/,
 		);
+		expect(ADDRESS_COMMENTS).toMatch(/\/mr-review/);
 		expect(ADDRESS_COMMENTS).toMatch(/never one round per thread/);
 		expect(ADDRESS_COMMENTS).toMatch(
 			/forge identity of the operator running this skill/,

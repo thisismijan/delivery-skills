@@ -548,6 +548,32 @@ test("approved mutations return receipts and never expose credentials", async ()
 	});
 	expect(() => parseForgeOperationResult("create", created)).not.toThrow();
 
+	const nonDraft = (await runGitHubForge(
+		"create",
+		envelope({
+			approved: true,
+			title: "Open a non-draft change",
+			sourceBranch: "cursor/generic-forge-provider-327b",
+			targetBranch: "main",
+			description: "Created ready for MR review.",
+			draft: false,
+		}),
+		recordingDeps((request) => {
+			if (request.method === "POST") {
+				expect(request.body).toEqual({
+					title: "Open a non-draft change",
+					head: "cursor/generic-forge-provider-327b",
+					base: "main",
+					body: "Created ready for MR review.",
+					draft: false,
+				});
+				return loadFixture("create-pull.json");
+			}
+			throw new Error(`unexpected ${request.method}`);
+		}).deps,
+	)) as Record<string, unknown>;
+	expect(() => parseForgeOperationResult("create", nonDraft)).not.toThrow();
+
 	const draft = await runGitHubForge(
 		"set-draft",
 		envelope({ approved: true, ref: "42", draft: false }),

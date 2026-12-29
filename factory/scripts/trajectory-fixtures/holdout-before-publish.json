@@ -6,5 +6,5 @@
 		{ "script": "review-route.ts" },
 		{ "script": "forge-provider.ts", "args": "create" }
 	],
-	"workflows": ["skills/execute/SKILL.md"]
+	"workflows": ["skills/delivery/workflows/quick.md"]
 }

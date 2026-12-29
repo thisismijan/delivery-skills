@@ -82,11 +82,7 @@ Run contract: <relative path> (sha256:<hex>)
 
 ### Parallel worker journals
 
-A worker writes its journal at every step boundary and immediately before and
-after any long command; each write is its heartbeat. A worker must not search for or
-mutate the run ledger. For coordinator reconciliation, idle/finished handling,
-and kept-worktree logging, read **Parallel worker journals** in
-`reference/ledger-extensions.md`.
+A worker writes its journal at every step boundary and before and after long commands (its heartbeat). A worker must not search for or mutate the run ledger. See **Parallel worker journals** in `reference/ledger-extensions.md`.
 
 ## Reconciling with real state
 
@@ -164,13 +160,8 @@ journal.
 
 - **After groom**: Keys rows `[groomed]` with blockers; add epic key to `Ids:`.
 - **After draft**: `[drafted]`.
-- **After execute starts**: `[executing]` and MR iid once known (re-attach open
-  MR on resume). An interrupted execute with no owner and no MR resumes under
-  `continuous-delivery: yes`; single-step writes Stops with `/delivery execute <KEY>`.
-- **After review**: run `scripts/stage3-readiness.ts <iid> <head> <max-pass|-> <approach-pass|->`.
-  Set `[ready !N]`, undraft, and append a `review` verdict row only when it
-  returns ready; otherwise `[reviewed-blocked !N]` and keep MR draft.
-- **After address comments**: `[addressed !N]`, keep MR draft (holdout never
-  writes a ready review row).
+- **After execute starts**: `[executing]` and MR iid once known. Once the non-draft MR opens, `mr-comment-wait.ts`: exit `3` sets `[waiting: <what>]`, exit `0` runs review. Interrupted execute resumes under `continuous-delivery: yes`; single-step writes Stops with `/delivery execute <KEY>`.
+- **After review**: run `scripts/stage3-readiness.ts <iid> <head> <max-pass|-> <approach-pass|->` and check MR comments. Set `[ready !N]`, undraft if draft, and append a `review` verdict row only when ready with no unanswered comments; else `[reviewed-blocked !N]`.
+- **After address comments**: `[addressed !N]`, keep MR draft for the delta Stage 3 pass.
 - **After archive**: Decision `archived <change-name>`.
 - **Every terminal stop**: Stops line with next command and `[stopped: <reason>]`.
