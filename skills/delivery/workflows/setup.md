@@ -33,6 +33,11 @@
   Run `bun "${FACTORY_ROOT}/scripts/governance-check.ts" audit "<repoRoot>"`
   to check `CODEOWNERS` coverage; if missing, offer `--scaffold-codeowners <@owner>`
   after explicit confirmation to write the forge-appropriate `CODEOWNERS` path.
+  Run `bun "${FACTORY_ROOT}/scripts/project-skills.ts" discover "<repoRoot>"`
+  to check target-repo `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`;
+  if missing, offer `--scaffold-project-skills --confirm-project-skills` after
+  explicit confirmation, then run a short calibration interview to replace
+  template placeholders with concrete invariants, metrics, and eval commands.
   Then ask where created work items should land. Show the provider's placement
   settings from its README (assignee, sprint/milestone) and record each choice
   with
@@ -81,6 +86,8 @@
 ## Ledger writes
 
 None. Setup writes only `.delivery/work-items.json`, `.delivery/toolchain.json`,
-`.delivery/verify.md` (opt-in), `CODEOWNERS` (opt-in), the board map,
+`.delivery/verify.md` (opt-in), `CODEOWNERS` (opt-in),
+`.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+(opt-in), the board map,
 `.delivery/worktree-files.json`, and `.delivery/sandbox.json`, each with the
 operator's exact words where it records a choice.

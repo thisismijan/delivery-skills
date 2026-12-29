@@ -15,13 +15,19 @@ live cheat-sheet is `/delivery help`, from
 2. **Init.** Confirm one work-item provider. Use `/delivery init --quick`
    (`delivery-init.ts --quick --work-items <id>`) for single-confirmation setup
    or `/delivery init` for full placement, board-map, worktree-file, and
-   sandbox setup. Local files need no service.
-3. **Shape.** `/delivery <idea>` or `/delivery discover` / `groom` until the
-   atomic ticket plan is honest. Discovery runs a solution-shape check
-   (splitting deterministic steps for plain code from judgment steps), checks
-   external build-readiness prerequisites (stopping at `Not ready` when
-   unaccepted gaps remain), and records `## Baseline` and `## Readiness` in the
-   one-pager.
+   sandbox setup. Local files need no service. Optionally pass
+   `--scaffold-project-skills --confirm-project-skills` to scaffold target-repo
+   `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+   blueprints and calibrate them for autonomous decisions.
+3. **Research & Shape.** Run `/delivery research <idea>` (read-only) to test an
+   ask against standing `/design-principles` and `/project-goals` with live
+   primary sources or an isolated spike and a validated max-6-line `SHIP` /
+   `REJECT` / `SPIKE MORE` decision memo. Then run `/delivery <idea>` or
+   `/delivery discover` / `groom` until the atomic ticket plan is honest.
+   Discovery runs a solution-shape check (splitting deterministic steps for
+   plain code from judgment steps), checks external build-readiness
+   prerequisites (stopping at `Not ready` when unaccepted gaps remain), and
+   records `## Baseline` and `## Readiness` in the one-pager.
 4. **Approve the plan.** That is the single routine delivery authorization for
    the run. It authorizes landing a change only through the land gate: a person
    approved it on the forge, its pipeline passed, readiness gave GO, and
@@ -69,7 +75,10 @@ concurrently. Policy lives in
 ```mermaid
 flowchart TD
   start["/delivery"] --> detect["Detect entry"]
+  detect -->|"read-only research"| research["research: empirical-research"]
   detect --> ledger["Reconcile ledger in .delivery/runs/"]
+
+  research -->|"SHIP memo"| discover
 
   ledger --> discover["discover"]
   ledger --> triage["triage"]
@@ -168,6 +177,29 @@ flowchart TD
 6. **Readiness and landing.** Release readiness reads the whole change and
    gives GO or NO-GO with a rollback plan. Once a person approves on the forge
    and the exact-head pipeline passes, auto squash-merges it.
+
+## Target-repo project skills across the SDLC
+
+Target repositories can opt in to three host-neutral, version-controlled skills
+under `.agents/skills/`: `design-principles`, `project-goals`, and
+`empirical-research`. Once calibrated, every SDLC stage consults them without
+ever letting a feature branch weaken its own standards:
+
+| Stage | How target-repo project skills participate |
+|-------|--------------------------------------------|
+| `init` | Reports calibration status; writes templates only when explicitly confirmed (`--scaffold-project-skills --confirm-project-skills`) and runs a short calibration interview to fill repo-specific invariants and subsystem scorecards. |
+| `research` | Read-only `/delivery research <idea>` grounds the ask in standing `/design-principles` and `/project-goals`, writes a 2-line falsifiable hypothesis, runs live primary-source checks or scratch spikes (tagging unverified claims `[UNVERIFIED]`), validates a max-6-line `SHIP` / `REJECT` / `SPIKE MORE` decision memo via `scripts/project-skills.ts check-memo`, and proposes at most one 1-line patch back to standing skills. |
+| `discover` | Grounds the one-pager and trade-offs against calibrated `/design-principles` and `/project-goals` (including non-goals). |
+| `groom` | Uses `/design-principles` and `/project-goals` to calibrate ticket boundaries, priorities, and measurable acceptance criteria. |
+| `draft` | Loads default-branch skills via `project-skills.ts load-default` to check anti-patterns, invariants, non-goals, and observable done contracts; passes `format-default` into `approach-challenger`. |
+| `execute` / `quick` | Writes default-branch skills to `<reviewDir>/project-skills.md` and passes it via `review-packet.ts --context` into `implementer` (in `/execute`) and `holdout-reviewer` (in `/delivery quick`) so implementation and holdout review enforce default-branch invariants, anti-patterns, and observable done contracts. |
+| `review` | `/code-review-max` and `/mr-review` ingest default-branch skills alongside `REVIEW.md`, enforcing repo invariants and flagging `branchModifiedSkills` when a feature branch attempts to relax project skills. |
+| `ship` | `release-readiness` checks default-branch `/project-goals` Subsystem Scorecards and Observable Done Contract alongside exact-head CI before issuing `GO`. |
+| `verify` | `post-merge-verify` validates default-branch `/project-goals` pass bars and zero-regression gates against the merged revision. |
+| `retro` | Reviews `decisions.md`, review outcomes, and the 30-day calibration loop; outputs proposal-only 1-line additions or prunes for `/design-principles` and `/project-goals` (never auto-edits them). |
+
+`SDLC-CONSTITUTION.md` and deterministic gates always take precedence if a
+target-repo skill conflicts with human-owned boundaries or safety invariants.
 
 ## Learning while the factory runs
 

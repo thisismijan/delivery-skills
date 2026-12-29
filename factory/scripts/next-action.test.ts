@@ -989,5 +989,20 @@ describe("ROAD-6 quick and debug entry routing", () => {
 		expect(bareQuick.kind).toBe("stop");
 		const bareDebug = selectNextAction({ args: "debug", status: null });
 		expect(bareDebug.kind).toBe("stop");
+		const bareResearch = selectNextAction({ args: "research", status: null });
+		expect(bareResearch.kind).toBe("stop");
+	});
+
+	test("routes research with an idea cleanly and requires no ledger write", () => {
+		expect(
+			selectNextAction({
+				args: 'research "cache parsed specs in memory"',
+				status: null,
+			}),
+		).toEqual({
+			kind: "run",
+			verb: "research",
+			singleStep: true,
+		});
 	});
 });

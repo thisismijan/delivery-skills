@@ -185,6 +185,14 @@
 			"stops": ["unreproducible", "hypotheses-exhausted"],
 			"humanApprovals": []
 		},
+		"research": {
+			"inputs": ["idea"],
+			"writes": [],
+			"outputs": ["decision-memo"],
+			"next": [],
+			"stops": ["invariant-conflict", "non-goal-conflict", "memo-invalid"],
+			"humanApprovals": []
+		},
 		"review": {
 			"inputs": ["change-request", "run-contract"],
 			"writes": ["review-artifacts", "review-notes"],

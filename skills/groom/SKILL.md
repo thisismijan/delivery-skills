@@ -112,7 +112,7 @@ Base the classification on the input itself and the explorer's report (Step 3). 
 
 Fill gaps from the input and the codebase first. Ask the operator only for intent the factory cannot discover, one question per turn (Hard rules). Rules:
 
-- **Do not ask a simple decision.** If the codebase, the input, a constitution default, or a cheap reversible two-way door answers it, decide, record `Agent decided:` in `decisions.md`, and continue.
+- **Do not ask a simple decision.** If the codebase, the input, a constitution default, calibrated `.agents/skills/{design-principles,project-goals}/SKILL.md` rules, or a cheap reversible two-way door answers it, decide, record `Agent decided:` (naming the winning principle when one settled it) in `decisions.md`, and continue. Irreversible choices still escalate through the Human decision brief.
 - **A real escalation withholds the recommendation.** When a remaining question is operator-owned and offers two or more viable product or slicing choices, follow the delivery conductor's **Human decision brief**: options, codebase context, and pros and cons first; after they choose, reveal the withheld recommendation and offer a change. Name each option; do not word the question so that "yes" accepts a hidden pick.
 - **Teach the trade-off, not the answer.** Ground **Why it matters** in a concrete module, file, or domain term from the explorer's report.
 - Maintain a **question frontier**: ask only a question whose prerequisites are already settled. Do not ask downstream scope or acceptance questions while an earlier product decision can change them.

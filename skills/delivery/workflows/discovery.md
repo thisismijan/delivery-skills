@@ -51,6 +51,7 @@ search that finds nothing is reported as a finding: "searched <where> for
 | Confluence | Designs, decisions, postmortems |
 | OpenSpec | Current specs and archived changes in the target repo |
 | ADRs | Decisions that constrain or contradict the idea |
+| Project skills | Run `scripts/project-skills.ts discover` to check `.agents/skills/{design-principles,project-goals}/SKILL.md` for standing invariants, non-goals, and subsystem scorecards |
 
 Merge the results into four lists:
 

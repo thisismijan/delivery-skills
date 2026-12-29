@@ -23,6 +23,7 @@ The work item, the change's `proposal.md`, `design.md`, and `specs/`, and the fe
 2. **A default that fails open.** When anything the approach does not recognise is treated as safe, covered, or done, say so: every form it misses becomes a silent wrong answer.
 3. **Assumptions the codebase contradicts.** A file the approach expects that is missing, a call it assumes is local that is not, a format it assumes that varies.
 4. **Scenarios the spec leaves out** that the acceptance criteria require.
+5. **Standing principle or goal conflicts.** When default-branch `/design-principles` or `/project-goals` are provided, flag any violation of a calibrated invariant, explicit anti-pattern, non-goal, or subsystem scorecard bar, citing the exact rule.
 
 Every gap needs evidence: a `path:line`, a search result, or a spec line. Do not report style, naming, performance guesses, or hypothetical future requirements.
 

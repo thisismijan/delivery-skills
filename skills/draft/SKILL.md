@@ -142,7 +142,10 @@ criterion is met by a rule from sample data, and **Design record** when
    knob, conversion, or adjacent cleanup for a hypothetical future need. Keep
    every required boundary case and never trade away validation, security,
    accessibility, data-loss protection, or required error handling for a
-   smaller design.
+   smaller design. When default-branch `.agents/skills/{design-principles,project-goals}/SKILL.md`
+   exist (`bun "${FACTORY_ROOT}/scripts/project-skills.ts" load-default "<repoRoot>"`),
+   align `design.md` with calibrated invariants, priority ladder, and subsystem
+   scorecards (note any uncalibrated gap).
 
    **Author for durable behaviour, not migration moments** (see "Test durability" in `CONVENTIONS.md`). Scenarios state the **steady-state behaviour** that holds for all future versions, never the absence of the old thing or a migration state. Never phrase a scenario as an existence, absence, or config-file-shape check when a behavioural form exists; where none exists, the scenario is transient and `test-writer` skips it. Read **Durable scenarios** in `reference/spec-authoring-cases.md` when the ticket removes or migrates behaviour.
 
