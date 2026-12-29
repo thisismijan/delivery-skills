@@ -10,6 +10,14 @@ import {
 } from "./governance-check";
 import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
+import {
+	type ProjectSkillName,
+	type ProjectSkillsDiscoveryResult,
+	discoverProjectSkills,
+	formatProjectSkillsInitLine,
+	parseProjectSkillSelection,
+	scaffoldProjectSkills,
+} from "./project-skills";
 import { loadRuntimeManifest } from "./runtime-manifest";
 import type { RuntimeManifest } from "./runtime-manifest";
 import {
@@ -87,6 +95,11 @@ export async function initializeTargetRepository(
 			owners?: string[];
 			force?: boolean;
 		};
+		scaffoldProjectSkills?: {
+			confirmed: boolean;
+			skills?: readonly ProjectSkillName[];
+			force?: boolean;
+		};
 	},
 ): Promise<string> {
 	const root = await repositoryRoot(cwd);
@@ -128,6 +141,9 @@ export async function initializeTargetRepository(
 	}
 	if (options?.scaffoldCodeowners) {
 		await scaffoldCodeowners(root, options.scaffoldCodeowners);
+	}
+	if (options?.scaffoldProjectSkills) {
+		await scaffoldProjectSkills(root, options.scaffoldProjectSkills);
 	}
 	return root;
 }
@@ -202,6 +218,10 @@ export function formatInitHandoff(options: {
 		recommendedPath: string;
 		scaffoldedPath?: string;
 	};
+	projectSkills?: {
+		discovery: ProjectSkillsDiscoveryResult;
+		scaffolded?: readonly string[];
+	};
 }): string {
 	const unresolved = formatDoctorReport(options.doctor, {
 		onlyUnresolved: true,
@@ -237,6 +257,12 @@ export function formatInitHandoff(options: {
 					: `Governance CODEOWNERS: ${options.codeowners.audit.path} (detected; missing coverage for ${options.codeowners.audit.missingCategories.join(", ")})`
 				: `Governance CODEOWNERS: none detected (optional: run with --scaffold-codeowners <@owner> to create ${options.codeowners.recommendedPath}; never modifies remote branch protection)`
 		: undefined;
+	const projectSkillsLine = options.projectSkills
+		? formatProjectSkillsInitLine(
+				options.projectSkills.discovery,
+				options.projectSkills.scaffolded,
+			)
+		: undefined;
 	return [
 		unresolved,
 		"",
@@ -247,6 +273,7 @@ export function formatInitHandoff(options: {
 		...(toolchainLine ? [toolchainLine] : []),
 		...(verifyLine ? [verifyLine] : []),
 		...(codeownersLine ? [codeownersLine] : []),
+		...(projectSkillsLine ? [projectSkillsLine] : []),
 		...(options.selection.state === "ready"
 			? options.quick
 				? [
@@ -348,6 +375,34 @@ export async function runDeliveryInitCli(
 				force: args.includes("--force-codeowners"),
 			};
 		}
+		const scaffoldProjectSkillsIndex = args.indexOf(
+			"--scaffold-project-skills",
+		);
+		let scaffoldProjectSkillsOpt:
+			| {
+					confirmed: boolean;
+					skills?: ProjectSkillName[];
+					force: boolean;
+			  }
+			| undefined;
+		if (scaffoldProjectSkillsIndex >= 0) {
+			const confirmed = args.includes("--confirm-project-skills");
+			if (!confirmed) {
+				throw new Error(
+					"--scaffold-project-skills requires explicit operator confirmation: pass --confirm-project-skills",
+				);
+			}
+			const inlineArg = args[scaffoldProjectSkillsIndex + 1];
+			const skills =
+				inlineArg && !inlineArg.startsWith("-")
+					? parseProjectSkillSelection(inlineArg)
+					: undefined;
+			scaffoldProjectSkillsOpt = {
+				confirmed: true,
+				...(skills ? { skills } : {}),
+				force: args.includes("--force-project-skills"),
+			};
+		}
 		const providerIndex = args.indexOf("--work-items");
 		const providerId = providerIndex >= 0 ? args[providerIndex + 1] : undefined;
 		if (providerIndex >= 0 && !providerId) {
@@ -381,6 +436,9 @@ export async function runDeliveryInitCli(
 			!previewOnly && scaffoldVerifyOpt !== undefined;
 		const shouldScaffoldCodeowners =
 			!previewOnly && scaffoldCodeownersOpt !== undefined;
+		const shouldScaffoldProjectSkills =
+			!previewOnly && scaffoldProjectSkillsOpt !== undefined;
+		let scaffoldedProjectSkills: string[] | undefined;
 		const root = previewOnly
 			? repoRoot
 			: await initializeTargetRepository(
@@ -408,12 +466,20 @@ export async function runDeliveryInitCli(
 							: {}),
 					},
 				);
+		if (shouldScaffoldProjectSkills && scaffoldProjectSkillsOpt) {
+			const result = await scaffoldProjectSkills(
+				root,
+				scaffoldProjectSkillsOpt,
+			);
+			scaffoldedProjectSkills = result.written;
+		}
 		const toolchainProfile =
 			previewOnly || shouldPersistToolchain
 				? await detectToolchain(root)
 				: undefined;
 		const verifyDiscovery = await discoverVerifyRecipe(root);
 		const codeownersAudit = await auditCodeowners(root);
+		const projectSkillsDiscovery = await discoverProjectSkills(root);
 		const selection = await workItemSelectionStatus(root, runtime, {
 			factoryRoot,
 		});
@@ -451,6 +517,12 @@ export async function runDeliveryInitCli(
 				recommendedPath: recommendedCodeownersPath,
 				...(shouldScaffoldCodeowners
 					? { scaffoldedPath: recommendedCodeownersPath }
+					: {}),
+			},
+			projectSkills: {
+				discovery: projectSkillsDiscovery,
+				...(scaffoldedProjectSkills
+					? { scaffolded: scaffoldedProjectSkills }
 					: {}),
 			},
 		})}\n`;

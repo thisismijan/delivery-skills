@@ -213,3 +213,28 @@ bun "$FACTORY_ROOT/scripts/view-export.ts" readiness <repo-root> --mr <iid> --he
 The command exits 0 when the evidence is complete and exits 3 (leaving the
 verdict empty) when evidence is missing, stale, or malformed. See
 [Reference](reference.md#structured-view-exports).
+
+## Scaffold project skills and run `/delivery research`
+
+Opt in to the three portable target-repo project skills during init, edit out
+their `[...]` placeholders for your codebase, and verify calibration:
+
+```bash
+bun "$FACTORY_ROOT/scripts/delivery-init.ts" --work-items local-files \
+  --scaffold-project-skills --confirm-project-skills
+bun "$FACTORY_ROOT/scripts/project-skills.ts" check .
+```
+
+Then pressure-test a new idea read-only before committing engineering effort:
+
+```text
+/delivery research Replace polling with SSE in the session monitor
+```
+
+Validate a standalone decision memo or inspect what downstream stages load from
+the default branch:
+
+```bash
+bun "$FACTORY_ROOT/scripts/project-skills.ts" check-memo /tmp/decision-memo.md
+bun "$FACTORY_ROOT/scripts/project-skills.ts" load-default .
+```

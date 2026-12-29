@@ -602,3 +602,71 @@ test("delivery init scaffolds .gitlab/CODEOWNERS for GitLab origins with --confi
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("delivery init requires explicit confirmation for --scaffold-project-skills and scaffolds all 3 target-repo skills", async () => {
+	const box = await initSandbox();
+	try {
+		const missingConfirm = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-project-skills",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [, missingErr, missingCode] = await Promise.all([
+			new Response(missingConfirm.stdout).text(),
+			new Response(missingConfirm.stderr).text(),
+			missingConfirm.exited,
+		]);
+		expect(missingCode).not.toBe(0);
+		expect(missingErr).toMatch(/--confirm-project-skills/);
+
+		const scaffolded = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-project-skills",
+				"--confirm-project-skills",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(scaffolded.stdout).text(),
+			new Response(scaffolded.stderr).text(),
+			scaffolded.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(stdout).toContain("Project skills:");
+		expect(stdout).toContain("design-principles");
+		expect(stdout).toContain("project-goals");
+		expect(stdout).toContain("empirical-research");
+		for (const name of [
+			"design-principles",
+			"project-goals",
+			"empirical-research",
+		]) {
+			const body = await readFile(
+				join(box.repo, ".agents", "skills", name, "SKILL.md"),
+				"utf8",
+			);
+			expect(body).toContain(`name: ${name}`);
+		}
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

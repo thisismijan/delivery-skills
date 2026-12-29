@@ -867,3 +867,33 @@ test("Default stop refuses an ancestor of the monitor", async () => {
 	expect(result.ok).toBe(false);
 	expect(result.message).toContain("monitor");
 });
+
+test("Sessions carry an absolute workspacePath from the process cwd, else the rollout cwd", async () => {
+	const codexDir = tmp("codex-home-");
+	const sidC = "019b0000-cccc-7000-8000-000000000003";
+	for (const [id, cwd] of [
+		[SID_A, "/logged/a"],
+		[SID_B, "/logged/b"],
+		[sidC, "relative/c"],
+	] as const) {
+		rollout(codexDir, id, [meta(id, cwd, minutesAgo(5))], minutesAgo(1));
+	}
+
+	const { sessions } = await createCodexCliProvider({
+		codexDir,
+		listProcesses: async () => [
+			{ pid: 11, command: `codex resume ${SID_A}`, cwd: "/live/a" },
+			{ pid: 12, command: `codex resume ${SID_B}` },
+			{ pid: 13, command: `codex resume ${sidC}` },
+		],
+	}).listSessions(NOW);
+
+	const paths = Object.fromEntries(
+		sessions.map((s) => [s.id, s.workspacePath]),
+	);
+	expect(paths).toEqual({
+		[`codex-cli:${SID_A}`]: "/live/a",
+		[`codex-cli:${SID_B}`]: "/logged/b",
+		[`codex-cli:${sidC}`]: undefined,
+	});
+});

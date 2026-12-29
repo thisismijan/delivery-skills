@@ -3803,6 +3803,21 @@ describe("ROAD-6 fast-track quick and debug workflow contracts", () => {
 		).toEqual([]);
 	});
 
+	test("empirical-research.md satisfies workflow quality checks and grounds in project-skills.ts", () => {
+		const research = read("../skills/delivery/workflows/empirical-research.md");
+		expect(research).toContain("scripts/project-skills.ts");
+		expect(research).toContain("[UNVERIFIED]");
+		expect(
+			workflowQualityIssues(
+				{
+					file: "skills/delivery/workflows/empirical-research.md",
+					stepSections: ["Steps"],
+				},
+				research,
+			),
+		).toEqual([]);
+	});
+
 	test("SDLC constitution aligns fast-track quick with Commandments 2, 3, 5, 6, 7, 9, and 10 and forbids change-land", () => {
 		const constitutionMd = plain(
 			read("../skills/delivery/SDLC-CONSTITUTION.md"),

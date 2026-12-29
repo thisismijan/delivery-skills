@@ -254,6 +254,7 @@ export const READ_ONLY_STAGES = new Set([
 	"triage",
 	"groom",
 	"debug",
+	"research",
 	"review",
 	"ship",
 	"verify",

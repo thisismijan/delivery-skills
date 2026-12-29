@@ -373,3 +373,27 @@ in Codex). Keys with a verified red-gate artifact resume at implementation
 (`resumeFrom: "implement"`); keys with saved test changes resume at the red
 gate (`resumeFrom: "red-gate"`). Failed-stage stops (`[stopped: gate failed]`,
 etc.) remain permanently blocked from automatic retry.
+
+## `project-skills.ts check` exits 3 or 1
+
+- **Exit 3 (`missing` or `uncalibrated`):** One or more files under
+  `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+  are missing or still contain template `[...]` placeholders. Scaffold them
+  with `delivery-init.ts --scaffold-project-skills --confirm-project-skills`
+  (or `project-skills.ts scaffold . --confirm`) and replace every `[...]`
+  placeholder with repository-specific invariants, scorecards, and commands.
+- **Exit 1 (`invalid`):** A skill file is a symlink, contains NUL bytes, lacks
+  valid YAML frontmatter (`name` + `description`), or is missing a required
+  section heading. Fix the file as a regular UTF-8 markdown file and rerun
+  `bun "$FACTORY_ROOT/scripts/project-skills.ts" check .`.
+
+## Feature-branch edits to project skills are ignored during review or execute
+
+By design, `draft`, `execute`, `review`, `ship`, and `verify` load
+`.agents/skills/{design-principles,project-goals}/SKILL.md` strictly from the
+default branch (`project-skills.ts load-default`) so a feature branch cannot
+relax the rules judging its own diff. Edits on the feature branch are reported
+under `branchModifiedSkills` for reviewer visibility and take effect only after
+they merge to the default branch. If `load-default` exits `1`, the default
+branch itself contains a symlinked or binary `SKILL.md` that must be fixed on
+the default branch.

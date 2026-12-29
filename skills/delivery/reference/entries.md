@@ -309,3 +309,14 @@ mutation guard. Captures a verbatim reproduction, ranks up to 3 hypotheses, runs
 one discriminating read-only observation per hypothesis, stops after at most 3
 disproved hypotheses, and ends with an evidence-backed report plus optional
 handoff to `/delivery quick` or `/delivery triage`.
+
+## Entry — Research
+
+Follow `workflows/empirical-research.md`. Read-only pre-commitment research loop
+that does not require `/delivery init`, a work-item provider, a run ledger, or
+an enforced mutation guard. Grounds in `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+via `scripts/project-skills.ts discover`, writes a 2-line falsifiable
+hypothesis, checks live primary sources or an isolated scratch-directory spike
+with `[UNVERIFIED]` tags for unmeasured claims, validates a max-6-line
+`SHIP` / `REJECT` / `SPIKE MORE` decision memo via `scripts/project-skills.ts check-memo`,
+and emits any 1-line principle or goal patch as proposal text only.

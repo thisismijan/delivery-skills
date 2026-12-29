@@ -4,8 +4,10 @@ Read this at step 7a when the feasibility `complexitySignal` is `medium` or `hig
 
 Resolve `frontier` and dispatch **one** `approach-challenger` subagent with that
 exact available model (tools `Read, Grep, Glob` only), the work item, the
-feasibility approach sketch, and `openspec/changes/<changeName>/` (proposal,
-design, specs). Persist its single JSON verdict to
+feasibility approach sketch, `openspec/changes/<changeName>/` (proposal,
+design, specs), and the bounded default-branch project-skills summary from
+`bun "${FACTORY_ROOT}/scripts/project-skills.ts" format-default "<repoRoot>"`
+when present. Persist its single JSON verdict to
 `<reviewDir>/approach-challenge-<attempt>.json` and route it with the step 7a
 `draft-route.ts approach` command.
 

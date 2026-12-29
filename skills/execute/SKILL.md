@@ -109,6 +109,7 @@ Add no scope outside the frozen plan.
 7. **Implement to green.** Build its packet:
    `git diff <default-branch>...HEAD > <reviewDir>/implement-diff.patch`, then
    `bun "${FACTORY_ROOT}/scripts/review-packet.ts" --ticket <work-item-file> --spec openspec/changes/<changeName> --diff <reviewDir>/implement-diff.patch --evidence <red-gate-artifact> --context <reviewDir>/code-map.md --out <reviewDir>/implement-packet.md`.
+   When default-branch `.agents/skills/{design-principles,project-goals}/SKILL.md` exist, write `bun "${FACTORY_ROOT}/scripts/project-skills.ts" format-default "<repoRoot>" --head HEAD > "<reviewDir>/project-skills.md"` and add `--context <reviewDir>/project-skills.md`.
    Rebuild it before every fix dispatch, with the failing gate artifact or the
    review findings as evidence.
    If this dispatch is a bounded rename, import-only, or format-only unit,

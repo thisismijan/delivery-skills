@@ -710,4 +710,39 @@ describe("ROAD-6 fast-track quick and debug step-gate enforcement", () => {
 			},
 		);
 	});
+
+	test("1.6: /delivery research passes step-gate cleanly without mutation guard, work-item init, or model inventory", async () => {
+		await withWorkspace(
+			{ enforcement: "unenforced", workItems: "none", models: null },
+			async (workspace) => {
+				const out = await runCli(
+					[
+						"research",
+						"--repo",
+						workspace.repo,
+						"--manifest",
+						workspace.manifest,
+						"--args",
+						'research "evaluate sqlite backing store"',
+					],
+					{ BUDGET_MODE: "off" },
+				);
+				expect(out.code, out.stderr).toBe(0);
+				const parsed = StepGateResultSchema.parse(JSON.parse(out.stdout));
+				expect(parsed.ok).toBe(true);
+				expect(parsed.nextAction).toMatchObject({
+					kind: "run",
+					verb: "research",
+					singleStep: true,
+				});
+				expect(
+					parsed.preflight.checks.find((c) => c.id === "mutationGate")?.status,
+				).toBe("passed");
+				expect(
+					parsed.preflight.checks.find((c) => c.id === "workItemConfig")
+						?.status,
+				).toBe("skipped");
+			},
+		);
+	});
 });
