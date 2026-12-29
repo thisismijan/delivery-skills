@@ -15,10 +15,9 @@ Introduce three small helpers alongside `effectiveAttention` and `isUnviewedFini
 - `sessionCompletionMs(s)`: if `s.attention && s.attention.updatedAt !== undefined`, parses `s.attention.updatedAt` (failing closed to `null` if invalid); otherwise parses `s.startedAt` (failing closed to `null` if missing or invalid) and adds `s.durationSeconds * 1000` when `durationSeconds` is a finite positive number.
 
 `isUnviewedFinished(s)` returns `true` if and only if:
-1. `s && s.status === "finished"`, AND
-2. `s.attention && s.attention.state === "finished_unviewed"`, AND
-3. `!state.viewedIds[s.id] && !state.viewedKeys[sessionViewKey(s)]`, AND
-4. `completedMs = sessionCompletionMs(s)` is non-null (`Number.isFinite`) and `(snapshotNowMs() - completedMs) <= UNVIEWED_RECENCY_WINDOW_MS`.
+1. `s && s.attention && s.attention.state === "finished_unviewed"` (no `s.status === "finished"` guard, because `claude-code`, `cursor-ide`, and non-terminal `claude-desktop` providers emit `finished_unviewed` on `"idle"`/`"active"` sessions and the menu-bar companions gate on `attention.state === "finished_unviewed"`), AND
+2. `!state.viewedIds[s.id] && !state.viewedKeys[sessionViewKey(s)]`, AND
+3. `completedMs = sessionCompletionMs(s)` is non-null (`Number.isFinite`) and `(snapshotNowMs() - completedMs) <= UNVIEWED_RECENCY_WINDOW_MS`.
 
 `effectiveAttention(s)` delegates `finished_unviewed` gating to `isUnviewedFinished(s)` (`return isUnviewedFinished(s) ? s.attention : null`). This guarantees a single source of truth across card styling, `document.title`, `kpi-attention`, `count-unviewed`, `filter-unviewed`, group unviewed counts, `Mark viewed`, and `Mark all viewed` without mutual recursion.
 

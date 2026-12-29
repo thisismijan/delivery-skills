@@ -13,6 +13,7 @@ import {
 	parseCliArgs,
 	pollMonitor,
 	sanitizeSwiftBarText,
+	sessionCompletionMs,
 	validateLoopbackUrl,
 } from "./monitor-menubar";
 import { startMonitorServer } from "./monitor-server";
@@ -1059,6 +1060,117 @@ test("groups.unviewed sorts newest-first by completion timestamp with determinis
 	expect(idxOldest).toBeLessThan(idxInvalid);
 
 	expect(formatPill(state)).toBe("○ 5 unviewed");
+});
+
+test("sessionCompletionMs and groups.unviewed honor valid attention.updatedAt precedence over startedAt + durationSeconds and fail closed on invalid/empty updatedAt", async () => {
+	const promotedByUpdatedAt = {
+		...makeSession({
+			id: "u-promoted",
+			provider: "claude-code",
+			status: "idle",
+			startedAt: "2026-12-16T20:00:00.000Z",
+			durationSeconds: 60,
+			task: "Promoted by attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Updated at 22:59Z",
+			updatedAt: "2026-12-16T22:59:00.000Z",
+		},
+	};
+	const baselineByStartPlusDur = makeSession({
+		id: "u-baseline",
+		status: "finished",
+		startedAt: "2026-12-16T22:40:00.000Z",
+		durationSeconds: 600, // 22:50:00Z
+		task: "Baseline startedAt + duration",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished at 22:50Z",
+		},
+	});
+	const demotedByUpdatedAt = {
+		...makeSession({
+			id: "u-demoted",
+			status: "finished",
+			startedAt: "2026-12-16T22:55:00.000Z",
+			durationSeconds: 60, // 22:56:00Z if updatedAt were ignored
+			task: "Demoted by earlier attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Updated at 22:20Z",
+			updatedAt: "2026-12-16T22:20:00.000Z",
+		},
+	};
+	const invalidUpdatedAt = {
+		...makeSession({
+			id: "u-invalid-updated",
+			status: "finished",
+			startedAt: "2026-12-16T22:58:00.000Z",
+			durationSeconds: 60,
+			task: "Invalid attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Corrupt updatedAt fails closed",
+			updatedAt: "not-a-valid-date",
+		},
+	};
+	const emptyUpdatedAt = {
+		...makeSession({
+			id: "u-empty-updated",
+			status: "finished",
+			startedAt: "2026-12-16T22:58:00.000Z",
+			durationSeconds: 60,
+			task: "Empty attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Blank updatedAt fails closed",
+			updatedAt: "   ",
+		},
+	};
+
+	expect(sessionCompletionMs(promotedByUpdatedAt)).toBe(
+		Date.parse("2026-12-16T22:59:00.000Z"),
+	);
+	expect(sessionCompletionMs(baselineByStartPlusDur)).toBe(
+		Date.parse("2026-12-16T22:50:00.000Z"),
+	);
+	expect(sessionCompletionMs(demotedByUpdatedAt)).toBe(
+		Date.parse("2026-12-16T22:20:00.000Z"),
+	);
+	expect(sessionCompletionMs(invalidUpdatedAt)).toBe(Number.NEGATIVE_INFINITY);
+	expect(sessionCompletionMs(emptyUpdatedAt)).toBe(Number.NEGATIVE_INFINITY);
+
+	const state = await pollMonitor({
+		url: "http://127.0.0.1:4319",
+		now: () => NOW,
+		fetchImpl: async () =>
+			Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 5 },
+				],
+				sessions: [
+					demotedByUpdatedAt,
+					invalidUpdatedAt,
+					baselineByStartPlusDur,
+					emptyUpdatedAt,
+					promotedByUpdatedAt,
+				],
+			}),
+	});
+
+	// Valid updatedAt takes priority over startedAt+duration; invalid/empty updatedAt fail closed to -Infinity (sorted last by ascending id)
+	expect(state.groups.unviewed.map((s) => s.id)).toEqual([
+		"u-promoted",
+		"u-baseline",
+		"u-demoted",
+		"u-empty-updated",
+		"u-invalid-updated",
+	]);
 });
 
 test("emergencyStopSessions fetches /api/sessions?refresh=1 to bypass provider cache while pollMonitor fetches /api/sessions", async () => {

@@ -1300,7 +1300,7 @@ function isNeedsInput(s) {
 }
 
 function isUnviewedFinished(s) {
-  if (!s || s.status !== "finished") return false;
+  if (!s) return false;
   if (!s.attention || s.attention.state !== "finished_unviewed") return false;
   if (state.viewedIds[s.id] || state.viewedKeys[sessionViewKey(s)]) return false;
   var completedMs = sessionCompletionMs(s);

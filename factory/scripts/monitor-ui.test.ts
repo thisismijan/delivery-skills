@@ -2516,7 +2516,7 @@ test("clicking manual Refresh sends refresh=1 while preserving filters and keepi
 	}
 });
 
-test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, non-finished, and invalid-timestamp sessions while preserving Mark viewed dismiss", async () => {
+test("recency-bounded unviewed completions include recent provider-flagged finished and idle sessions, honor attention.updatedAt precedence, and exclude stale (>24h), unflagged, and invalid-timestamp sessions", async () => {
 	// Snapshot generatedAt in bootInteractive is 2026-10-29T12:00:00.000Z
 	const recentUnviewed = session("recent-unviewed", false, {
 		status: "finished",
@@ -2536,6 +2536,56 @@ test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, no
 			reason: "Finished exactly 24h ago",
 		},
 	});
+	const recentIdleClaudeCode = session("claude-code:idle-recent", false, {
+		provider: "claude-code",
+		status: "idle",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Turn finished — not yet viewed",
+		},
+	});
+	const recentIdleCursorIde = session("cursor-ide:idle-recent", false, {
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "idle",
+		startedAt: "2026-10-29T11:50:00.000Z",
+		durationSeconds: 120,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Composer finished — not yet viewed",
+		},
+	});
+	const validUpdatedAtOverridesStaleStart = session(
+		"valid-att-updated",
+		false,
+		{
+			provider: "claude-code",
+			status: "idle",
+			startedAt: "2026-10-26T00:00:00.000Z",
+			durationSeconds: 60,
+			attention: {
+				state: "finished_unviewed",
+				reason: "Recent attention.updatedAt overrides old startedAt",
+				updatedAt: "2026-10-29T11:45:00.000Z",
+			} as unknown as AgentSession["attention"],
+		},
+	);
+	const staleUpdatedAtOverridesRecentStart = session(
+		"stale-att-updated",
+		false,
+		{
+			status: "finished",
+			startedAt: "2026-10-29T11:55:00.000Z",
+			durationSeconds: 60,
+			attention: {
+				state: "finished_unviewed",
+				reason: "Stale attention.updatedAt overrides recent startedAt",
+				updatedAt: "2026-10-28T11:59:59.000Z",
+			} as unknown as AgentSession["attention"],
+		},
+	);
 	const staleOver24h = session("stale-over-24h", false, {
 		status: "finished",
 		startedAt: "2026-10-28T10:59:59.000Z",
@@ -2545,8 +2595,25 @@ test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, no
 			reason: "Finished 24h+1s ago",
 		},
 	});
+	const staleIdleOver24h = session("stale-idle-over-24h", false, {
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "idle",
+		startedAt: "2026-10-28T10:59:59.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Idle finished_unviewed >24h ago",
+		},
+	});
 	const finishedNoAttention = session("finished-no-attention", false, {
 		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+	});
+	const idleNoAttention = session("idle-no-attention", false, {
+		provider: "claude-code",
+		status: "idle",
 		startedAt: "2026-10-29T11:55:00.000Z",
 		durationSeconds: 60,
 	});
@@ -2569,14 +2636,15 @@ test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, no
 			updatedAt: "not-a-date",
 		} as unknown as AgentSession["attention"],
 	});
-	const nonFinishedWithAttention = session("idle-wrong-status", false, {
-		status: "idle",
+	const emptyAttentionUpdatedAt = session("empty-att-updated", false, {
+		status: "finished",
 		startedAt: "2026-10-29T11:55:00.000Z",
 		durationSeconds: 60,
 		attention: {
 			state: "finished_unviewed",
-			reason: "Mismatched status",
-		},
+			reason: "Empty attention.updatedAt fails closed",
+			updatedAt: "",
+		} as unknown as AgentSession["attention"],
 	});
 
 	const env = bootInteractive({
@@ -2584,47 +2652,73 @@ test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, no
 			[
 				recentUnviewed,
 				exact24hUnviewed,
+				recentIdleClaudeCode,
+				recentIdleCursorIde,
+				validUpdatedAtOverridesStaleStart,
+				staleUpdatedAtOverridesRecentStart,
 				staleOver24h,
+				staleIdleOver24h,
 				finishedNoAttention,
+				idleNoAttention,
 				invalidStartedAt,
 				invalidAttentionUpdatedAt,
-				nonFinishedWithAttention,
+				emptyAttentionUpdatedAt,
 			],
 		],
 	});
 	await settle();
 
-	expect(env.node("kpi-attention").textContent).toBe("2");
-	expect(env.node("count-unviewed").textContent).toBe("2");
-	expect(env.document.title).toBe("(2!) Delivery Mission Control");
+	expect(env.node("kpi-attention").textContent).toBe("5");
+	expect(env.node("count-unviewed").textContent).toBe("5");
+	expect(env.document.title).toBe("(5!) Delivery Mission Control");
 	expect(
 		env
 			.node("cards")
 			.byClass("card")
 			.filter((c) => c.className.split(" ").includes("unviewed")),
-	).toHaveLength(2);
-	expect(env.node("cards").byClass("view-btn")).toHaveLength(2);
+	).toHaveLength(5);
+	expect(env.node("cards").byClass("view-btn")).toHaveLength(5);
 
-	// Unviewed filter shows only the two recent provider-flagged finished sessions
+	// Unviewed filter shows only the five recent provider-flagged sessions
 	env.node("filter-unviewed").click();
-	expect(env.node("kpi-sessions").textContent).toBe("2");
+	expect(env.node("kpi-sessions").textContent).toBe("5");
 	expect(env.node("cards").textContent).toContain("recent-unviewed");
 	expect(env.node("cards").textContent).toContain("boundary-24h");
+	expect(env.node("cards").textContent).toContain("claude-code:idle-recent");
+	expect(env.node("cards").textContent).toContain("cursor-ide:idle-recent");
+	expect(env.node("cards").textContent).toContain("valid-att-updated");
+	expect(env.node("cards").textContent).not.toContain("stale-att-updated");
 	expect(env.node("cards").textContent).not.toContain("stale-over-24h");
+	expect(env.node("cards").textContent).not.toContain("stale-idle-over-24h");
 	expect(env.node("cards").textContent).not.toContain("finished-no-attention");
+	expect(env.node("cards").textContent).not.toContain("idle-no-attention");
 	expect(env.node("cards").textContent).not.toContain("invalid-started-at");
 	expect(env.node("cards").textContent).not.toContain("invalid-att-updated");
-	expect(env.node("cards").textContent).not.toContain("idle-wrong-status");
+	expect(env.node("cards").textContent).not.toContain("empty-att-updated");
 
-	// Dismissing via Mark viewed persists to delivery-monitor:viewed and clears counts/title
-	env.node("cards").byClass("view-btn")[0]?.click();
-	expect(env.node("count-unviewed").textContent).toBe("1");
-	expect(env.node("kpi-attention").textContent).toBe("1");
-	expect(env.document.title).toBe("(1!) Delivery Mission Control");
+	// Dismissing an idle claude-code session via Mark viewed persists to delivery-monitor:viewed and clears counts/title
+	const claudeCard = env
+		.node("cards")
+		.byClass("card")
+		.find((c) => c.textContent.includes("claude-code:idle-recent"));
+	expect(claudeCard).toBeDefined();
+	claudeCard?.byClass("view-btn")[0]?.click();
+	expect(env.node("count-unviewed").textContent).toBe("4");
+	expect(env.node("kpi-attention").textContent).toBe("4");
+	expect(env.document.title).toBe("(4!) Delivery Mission Control");
+	expect(env.store["delivery-monitor:viewed"]).toContain(
+		"claude-code:idle-recent",
+	);
+
+	// Dismissing remaining unviewed sessions clears all counts and title
+	for (let remaining = 3; remaining >= 0; remaining--) {
+		env.node("cards").byClass("view-btn")[0]?.click();
+		expect(env.node("count-unviewed").textContent).toBe(String(remaining));
+		expect(env.node("kpi-attention").textContent).toBe(String(remaining));
+	}
 	expect(env.store["delivery-monitor:viewed"]).toContain("recent-unviewed");
-
-	env.node("cards").byClass("view-btn")[0]?.click();
-	expect(env.node("count-unviewed").textContent).toBe("0");
-	expect(env.node("kpi-attention").textContent).toBe("0");
+	expect(env.store["delivery-monitor:viewed"]).toContain(
+		"cursor-ide:idle-recent",
+	);
 	expect(env.document.title).toBe("Delivery Mission Control");
 });
