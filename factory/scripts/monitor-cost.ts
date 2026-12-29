@@ -86,7 +86,7 @@ export const PROVIDER_PRICING_PER_MILLION: Readonly<
 	},
 	"cursor-ide": {
 		...DEFAULT_PRICING,
-		note: "Cursor IDE read-only sessions (token counts unavailable; default baseline)",
+		note: "Cursor IDE default blended baseline ($3/$15 per 1M in/out, $6 blended) applied to reported context or transcript tokens when available",
 	},
 };
 
@@ -137,6 +137,10 @@ export interface CostTrackerOptions {
 	minBurnTokensWhileStuck?: number;
 	/** Maximum inter-poll gap (ms) before resetting the stuck-activity baseline. */
 	maxPollGapMs?: number;
+	/** Minimum elapsed span (ms) across rolling samples before emitting tokensPerMinute. */
+	minBurnRateWindowMs?: number;
+	/** Maximum rolling sample retention window (ms) for burn-rate smoothing. */
+	burnRateWindowMs?: number;
 }
 
 export interface CostEvaluateOptions {
@@ -155,6 +159,9 @@ const MILLION = 1_000_000;
 const STALE_PRUNE_MS = 3_600_000;
 const MIN_SUSTAINED_WINDOW_MS = 60_000;
 const DEFAULT_MAX_POLL_GAP_MS = 120_000;
+const DEFAULT_MIN_BURN_RATE_WINDOW_MS = 30_000;
+const DEFAULT_BURN_RATE_WINDOW_MS = 300_000;
+const MAX_BURN_RATE_SAMPLES = 512;
 
 function clampNonNeg(value: number | undefined): number {
 	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
@@ -277,6 +284,62 @@ function isTrackableForSpinOrStall(session: AgentSession): boolean {
 	);
 }
 
+interface BurnRateSample {
+	atMs: number;
+	totalTokens: number;
+}
+
+function updateRollingSamples(
+	prevSamples: readonly BurnRateSample[],
+	nowMs: number,
+	totalTokens: number,
+	windowMs: number,
+): BurnRateSample[] {
+	const prevLast = prevSamples[prevSamples.length - 1];
+	if (prevLast !== undefined && nowMs < prevLast.atMs) {
+		return [...prevSamples];
+	}
+	const cutoffMs = nowMs - windowMs;
+	const next: BurnRateSample[] = [];
+	for (const sample of prevSamples) {
+		if (sample.atMs >= cutoffMs) {
+			next.push(sample);
+		}
+	}
+	const last = next[next.length - 1];
+	if (last !== undefined && last.atMs === nowMs) {
+		next[next.length - 1] = { atMs: nowMs, totalTokens };
+	} else {
+		next.push({ atMs: nowMs, totalTokens });
+	}
+	if (next.length > MAX_BURN_RATE_SAMPLES) {
+		const thinned: BurnRateSample[] = [];
+		const lastIdx = next.length - 1;
+		for (let i = 0; i < next.length; i++) {
+			if (i === 0 || i === lastIdx || i % 2 === 0) {
+				const sample = next[i];
+				if (sample !== undefined) thinned.push(sample);
+			}
+		}
+		return thinned;
+	}
+	return next;
+}
+
+function computeRollingRate(
+	samples: readonly BurnRateSample[],
+	minWindowMs: number,
+): number | null {
+	if (samples.length < 2) return null;
+	const oldest = samples[0];
+	const newest = samples[samples.length - 1];
+	if (oldest === undefined || newest === undefined) return null;
+	const spanMs = newest.atMs - oldest.atMs;
+	if (spanMs < minWindowMs || spanMs <= 0) return null;
+	const deltaTokens = newest.totalTokens - oldest.totalTokens;
+	return deltaTokens > 0 ? roundRate((deltaTokens / spanMs) * 60_000) : 0;
+}
+
 interface SessionPollState {
 	lastSeenAtMs: number;
 	lastStatus: AgentSession["status"];
@@ -287,6 +350,7 @@ interface SessionPollState {
 	sameActivityPolls: number;
 	tokensAtSameActivityStart: number | null;
 	tokensPerMinute: number | null;
+	samples: BurnRateSample[];
 }
 
 export interface CostEvaluation {
@@ -315,6 +379,22 @@ export function createCostTracker(
 	const highBurnTokensPerMinute = options.highBurnTokensPerMinute ?? 5000;
 	const minBurnTokensWhileStuck = options.minBurnTokensWhileStuck ?? 10_000;
 	const maxPollGapMs = options.maxPollGapMs ?? DEFAULT_MAX_POLL_GAP_MS;
+	const rawMinBurnRateWindowMs =
+		options.minBurnRateWindowMs ?? DEFAULT_MIN_BURN_RATE_WINDOW_MS;
+	const minBurnRateWindowMs = Math.max(
+		1,
+		Number.isFinite(rawMinBurnRateWindowMs)
+			? rawMinBurnRateWindowMs
+			: DEFAULT_MIN_BURN_RATE_WINDOW_MS,
+	);
+	const rawBurnRateWindowMs =
+		options.burnRateWindowMs ?? DEFAULT_BURN_RATE_WINDOW_MS;
+	const burnRateWindowMs = Math.max(
+		minBurnRateWindowMs,
+		Number.isFinite(rawBurnRateWindowMs)
+			? rawBurnRateWindowMs
+			: DEFAULT_BURN_RATE_WINDOW_MS,
+	);
 
 	const history = new Map<string, SessionPollState>();
 
@@ -358,34 +438,34 @@ export function createCostTracker(
 					: null;
 				const prev = history.get(session.id);
 				const dtMs = prev ? nowMs - prev.lastSeenAtMs : null;
+				const isStaleOutOfOrder =
+					prev !== undefined && dtMs !== null && dtMs < 0;
+				const isActive = session.status === "active";
 
+				let samples: BurnRateSample[] = prev ? prev.samples : [];
 				let tokensPerMinute: number | null = null;
-				if (currentTokens !== null) {
-					if (prev && prev.lastTokens !== null && dtMs !== null) {
-						if (dtMs > 0) {
-							const delta = currentTokens - prev.lastTokens;
-							tokensPerMinute =
-								delta >= 0 ? roundRate((delta / dtMs) * 60_000) : 0;
-						} else {
-							tokensPerMinute = prev.tokensPerMinute;
-						}
-					} else if (
-						session.status === "active" &&
-						session.durationSeconds > 0 &&
-						currentTokens > 0
-					) {
-						tokensPerMinute = roundRate(
-							(currentTokens / session.durationSeconds) * 60,
-						);
-					} else {
-						tokensPerMinute = 0;
+				if (!isActive) {
+					tokensPerMinute = null;
+					if (!isStaleOutOfOrder) {
+						samples = [];
 					}
+				} else if (isStaleOutOfOrder) {
+					tokensPerMinute = prev.tokensPerMinute;
+				} else if (currentTokens !== null) {
+					samples = updateRollingSamples(
+						prev ? prev.samples : [],
+						nowMs,
+						currentTokens,
+						burnRateWindowMs,
+					);
+					tokensPerMinute = computeRollingRate(samples, minBurnRateWindowMs);
+				} else {
+					samples = [];
+					tokensPerMinute = null;
 				}
 
 				const trackable = isTrackableForSpinOrStall(session);
 				const activity = session.currentActivity.trim();
-				const isStaleOutOfOrder =
-					prev !== undefined && dtMs !== null && dtMs < 0;
 				const isPollingGap = dtMs !== null && dtMs > maxPollGapMs;
 
 				let sameActivitySinceMs = nowMs;
@@ -420,6 +500,7 @@ export function createCostTracker(
 						sameActivityPolls,
 						tokensAtSameActivityStart,
 						tokensPerMinute,
+						samples,
 					});
 				}
 
