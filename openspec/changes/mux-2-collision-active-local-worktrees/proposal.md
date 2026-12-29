@@ -8,6 +8,7 @@ Collision Radar (`factory/scripts/monitor-collisions.ts`) currently evaluates ev
 
 - Exclude sessions with `runtime === "cloud"` or `status === "finished"` from collision detection in both `detectFileCollisions` and `matchSessionsToWorktree` (including `sessionHints` repo and file attribution).
 - Export `matchSessionsToWorktree` and restrict worktree matching strictly to resolved local worktree / `workspacePath` paths (`sessionHints[id].worktree`, `session.workspacePath`, `session.cwd`, normalized via `realpathSync` for existing non-symlink directories with symlink rejection intact, or explicit `sessionHints[id].branch` / delivery worktree tokens when no explicit path is set), removing fuzzy fallback matching against `session.task`, `session.currentActivity`, and bare `session.repo`.
+- Add optional `workspacePath` to `AgentSession` and emit it from the local `claude-code`, `codex-cli`, `cursor-cli`, and `claude-desktop` providers; match a worktree root or a directory inside it, binding to the innermost known worktree.
 - Keep all git queries strictly read-only (`safeGitArgv`, `--no-optional-locks`, `-c core.quotepath=false`, `GIT_OPTIONAL_LOCKS=0`), preserve symlink rejection, and preserve the `CollisionReport` Zod schema and `/api/collisions` response contract.
 
 ## Capabilities
@@ -22,8 +23,9 @@ Collision Radar (`factory/scripts/monitor-collisions.ts`) currently evaluates ev
 
 ## Impact
 
-- Touches `factory/scripts/monitor-collisions.ts`, `factory/scripts/monitor-collisions.test.ts`, and `openspec/changes/mux-2-collision-active-local-worktrees/`.
-- No changes to `monitor-types.ts`, `monitor-server.ts`, `monitor-ui.ts`, or the `/api/collisions` HTTP contract.
+- Touches `factory/scripts/monitor-collisions.ts`, `monitor-types.ts`, the four local providers above, their tests, and `openspec/changes/mux-2-collision-active-local-worktrees/`.
+- `/api/sessions` entries may now include `workspacePath`.
+- No changes to `monitor-server.ts`, `monitor-ui.ts`, or the `/api/collisions` HTTP contract.
 - No new runtime dependencies.
 
 ## Out of Scope

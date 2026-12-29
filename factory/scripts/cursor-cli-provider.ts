@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { DEFAULT_WORKER_IDLE_MINUTES } from "./config";
 import { parseKeysTable } from "./delivery-worker-provider";
 import { resolveStateRoot } from "./improvement-state";
@@ -2329,6 +2329,9 @@ export function createCursorCliProvider(
 					task,
 					currentActivity,
 					...(repo === undefined ? {} : { repo }),
+					...(proc.cwd && isAbsolute(proc.cwd)
+						? { workspacePath: proc.cwd }
+						: {}),
 					tokens,
 					capabilities: {
 						canKill,

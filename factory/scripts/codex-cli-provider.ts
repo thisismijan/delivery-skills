@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { open, readFile, readdir, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { DEFAULT_WORKER_IDLE_MINUTES } from "./config";
 import { parseKeysTable } from "./delivery-worker-provider";
 import { resolveStateRoot } from "./improvement-state";
@@ -782,12 +782,13 @@ export function createCodexCliProvider(
 					0,
 					Math.floor((now.getTime() - log.mtimeMs) / 60_000),
 				);
+				const cwd = proc.cwd ?? log.cwd;
 				const delivery =
 					stateRoot === undefined
 						? undefined
-						: await linkDelivery(stateRoot, links, proc.cwd ?? log.cwd);
+						: await linkDelivery(stateRoot, links, cwd);
 				const counters = parsed.tokens;
-				const repo = normalizeRepoName(proc.cwd ?? log.cwd);
+				const repo = normalizeRepoName(cwd);
 				sessions.push({
 					id: `${PROVIDER_ID}:${log.id}`,
 					provider: PROVIDER_ID,
@@ -801,6 +802,7 @@ export function createCodexCliProvider(
 					task: parsed.task ?? parsed.responseTask ?? "Codex session",
 					currentActivity: parsed.activity ?? "Waiting for first event",
 					...(repo === undefined ? {} : { repo }),
+					...(cwd && isAbsolute(cwd) ? { workspacePath: cwd } : {}),
 					tokens: counters
 						? {
 								available: true,

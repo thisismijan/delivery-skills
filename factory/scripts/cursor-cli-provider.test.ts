@@ -1244,3 +1244,29 @@ test("stopSession verifies chatId match and catches thrown killProcessTree and r
 	expect(pollFail.ok).toBe(false);
 	expect(pollFail.message).toContain("ps vanished during poll");
 });
+
+test("sessions carry workspacePath only for an absolute process cwd", async () => {
+	const root = tempDir();
+	const provider = createCursorCliProvider({
+		cursorHome: join(root, ".cursor"),
+		hasBinary: () => true,
+		listProcesses: async () =>
+			["/work/repo", "work/repo", undefined].map((cwd, index) => ({
+				pid: 5100 + index,
+				command: "cursor-agent",
+				startedAtMs: NOW.getTime() - 60_000,
+				...(cwd === undefined ? {} : { cwd }),
+			})),
+	});
+
+	const { sessions } = await provider.listSessions(NOW);
+
+	const paths = Object.fromEntries(
+		sessions.map((s) => [s.id, s.workspacePath]),
+	);
+	expect(paths).toEqual({
+		"cursor-cli:5100": "/work/repo",
+		"cursor-cli:5101": undefined,
+		"cursor-cli:5102": undefined,
+	});
+});

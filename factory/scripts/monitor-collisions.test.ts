@@ -5,10 +5,13 @@ import {
 	realpathSync,
 	rmSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createClaudeCodeProvider } from "./claude-code-provider";
+import { createCodexCliProvider } from "./codex-cli-provider";
 import {
 	type CollisionCandidateSession,
 	type CollisionGitRunner,
@@ -23,6 +26,7 @@ import {
 	readOnlyGitEnv,
 	runReadOnlyGit,
 } from "./monitor-collisions";
+import { aggregateSessions } from "./monitor-types";
 import { safeGit } from "./safe-git";
 
 const dirs: string[] = [];
@@ -875,5 +879,273 @@ test("detectFileCollisions normalizes real git worktree paths while rejecting sy
 	expect(pairReport.collisions[0]?.sessions.map((s) => s.id)).toEqual([
 		"ide:two",
 		"local:one",
+	]);
+});
+
+function initRepo(repo: string): void {
+	mkdirSync(join(repo, "src"), { recursive: true });
+	writeFileSync(join(repo, "src", "app.ts"), "export const a = 1;\n");
+	writeFileSync(join(repo, ".gitignore"), ".delivery/\n");
+	for (const args of [
+		["init", "-b", "main"],
+		["config", "user.email", "test@example.com"],
+		["config", "user.name", "Test"],
+		["add", "."],
+		["commit", "-m", "init"],
+	]) {
+		const res = safeGit(repo, args);
+		if (res.code !== 0) {
+			throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+		}
+	}
+	writeFileSync(join(repo, "src", "app.ts"), "export const a = 2;\n");
+}
+
+test("provider sessions keep workspacePath through aggregateSessions so a real collision is reported", async () => {
+	const root = tempDir("provider-e2e-");
+	const repo = join(root, "repo");
+	initRepo(repo);
+	const realRepo = realpathSync(repo);
+
+	const claudeDir = join(root, ".claude");
+	mkdirSync(join(claudeDir, "sessions"), { recursive: true });
+	writeFileSync(
+		join(claudeDir, "sessions", "1234.json"),
+		JSON.stringify({
+			pid: 1234,
+			sessionId: "sess-a",
+			cwd: realRepo,
+			startedAt: NOW.getTime() - 60_000,
+		}),
+	);
+
+	const codexId = "019b0000-aaaa-7000-8000-000000000001";
+	const codexDir = join(root, ".codex");
+	const rolloutDir = join(codexDir, "sessions", "2026", "10", "29");
+	mkdirSync(rolloutDir, { recursive: true });
+	const rollout = join(
+		rolloutDir,
+		`rollout-2026-10-29T11-00-00-${codexId}.jsonl`,
+	);
+	writeFileSync(
+		rollout,
+		`${JSON.stringify({
+			timestamp: NOW.toISOString(),
+			type: "session_meta",
+			payload: { id: codexId, cwd: join(realRepo, "src") },
+		})}\n`,
+	);
+	utimesSync(rollout, NOW, NOW);
+
+	const snapshot = await aggregateSessions(
+		[
+			createClaudeCodeProvider({
+				claudeDir,
+				stateRoot: join(root, "state"),
+				env: {},
+				isPidAlive: (pid) => pid === 1234,
+			}),
+			createCodexCliProvider({
+				codexDir,
+				env: {},
+				listProcesses: async () => [
+					{ pid: 4242, command: "codex", cwd: join(realRepo, "src") },
+				],
+			}),
+		],
+		NOW,
+	);
+	expect(snapshot.sessions.map((s) => s.delivery)).toEqual([
+		undefined,
+		undefined,
+	]);
+
+	const report = await detectFileCollisions({
+		repoRoot: repo,
+		sessions: snapshot.sessions,
+		now: NOW,
+	});
+
+	expect(report.warnings).toEqual([]);
+	expect(report.collisions.map((c) => c.path)).toEqual(["src/app.ts"]);
+	expect(report.collisions[0]?.severity).toBe("high");
+	expect(report.collisions[0]?.sessions.map((s) => s.id)).toEqual([
+		"claude-code:sess-a",
+		`codex-cli:${codexId}`,
+	]);
+});
+
+function virtualWorktree(path: string, branch: string): GitWorktreeInfo {
+	return { path, branch, bare: false, prunable: false };
+}
+
+test("matchSessionsToWorktree binds a subdirectory session only to the innermost known worktree", () => {
+	const parent = virtualWorktree("/repos/delivery", "main");
+	const child = virtualWorktree(
+		"/repos/delivery/.delivery/worktrees/mux-2",
+		"feat/mux-2",
+	);
+	const all = [parent, child];
+	const sessions = [
+		makeSession("local:parent-sub", {
+			workspacePath: "/repos/delivery/factory/scripts",
+		}),
+		makeSession("local:child-root", { workspacePath: child.path }),
+		makeSession("local:child-sub", {
+			workspacePath: `${child.path}/factory`,
+		}),
+		makeSession("local:sibling-prefix", {
+			workspacePath: "/repos/delivery-2/factory",
+		}),
+		makeSession("local:dotdot-name", {
+			workspacePath: "/repos/delivery/..cache",
+		}),
+	];
+
+	expect(
+		matchSessionsToWorktree(parent, sessions, undefined, all).map(
+			(p) => p.session.id,
+		),
+	).toEqual(["local:parent-sub", "local:dotdot-name"]);
+	expect(
+		matchSessionsToWorktree(child, sessions, undefined, all).map(
+			(p) => p.session.id,
+		),
+	).toEqual(["local:child-root", "local:child-sub"]);
+});
+
+test("detectFileCollisions passes the known worktrees so nested subdirectory sessions never collide with the parent", async () => {
+	const childPath = "/repos/delivery/.delivery/worktrees/mux-2";
+	const gitRunner: CollisionGitRunner = async (_cwd, args) => {
+		if (args[0] === "worktree") {
+			return {
+				code: 0,
+				stdout: [
+					"worktree /repos/delivery",
+					"branch refs/heads/main",
+					"",
+					`worktree ${childPath}`,
+					"branch refs/heads/feat/mux-2",
+					"",
+				].join("\n"),
+				stderr: "",
+			};
+		}
+		return args[0] === "status"
+			? { code: 0, stdout: " M shared.ts\n", stderr: "" }
+			: { code: 0, stdout: "", stderr: "" };
+	};
+
+	const report = await detectFileCollisions({
+		repoRoot: "/repos/delivery",
+		sessions: [
+			makeSession("local:parent", {
+				workspacePath: "/repos/delivery/factory",
+			}),
+			makeSession("local:child", { workspacePath: `${childPath}/factory` }),
+		],
+		gitRunner,
+		now: NOW,
+	});
+
+	expect(report.collisions).toHaveLength(1);
+	expect(report.collisions[0]?.sessions.map((s) => [s.id, s.worktree])).toEqual(
+		[
+			["local:child", childPath],
+			["local:parent", "/repos/delivery"],
+		],
+	);
+});
+
+const WT_A = virtualWorktree("/repos/wt-a", "feat/a");
+const WT_B = virtualWorktree("/repos/wt-b", "feat/b");
+const matchedIds = (
+	worktree: GitWorktreeInfo,
+	session: CollisionCandidateSession,
+	hints?: Parameters<typeof matchSessionsToWorktree>[2],
+) =>
+	matchSessionsToWorktree(worktree, [session], hints, [WT_A, WT_B]).map(
+		(p) => p.session.id,
+	);
+
+test("matchSessionsToWorktree prefers hint.worktree over session.workspacePath", () => {
+	const session = makeSession("s", { workspacePath: WT_A.path });
+	const hints = { s: { worktree: WT_B.path } };
+
+	expect(matchedIds(WT_A, session, hints)).toEqual([]);
+	expect(matchedIds(WT_B, session, hints)).toEqual(["s"]);
+});
+
+test("matchSessionsToWorktree lets an explicit workspacePath veto a delivery key naming another worktree", () => {
+	const session = makeSession("s", {
+		workspacePath: WT_B.path,
+		delivery: { runId: "r1", key: "wt-a", sandboxed: false },
+	});
+
+	expect(matchedIds(WT_A, session)).toEqual([]);
+	expect(matchedIds(WT_B, session)).toEqual(["s"]);
+});
+
+test("matchSessionsToWorktree falls back to session.cwd without a hint or workspacePath", () => {
+	const session = makeSession("s", { cwd: WT_A.path });
+
+	expect(matchedIds(WT_A, session)).toEqual(["s"]);
+	expect(matchedIds(WT_B, session)).toEqual([]);
+});
+
+test("matchSessionsToWorktree matches hint.branch only when no explicit path is present", () => {
+	const hints = { s: { branch: "feat/a" } };
+
+	expect(matchedIds(WT_A, makeSession("s"), hints)).toEqual(["s"]);
+	expect(matchedIds(WT_B, makeSession("s"), hints)).toEqual([]);
+	const elsewhere = makeSession("s", { workspacePath: WT_B.path });
+	expect(matchedIds(WT_A, elsewhere, hints)).toEqual([]);
+});
+
+test("detectFileCollisions does not scan a hint.repo named only by cloud or finished sessions", async () => {
+	const scanned: string[] = [];
+	const gitRunner: CollisionGitRunner = async (cwd) => {
+		scanned.push(cwd);
+		return { code: 0, stdout: "", stderr: "" };
+	};
+
+	await detectFileCollisions({
+		repoRoot: "/repos/delivery",
+		sessions: [
+			makeSession("cloud:one", { runtime: "cloud" }),
+			makeSession("local:done", { status: "finished" }),
+		],
+		sessionHints: {
+			"cloud:one": { repo: "/repos/other" },
+			"local:done": { repo: "/repos/other" },
+		},
+		gitRunner,
+		now: NOW,
+	});
+
+	expect(scanned).toEqual(["/repos/delivery"]);
+});
+
+test("detectFileCollisions resolves a symlinked parent directory to the real git worktree", async () => {
+	const root = tempDir("symlink-parent-");
+	const repo = join(root, "real", "repo");
+	initRepo(repo);
+	symlinkSync(join(root, "real"), join(root, "link"));
+	const linkedRepo = join(root, "link", "repo");
+
+	const report = await detectFileCollisions({
+		repoRoot: linkedRepo,
+		sessions: [
+			makeSession("local:linked", { workspacePath: linkedRepo }),
+			makeSession("local:real", { workspacePath: realpathSync(repo) }),
+		],
+		now: NOW,
+	});
+
+	expect(report.warnings).toEqual([]);
+	expect(report.collisions.map((c) => c.path)).toEqual(["src/app.ts"]);
+	expect(report.collisions[0]?.sessions.map((s) => s.id)).toEqual([
+		"local:linked",
+		"local:real",
 	]);
 });

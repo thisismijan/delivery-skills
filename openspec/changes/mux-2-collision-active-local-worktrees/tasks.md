@@ -9,3 +9,10 @@
 - [x] 2.1 Exclude `runtime === "cloud"` and `status === "finished"` sessions in `detectFileCollisions` and `matchSessionsToWorktree` (including `sessionHints`).
 - [x] 2.2 Export `matchSessionsToWorktree` and implement strict resolved local worktree / `workspacePath` matching with `lstatSync` symlink rejection and `realpathSync` normalization, removing fuzzy task/activity fallback while preserving read-only git flags and `CollisionReport` contract.
 - [x] 2.3 Verify `bun run check` and `bun test scripts/monitor-collisions.test.ts scripts/git-spawns-safe.test.ts` pass 100%.
+
+## 3. Review follow-up (MR !139)
+
+- [x] 3.1 Add failing tests for `workspacePath` surviving `aggregateSessions`, provider emission, and innermost-worktree subdirectory matching.
+- [x] 3.2 Add `workspacePath` to `AgentSession`, emit it from the local providers, and pass known worktrees into `matchSessionsToWorktree`.
+- [x] 3.3 Add match-precedence, ineligible `hint.repo`, and symlinked-parent coverage, each shown to fail under a matching mutation.
+

@@ -1,5 +1,5 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { type AgentSession, sanitizeMessage } from "./monitor-types";
 import { type GitRun, safeGitArgv } from "./safe-git";
@@ -53,7 +53,6 @@ export type CollisionGitRunner = (
 ) => Promise<GitRun> | GitRun;
 
 export type CollisionCandidateSession = AgentSession & {
-	workspacePath?: string;
 	cwd?: string;
 };
 
@@ -272,6 +271,24 @@ function resolveLocalWorktreePath(rawPath: string | undefined): string | null {
 	}
 }
 
+function containsPath(root: string, path: string): boolean {
+	const rel = relative(root, path);
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function innermostRoot(
+	path: string,
+	roots: readonly string[],
+): string | undefined {
+	let innermost: string | undefined;
+	for (const root of roots) {
+		if (containsPath(root, path) && root.length > (innermost?.length ?? 0)) {
+			innermost = root;
+		}
+	}
+	return innermost;
+}
+
 function isWordChar(ch: string | undefined): boolean {
 	return ch !== undefined && /[a-z0-9]/.test(ch);
 }
@@ -301,9 +318,16 @@ export function matchSessionsToWorktree(
 	worktree: GitWorktreeInfo,
 	sessions: readonly CollisionCandidateSession[],
 	sessionHints?: Readonly<Record<string, SessionWorktreeHint>>,
+	allWorktrees?: readonly GitWorktreeInfo[],
 ): WorktreeParticipant[] {
 	const resolvedWt = resolveLocalWorktreePath(worktree.path);
 	if (resolvedWt === null) return [];
+
+	// Without the known worktrees a subdirectory could belong to a nested one,
+	// so only an exact root match is safe.
+	const knownRoots = allWorktrees
+		?.map((known) => resolveLocalWorktreePath(known.path))
+		.filter((root): root is string => root !== null);
 
 	const matched: WorktreeParticipant[] = [];
 	const seen = new Set<string>();
@@ -323,7 +347,10 @@ export function matchSessionsToWorktree(
 		if (explicitPath !== undefined) {
 			const resolvedSessionPath = resolveLocalWorktreePath(explicitPath);
 			isMatch =
-				resolvedSessionPath !== null && resolvedSessionPath === resolvedWt;
+				resolvedSessionPath !== null &&
+				(resolvedSessionPath === resolvedWt ||
+					(knownRoots !== undefined &&
+						innermostRoot(resolvedSessionPath, knownRoots) === resolvedWt));
 		} else if (
 			hint?.branch &&
 			worktree.branch &&
@@ -441,9 +468,8 @@ export async function detectFileCollisions(
 			continue;
 		}
 
-		const worktrees = parseWorktreeListPorcelain(wtResult.stdout).filter(
-			(wt) => !wt.bare && !wt.prunable,
-		);
+		const knownWorktrees = parseWorktreeListPorcelain(wtResult.stdout);
+		const worktrees = knownWorktrees.filter((wt) => !wt.bare && !wt.prunable);
 		const repoLabel = basename(repoRoot) || repoRoot;
 
 		for (const wt of worktrees) {
@@ -486,6 +512,7 @@ export async function detectFileCollisions(
 				wt,
 				eligibleSessions,
 				options.sessionHints,
+				knownWorktrees,
 			);
 			const participants =
 				matched.length > 0 ? matched : [syntheticWorktreeParticipant(wt)];
