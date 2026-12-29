@@ -15,7 +15,17 @@ class FakeNode {
 	checked = true;
 	own = "";
 	style: Record<string, string> = {};
+	attributes: Record<string, string> = {};
 	constructor(public tag: string) {}
+	setAttribute(name: string, value: string) {
+		this.attributes[name] = value;
+		if (name === "title") this.title = value;
+	}
+	getAttribute(name: string): string | null {
+		return Object.prototype.hasOwnProperty.call(this.attributes, name)
+			? (this.attributes[name] ?? null)
+			: null;
+	}
 	get textContent(): string {
 		return this.own + this.children.map((c) => c.textContent).join("");
 	}
@@ -547,6 +557,272 @@ test("Cards/Timeline view toggle renders Gantt bars, human-wait summary pill, an
 	ui.node("view-cards").click();
 	expect(ui.node("cards").hidden).toBe(false);
 	expect(ui.node("timeline-panel").hidden).toBe(true);
+});
+
+test("Timeline view renders evenly spaced time-axis ticks and plain-text segment tooltips for 24h and 7d windows", async () => {
+	const formatExpectedTs = (iso: string) => {
+		const months = [
+			"Jan",
+			"Feb",
+			"Mar",
+			"Apr",
+			"May",
+			"Jun",
+			"Jul",
+			"Aug",
+			"Sep",
+			"Oct",
+			"Nov",
+			"Dec",
+		];
+		const d = new Date(Date.parse(iso));
+		const hh = String(d.getHours()).padStart(2, "0");
+		const mm = String(d.getMinutes()).padStart(2, "0");
+		return `${months[d.getMonth()]} ${d.getDate()} ${hh}:${mm}`;
+	};
+	const formatExpectedHm = (ms: number) => {
+		const d = new Date(ms);
+		const hh = String(d.getHours()).padStart(2, "0");
+		const mm = String(d.getMinutes()).padStart(2, "0");
+		return `${hh}:${mm}`;
+	};
+
+	const timeline24h: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 3_600_000,
+		totalHumanWaitMs: 7_200_000,
+		longestWaitSession: {
+			id: "delivery:r1:W-1",
+			provider: "delivery",
+			task: "Wait task",
+			waitMs: 5_400_000,
+		},
+		sessions: [
+			{
+				id: "delivery:r1:W-1",
+				provider: "delivery",
+				runtime: "local",
+				task: "Wait task",
+				currentState: "needs_input",
+				activeMs: 3_600_000,
+				humanWaitMs: 5_400_000,
+				intervals: [
+					{
+						state: "active",
+						start: "2026-10-29T09:00:00.000Z",
+						end: "2026-10-29T10:00:00.000Z",
+						durationMs: 3_600_000,
+					},
+					{
+						state: "needs_input",
+						start: "2026-10-29T10:00:00.000Z",
+						end: "2026-10-29T11:30:00.000Z",
+						durationMs: 5_400_000,
+					},
+					{
+						state: "finished",
+						start: "2026-10-29T11:30:00.000Z",
+						end: "2026-10-29T12:00:00.000Z",
+						durationMs: 1_800_000,
+					},
+				],
+			},
+			{
+				id: "cursor-ide:chat-2",
+				provider: "cursor-ide",
+				runtime: "ide",
+				task: "Idle and unviewed chat",
+				currentState: "idle",
+				activeMs: 0,
+				humanWaitMs: 1_800_000,
+				intervals: [
+					{
+						state: "idle",
+						start: "2026-10-29T08:00:00.000Z",
+						end: "2026-10-29T09:00:00.000Z",
+						durationMs: 3_600_000,
+					},
+					{
+						state: "finished_unviewed",
+						start: "2026-10-29T09:00:00.000Z",
+						end: "2026-10-29T09:30:00.000Z",
+						durationMs: 1_800_000,
+					},
+				],
+			},
+		],
+	};
+	const timeline7d: TimelineReport = {
+		...timeline24h,
+		window: "7d",
+		windowHours: 168,
+		windowStart: "2026-10-22T12:00:00.000Z",
+	};
+
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{ timelines: { "24h": timeline24h, "7d": timeline7d } },
+	);
+	await settle();
+
+	ui.node("view-timeline").click();
+	await settle();
+
+	const rows = ui.node("timeline-rows");
+	expect(rows.byClass("timeline-axis-row")).toHaveLength(1);
+	expect(rows.byClass("timeline-axis")).toHaveLength(1);
+	const ticks24h = rows.byClass("timeline-tick");
+	expect(ticks24h).toHaveLength(5);
+	expect(ticks24h.map((t) => t.style.left)).toEqual([
+		"0.00%",
+		"25.00%",
+		"50.00%",
+		"75.00%",
+		"100.00%",
+	]);
+	const winStart24 = Date.parse(timeline24h.windowStart);
+	const winEnd24 = Date.parse(timeline24h.windowEnd);
+	expect(ticks24h[0]?.textContent).toBe(
+		formatExpectedTs(timeline24h.windowStart),
+	);
+	expect(ticks24h[2]?.textContent).toBe(
+		formatExpectedHm(winStart24 + (winEnd24 - winStart24) * 0.5),
+	);
+	expect(ticks24h[4]?.textContent).toBe(
+		formatExpectedTs(timeline24h.windowEnd),
+	);
+
+	// Idle renders as state-idle rather than human-wait state-wait
+	expect(rows.byClass("state-active")).toHaveLength(1);
+	expect(rows.byClass("state-wait")).toHaveLength(2);
+	expect(rows.byClass("state-idle")).toHaveLength(1);
+	expect(rows.byClass("state-finished")).toHaveLength(1);
+
+	const bars = rows.byClass("timeline-bar");
+	expect(bars).toHaveLength(5);
+
+	const activeBar = rows.byClass("state-active")[0];
+	expect(activeBar?.title).toBe(
+		`Active: ${formatExpectedTs("2026-10-29T09:00:00.000Z")} - ${formatExpectedTs("2026-10-29T10:00:00.000Z")} (1h 0m)`,
+	);
+	expect(activeBar?.getAttribute("title")).toBe(activeBar?.title ?? null);
+
+	const waitBars = rows.byClass("state-wait");
+	expect(waitBars[0]?.title).toBe(
+		`Needs input: ${formatExpectedTs("2026-10-29T10:00:00.000Z")} - ${formatExpectedTs("2026-10-29T11:30:00.000Z")} (1h 30m)`,
+	);
+	expect(waitBars[1]?.title).toBe(
+		`Finished (unviewed): ${formatExpectedTs("2026-10-29T09:00:00.000Z")} - ${formatExpectedTs("2026-10-29T09:30:00.000Z")} (30m 0s)`,
+	);
+
+	const idleBar = rows.byClass("state-idle")[0];
+	expect(idleBar?.title).toBe(
+		`Idle: ${formatExpectedTs("2026-10-29T08:00:00.000Z")} - ${formatExpectedTs("2026-10-29T09:00:00.000Z")} (1h 0m)`,
+	);
+
+	const finishedBar = rows.byClass("state-finished")[0];
+	expect(finishedBar?.title).toBe(
+		`Finished: ${formatExpectedTs("2026-10-29T11:30:00.000Z")} - ${formatExpectedTs("2026-10-29T12:00:00.000Z")} (30m 0s)`,
+	);
+
+	// Switching to 7d updates ticks with date+time labels across the 7d range
+	ui.node("timeline-7d").click();
+	await settle();
+	const ticks7d = rows.byClass("timeline-tick");
+	expect(ticks7d).toHaveLength(5);
+	const winStart7d = Date.parse(timeline7d.windowStart);
+	const winEnd7d = Date.parse(timeline7d.windowEnd);
+	expect(ticks7d[0]?.textContent).toBe(
+		formatExpectedTs(timeline7d.windowStart),
+	);
+	expect(ticks7d[2]?.textContent).toBe(
+		formatExpectedTs(
+			new Date(winStart7d + (winEnd7d - winStart7d) * 0.5).toISOString(),
+		),
+	);
+	expect(ticks7d[4]?.textContent).toBe(formatExpectedTs(timeline7d.windowEnd));
+
+	// Empty timeline shows empty notice and zero axis ticks
+	const emptyUi = boot([session("A", false)]);
+	await settle();
+	emptyUi.node("view-timeline").click();
+	await settle();
+	expect(emptyUi.node("timeline-rows").byClass("timeline-tick")).toHaveLength(
+		0,
+	);
+	expect(emptyUi.node("timeline-rows").textContent).toContain(
+		"No timeline activity in the selected window.",
+	);
+});
+
+test("Timeline view keeps hostile session text and tooltips strictly plain text without HTML-injecting APIs", async () => {
+	const hostileTask = '<script>alert("xss")</script><img src=x onerror=1>';
+	const hostileState = '"><svg onload=alert(1)>' as unknown as "active";
+	const hostileReport: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 0,
+		totalHumanWaitMs: 600_000,
+		longestWaitSession: {
+			id: "hostile:1",
+			provider: "delivery",
+			task: hostileTask,
+			waitMs: 600_000,
+		},
+		sessions: [
+			{
+				id: "hostile:1",
+				provider: "delivery",
+				runtime: "local",
+				task: hostileTask,
+				currentState: "needs_input",
+				activeMs: 0,
+				humanWaitMs: 600_000,
+				intervals: [
+					{
+						state: hostileState,
+						start: "2026-10-29T11:50:00.000Z",
+						end: "2026-10-29T12:00:00.000Z",
+						durationMs: 600_000,
+					},
+				],
+			},
+		],
+	};
+
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{ timelines: { "24h": hostileReport } },
+	);
+	await settle();
+
+	ui.node("view-timeline").click();
+	await settle();
+
+	const rows = ui.node("timeline-rows");
+	expect(rows.textContent).toContain(hostileTask);
+	const bar = rows.byClass("timeline-bar")[0];
+	expect(bar?.title).toContain(hostileState);
+	expect(bar?.getAttribute("title")).toBe(bar?.title ?? null);
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(ui.script).not.toContain(forbidden);
+	}
 });
 
 test("groups agents by session/run/subagent batch and scopes Kill All to active status and token filters", async () => {
@@ -1733,7 +2009,13 @@ test("dynamic document.title reflects needs_input + unviewed count and resets wh
 	const needsInput = session("s1", true, {
 		status: "needs_input",
 	});
-	const finished = session("s2", false, { status: "finished" });
+	const finished = session("s2", false, {
+		status: "finished",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished — not yet viewed",
+		},
+	});
 	const active = session("s3", true, { status: "active" });
 
 	const env = bootInteractive({ snapshots: [[needsInput, finished, active]] });
@@ -1817,6 +2099,10 @@ test("keyboard triage navigates with j/k, marks viewed with v, opens/focuses wit
 	});
 	const s2 = session("delivery:r1:W-2", false, {
 		status: "finished",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished — not yet viewed",
+		},
 		delivery: {
 			runId: "r1",
 			key: "W-2",
@@ -2618,4 +2904,211 @@ test("HTTP 403 from Open or another POST action displays a plain-text reload ins
 	expect(dupText).toContain("Session expired — please reload the dashboard");
 	expect(dupText.match(/reload/gi)).toHaveLength(1);
 	expect(dupText).not.toContain("refresh the session CSRF token");
+});
+
+test("recency-bounded unviewed completions include recent provider-flagged finished and idle sessions, honor attention.updatedAt precedence, and exclude stale (>24h), unflagged, and invalid-timestamp sessions", async () => {
+	// Snapshot generatedAt in bootInteractive is 2026-10-29T12:00:00.000Z
+	const recentUnviewed = session("recent-unviewed", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:30:00.000Z",
+		durationSeconds: 300,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished 25m ago",
+		},
+	});
+	const exact24hUnviewed = session("boundary-24h", false, {
+		status: "finished",
+		startedAt: "2026-10-28T11:00:00.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished exactly 24h ago",
+		},
+	});
+	const recentIdleClaudeCode = session("claude-code:idle-recent", false, {
+		provider: "claude-code",
+		status: "idle",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Turn finished — not yet viewed",
+		},
+	});
+	const recentIdleCursorIde = session("cursor-ide:idle-recent", false, {
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "idle",
+		startedAt: "2026-10-29T11:50:00.000Z",
+		durationSeconds: 120,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Composer finished — not yet viewed",
+		},
+	});
+	const validUpdatedAtOverridesStaleStart = session(
+		"valid-att-updated",
+		false,
+		{
+			provider: "claude-code",
+			status: "idle",
+			startedAt: "2026-10-26T00:00:00.000Z",
+			durationSeconds: 60,
+			attention: {
+				state: "finished_unviewed",
+				reason: "Recent attention.updatedAt overrides old startedAt",
+				updatedAt: "2026-10-29T11:45:00.000Z",
+			} as unknown as AgentSession["attention"],
+		},
+	);
+	const staleUpdatedAtOverridesRecentStart = session(
+		"stale-att-updated",
+		false,
+		{
+			status: "finished",
+			startedAt: "2026-10-29T11:55:00.000Z",
+			durationSeconds: 60,
+			attention: {
+				state: "finished_unviewed",
+				reason: "Stale attention.updatedAt overrides recent startedAt",
+				updatedAt: "2026-10-28T11:59:59.000Z",
+			} as unknown as AgentSession["attention"],
+		},
+	);
+	const staleOver24h = session("stale-over-24h", false, {
+		status: "finished",
+		startedAt: "2026-10-28T10:59:59.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished 24h+1s ago",
+		},
+	});
+	const staleIdleOver24h = session("stale-idle-over-24h", false, {
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "idle",
+		startedAt: "2026-10-28T10:59:59.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Idle finished_unviewed >24h ago",
+		},
+	});
+	const finishedNoAttention = session("finished-no-attention", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+	});
+	const idleNoAttention = session("idle-no-attention", false, {
+		provider: "claude-code",
+		status: "idle",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+	});
+	const invalidStartedAt = session("invalid-started-at", false, {
+		status: "finished",
+		startedAt: "not-a-valid-date",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Corrupt startedAt",
+		},
+	});
+	const invalidAttentionUpdatedAt = session("invalid-att-updated", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Corrupt attention.updatedAt",
+			updatedAt: "not-a-date",
+		} as unknown as AgentSession["attention"],
+	});
+	const emptyAttentionUpdatedAt = session("empty-att-updated", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Empty attention.updatedAt fails closed",
+			updatedAt: "",
+		} as unknown as AgentSession["attention"],
+	});
+
+	const env = bootInteractive({
+		snapshots: [
+			[
+				recentUnviewed,
+				exact24hUnviewed,
+				recentIdleClaudeCode,
+				recentIdleCursorIde,
+				validUpdatedAtOverridesStaleStart,
+				staleUpdatedAtOverridesRecentStart,
+				staleOver24h,
+				staleIdleOver24h,
+				finishedNoAttention,
+				idleNoAttention,
+				invalidStartedAt,
+				invalidAttentionUpdatedAt,
+				emptyAttentionUpdatedAt,
+			],
+		],
+	});
+	await settle();
+
+	expect(env.node("kpi-attention").textContent).toBe("5");
+	expect(env.node("count-unviewed").textContent).toBe("5");
+	expect(env.document.title).toBe("(5!) Delivery Mission Control");
+	expect(
+		env
+			.node("cards")
+			.byClass("card")
+			.filter((c) => c.className.split(" ").includes("unviewed")),
+	).toHaveLength(5);
+	expect(env.node("cards").byClass("view-btn")).toHaveLength(5);
+
+	// Unviewed filter shows only the five recent provider-flagged sessions
+	env.node("filter-unviewed").click();
+	expect(env.node("kpi-sessions").textContent).toBe("5");
+	expect(env.node("cards").textContent).toContain("recent-unviewed");
+	expect(env.node("cards").textContent).toContain("boundary-24h");
+	expect(env.node("cards").textContent).toContain("claude-code:idle-recent");
+	expect(env.node("cards").textContent).toContain("cursor-ide:idle-recent");
+	expect(env.node("cards").textContent).toContain("valid-att-updated");
+	expect(env.node("cards").textContent).not.toContain("stale-att-updated");
+	expect(env.node("cards").textContent).not.toContain("stale-over-24h");
+	expect(env.node("cards").textContent).not.toContain("stale-idle-over-24h");
+	expect(env.node("cards").textContent).not.toContain("finished-no-attention");
+	expect(env.node("cards").textContent).not.toContain("idle-no-attention");
+	expect(env.node("cards").textContent).not.toContain("invalid-started-at");
+	expect(env.node("cards").textContent).not.toContain("invalid-att-updated");
+	expect(env.node("cards").textContent).not.toContain("empty-att-updated");
+
+	// Dismissing an idle claude-code session via Mark viewed persists to delivery-monitor:viewed and clears counts/title
+	const claudeCard = env
+		.node("cards")
+		.byClass("card")
+		.find((c) => c.textContent.includes("claude-code:idle-recent"));
+	expect(claudeCard).toBeDefined();
+	claudeCard?.byClass("view-btn")[0]?.click();
+	expect(env.node("count-unviewed").textContent).toBe("4");
+	expect(env.node("kpi-attention").textContent).toBe("4");
+	expect(env.document.title).toBe("(4!) Delivery Mission Control");
+	expect(env.store["delivery-monitor:viewed"]).toContain(
+		"claude-code:idle-recent",
+	);
+
+	// Dismissing remaining unviewed sessions clears all counts and title
+	for (let remaining = 3; remaining >= 0; remaining--) {
+		env.node("cards").byClass("view-btn")[0]?.click();
+		expect(env.node("count-unviewed").textContent).toBe(String(remaining));
+		expect(env.node("kpi-attention").textContent).toBe(String(remaining));
+	}
+	expect(env.store["delivery-monitor:viewed"]).toContain("recent-unviewed");
+	expect(env.store["delivery-monitor:viewed"]).toContain(
+		"cursor-ide:idle-recent",
+	);
+	expect(env.document.title).toBe("Delivery Mission Control");
 });

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	DEFAULT_MAX_TIMELINE_SAMPLES,
+	HUMAN_WAIT_STATES,
 	TimelineReport,
 	buildTimelineFromSamples,
 	buildTimelineFromSnapshots,
@@ -157,22 +158,28 @@ test("buildTimelineFromSnapshots reconstructs intervals and computes active and 
 	expect(TimelineReport.safeParse(report).success).toBe(true);
 	expect(report.window).toBe("24h");
 	expect(report.windowHours).toBe(24);
-	// s1: 30m active + 30m needs_input + 15m finished
-	// s2: 30m idle + 30m active + 15m idle = 45m wait, 30m active
+	// s1: 30m active + 30m needs_input + 15m finished => 30m active, 30m wait
+	// s2: 30m idle + 30m active + 15m idle => 30m active, 0m wait (idle excluded)
 	expect(report.totalActiveMs).toBe(60 * 60_000);
-	expect(report.totalHumanWaitMs).toBe(75 * 60_000);
+	expect(report.totalHumanWaitMs).toBe(30 * 60_000);
 	expect(report.longestWaitSession).toEqual({
-		id: "s2",
-		provider: "claude-code",
-		task: "Task s2",
-		waitMs: 45 * 60_000,
+		id: "s1",
+		provider: "delivery",
+		task: "Task s1",
+		waitMs: 30 * 60_000,
 	});
 	// Sorted by highest humanWaitMs first
-	expect(report.sessions.map((s) => s.id)).toEqual(["s2", "s1"]);
-	expect(report.sessions[1]?.intervals.map((i) => i.state)).toEqual([
+	expect(report.sessions.map((s) => s.id)).toEqual(["s1", "s2"]);
+	expect(report.sessions[0]?.intervals.map((i) => i.state)).toEqual([
 		"active",
 		"needs_input",
 		"finished",
+	]);
+	expect(report.sessions[1]?.humanWaitMs).toBe(0);
+	expect(report.sessions[1]?.intervals.map((i) => i.state)).toEqual([
+		"idle",
+		"active",
+		"idle",
 	]);
 });
 
@@ -538,4 +545,347 @@ test("buildTimelineFromSamples caps outage gaps at maxSampleGapMs and DEFAULT_MA
 	// 10m capped from t0 + 5m from t1..now = 15m (NOT 12h 5m)
 	expect(report.totalHumanWaitMs).toBe(15 * 60_000);
 	expect(report.sessions[0]?.intervals).toHaveLength(2);
+});
+
+test("HUMAN_WAIT_STATES includes only needs_input and finished_unviewed and excludes idle", () => {
+	expect(HUMAN_WAIT_STATES.size).toBe(2);
+	expect(HUMAN_WAIT_STATES.has("needs_input")).toBe(true);
+	expect(HUMAN_WAIT_STATES.has("finished_unviewed")).toBe(true);
+	expect(HUMAN_WAIT_STATES.has("idle")).toBe(false);
+	expect(HUMAN_WAIT_STATES.has("active")).toBe(false);
+	expect(HUMAN_WAIT_STATES.has("finished")).toBe(false);
+
+	const t0 = new Date("2026-10-29T10:00:00.000Z");
+	const t1 = new Date("2026-10-29T10:05:00.000Z");
+	const now = new Date("2026-10-29T10:10:00.000Z");
+
+	const report = buildTimelineFromSamples(
+		[
+			{
+				at: t0.toISOString(),
+				sessions: [
+					{
+						id: "s-idle",
+						provider: "cursor-ide",
+						runtime: "ide",
+						task: "Long idle chat",
+						state: "idle",
+						startedAt: "2026-10-29T04:00:00.000Z",
+					},
+					{
+						id: "s-needs",
+						provider: "claude-code",
+						runtime: "local",
+						task: "Needs approval",
+						state: "needs_input",
+						startedAt: t0.toISOString(),
+					},
+					{
+						id: "s-unviewed",
+						provider: "cursor-cloud",
+						runtime: "cloud",
+						task: "Done unviewed",
+						state: "finished_unviewed",
+						startedAt: t0.toISOString(),
+					},
+					{
+						id: "s-finished",
+						provider: "delivery",
+						runtime: "local",
+						task: "Already viewed",
+						state: "finished",
+						startedAt: t0.toISOString(),
+					},
+				],
+			},
+			{
+				at: t1.toISOString(),
+				sessions: [
+					{
+						id: "s-idle",
+						provider: "cursor-ide",
+						runtime: "ide",
+						task: "Long idle chat",
+						state: "idle",
+						startedAt: "2026-10-29T04:00:00.000Z",
+					},
+					{
+						id: "s-needs",
+						provider: "claude-code",
+						runtime: "local",
+						task: "Needs approval",
+						state: "needs_input",
+						startedAt: t0.toISOString(),
+					},
+					{
+						id: "s-unviewed",
+						provider: "cursor-cloud",
+						runtime: "cloud",
+						task: "Done unviewed",
+						state: "finished_unviewed",
+						startedAt: t0.toISOString(),
+					},
+					{
+						id: "s-finished",
+						provider: "delivery",
+						runtime: "local",
+						task: "Already viewed",
+						state: "finished",
+						startedAt: t0.toISOString(),
+					},
+				],
+			},
+		],
+		{ window: "24h", now },
+	);
+
+	const byId = new Map(report.sessions.map((row) => [row.id, row]));
+	expect(byId.get("s-idle")?.humanWaitMs).toBe(0);
+	expect(byId.get("s-idle")?.activeMs).toBe(0);
+	expect(byId.get("s-idle")?.intervals[0]?.durationMs).toBe(10 * 60_000);
+	expect(byId.get("s-needs")?.humanWaitMs).toBe(10 * 60_000);
+	expect(byId.get("s-unviewed")?.humanWaitMs).toBe(10 * 60_000);
+	expect(byId.get("s-finished")?.humanWaitMs).toBe(0);
+	expect(report.totalHumanWaitMs).toBe(20 * 60_000);
+	expect(report.totalActiveMs).toBe(0);
+});
+
+test("buildTimelineFromSamples and buildTimelineFromSnapshots never backfill pre-sample startedAt gaps", () => {
+	const startedSixHoursEarlier = "2026-10-29T04:00:00.000Z";
+	const firstSampleAt = "2026-10-29T10:00:00.000Z";
+	const now = new Date("2026-10-29T10:05:00.000Z");
+
+	// Single sample in needs_input with startedAt 6h earlier -> only 5m observed wait
+	const singleWait = buildTimelineFromSamples(
+		[
+			{
+				at: firstSampleAt,
+				sessions: [
+					{
+						id: "wait-1",
+						provider: "claude-code",
+						runtime: "local",
+						task: "Old chat now waiting",
+						state: "needs_input",
+						startedAt: startedSixHoursEarlier,
+					},
+				],
+			},
+		],
+		{ window: "24h", now },
+	);
+	expect(singleWait.totalHumanWaitMs).toBe(5 * 60_000);
+	expect(singleWait.totalActiveMs).toBe(0);
+	expect(singleWait.sessions[0]?.humanWaitMs).toBe(5 * 60_000);
+	expect(singleWait.sessions[0]?.intervals).toEqual([
+		{
+			state: "needs_input",
+			start: firstSampleAt,
+			end: now.toISOString(),
+			durationMs: 5 * 60_000,
+		},
+	]);
+
+	// Single sample in active with startedAt 6h earlier -> only 5m observed active
+	const singleActive = buildTimelineFromSamples(
+		[
+			{
+				at: firstSampleAt,
+				sessions: [
+					{
+						id: "active-1",
+						provider: "delivery",
+						runtime: "local",
+						task: "Old active session",
+						state: "active",
+						startedAt: startedSixHoursEarlier,
+					},
+				],
+			},
+		],
+		{ window: "24h", now },
+	);
+	expect(singleActive.totalActiveMs).toBe(5 * 60_000);
+	expect(singleActive.totalHumanWaitMs).toBe(0);
+	expect(singleActive.sessions[0]?.intervals[0]?.start).toBe(firstSampleAt);
+
+	// Single instantaneous sample at at === now -> zero observed duration, no backfill
+	const instantaneous = buildTimelineFromSamples(
+		[
+			{
+				at: now.toISOString(),
+				sessions: [
+					{
+						id: "instant-1",
+						provider: "claude-code",
+						runtime: "local",
+						task: "Just polled",
+						state: "needs_input",
+						startedAt: startedSixHoursEarlier,
+					},
+				],
+			},
+		],
+		{ window: "24h", now },
+	);
+	expect(instantaneous.sessions).toEqual([]);
+	expect(instantaneous.totalHumanWaitMs).toBe(0);
+	expect(instantaneous.totalActiveMs).toBe(0);
+	expect(instantaneous.longestWaitSession).toBeNull();
+
+	// Multi-sample via buildTimelineFromSnapshots: startedAt 12h before first snapshot
+	const multiReport = buildTimelineFromSnapshots(
+		[
+			makeSnapshot("2026-10-29T10:00:00.000Z", [
+				makeSession("multi-1", {
+					startedAt: "2026-10-28T22:00:00.000Z",
+					status: "finished",
+					attention: { state: "finished_unviewed", reason: "Done" },
+				}),
+			]),
+			makeSnapshot("2026-10-29T10:04:00.000Z", [
+				makeSession("multi-1", {
+					startedAt: "2026-10-28T22:00:00.000Z",
+					status: "active",
+					currentActivity: "Follow-up",
+				}),
+			]),
+			makeSnapshot("2026-10-29T10:08:00.000Z", [
+				makeSession("multi-1", {
+					startedAt: "2026-10-28T22:00:00.000Z",
+					status: "idle",
+					currentActivity: "Idle",
+				}),
+			]),
+		],
+		{ window: "24h", now: new Date("2026-10-29T10:10:00.000Z") },
+	);
+	expect(multiReport.totalHumanWaitMs).toBe(4 * 60_000);
+	expect(multiReport.totalActiveMs).toBe(4 * 60_000);
+	expect(multiReport.sessions[0]?.intervals.map((i) => i.start)).toEqual([
+		"2026-10-29T10:00:00.000Z",
+		"2026-10-29T10:04:00.000Z",
+		"2026-10-29T10:08:00.000Z",
+	]);
+});
+
+test("buildTimelineFromSamples strictly clamps intervals and totals to 24h and 7d window bounds", () => {
+	const now = new Date("2026-10-29T12:00:00.000Z");
+	const tenDaysAgoMs = now.getTime() - 10 * 24 * 3_600_000;
+	const futureSampleAt = new Date(now.getTime() + 2 * 3_600_000).toISOString();
+
+	const samples = [
+		// Completely outside both 24h and 7d windows
+		{
+			at: new Date(tenDaysAgoMs).toISOString(),
+			sessions: [
+				{
+					id: "expired-session",
+					provider: "delivery",
+					runtime: "local" as const,
+					task: "Ancient task",
+					state: "needs_input" as const,
+					startedAt: new Date(tenDaysAgoMs - 3_600_000).toISOString(),
+				},
+			],
+		},
+		// Straddles 7d boundary (starts 8 days ago, large maxSampleGapMs bridges across)
+		{
+			at: new Date(now.getTime() - 8 * 24 * 3_600_000).toISOString(),
+			sessions: [
+				{
+					id: "spanning-session",
+					provider: "claude-code",
+					runtime: "local" as const,
+					task: "Multi-week wait",
+					state: "needs_input" as const,
+					startedAt: new Date(tenDaysAgoMs).toISOString(),
+				},
+			],
+		},
+		// Straddles 24h boundary (starts 36h ago)
+		{
+			at: new Date(now.getTime() - 36 * 3_600_000).toISOString(),
+			sessions: [
+				{
+					id: "spanning-session",
+					provider: "claude-code",
+					runtime: "local" as const,
+					task: "Multi-week wait",
+					state: "needs_input" as const,
+					startedAt: new Date(tenDaysAgoMs).toISOString(),
+				},
+				{
+					id: "active-span",
+					provider: "delivery",
+					runtime: "local" as const,
+					task: "Long active run",
+					state: "active" as const,
+					startedAt: new Date(tenDaysAgoMs).toISOString(),
+				},
+			],
+		},
+		// Future sample after windowEnd must be excluded
+		{
+			at: futureSampleAt,
+			sessions: [
+				{
+					id: "future-only",
+					provider: "delivery",
+					runtime: "local" as const,
+					task: "Future task",
+					state: "needs_input" as const,
+					startedAt: futureSampleAt,
+				},
+			],
+		},
+	];
+
+	for (const win of ["24h", "7d"] as const) {
+		const report = buildTimelineFromSamples(samples, {
+			window: win,
+			now,
+			maxSampleGapMs: 10 * 24 * 3_600_000,
+		});
+		expect(TimelineReport.safeParse(report).success).toBe(true);
+		const winStartMs = Date.parse(report.windowStart);
+		const winEndMs = Date.parse(report.windowEnd);
+		const winSpanMs = report.windowHours * 3_600_000;
+		expect(winEndMs - winStartMs).toBe(winSpanMs);
+
+		expect(report.sessions.some((s) => s.id === "expired-session")).toBe(false);
+		expect(report.sessions.some((s) => s.id === "future-only")).toBe(false);
+
+		let sumActive = 0;
+		let sumWait = 0;
+		for (const row of report.sessions) {
+			expect(row.activeMs).toBeGreaterThanOrEqual(0);
+			expect(row.humanWaitMs).toBeGreaterThanOrEqual(0);
+			expect(row.activeMs).toBeLessThanOrEqual(winSpanMs);
+			expect(row.humanWaitMs).toBeLessThanOrEqual(winSpanMs);
+			expect(row.activeMs + row.humanWaitMs).toBeLessThanOrEqual(winSpanMs);
+
+			let rowActive = 0;
+			let rowWait = 0;
+			for (const iv of row.intervals) {
+				const st = Date.parse(iv.start);
+				const en = Date.parse(iv.end);
+				expect(st).toBeGreaterThanOrEqual(winStartMs);
+				expect(en).toBeLessThanOrEqual(winEndMs);
+				expect(en).toBeGreaterThan(st);
+				expect(iv.durationMs).toBe(en - st);
+				if (iv.state === "active") rowActive += iv.durationMs;
+				if (HUMAN_WAIT_STATES.has(iv.state)) rowWait += iv.durationMs;
+			}
+			expect(row.activeMs).toBe(rowActive);
+			expect(row.humanWaitMs).toBe(rowWait);
+			sumActive += row.activeMs;
+			sumWait += row.humanWaitMs;
+		}
+		expect(report.totalActiveMs).toBe(sumActive);
+		expect(report.totalHumanWaitMs).toBe(sumWait);
+		expect(report.longestWaitSession?.waitMs ?? 0).toBeLessThanOrEqual(
+			winSpanMs,
+		);
+	}
 });

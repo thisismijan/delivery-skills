@@ -836,15 +836,35 @@ test("GET /api/collisions returns a no-store CollisionReport and enforces the lo
 });
 
 test("GET /api/timeline supports 24h and 7d windows, validates window param, and enforces loopback Host guard", async () => {
-	const handle = start([
-		fakeProvider("fake", [
-			session("fake:wait", {
-				status: "idle",
-				startedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
-				currentActivity: "Idle for 30m",
-			}),
-		]),
-	]);
+	let currentNow = new Date(NOW.getTime() - 5 * 60_000);
+	const repoRoot = tempRepo();
+	const stateRoot = join(repoRoot, ".delivery");
+	const handle = startMonitorServer({
+		repoRoot,
+		stateRoot,
+		guardrailsPath: join(stateRoot, "monitor-guardrails.json"),
+		providers: [
+			fakeProvider("fake", [
+				session("fake:idle", {
+					status: "idle",
+					startedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
+					currentActivity: "Idle for 30m",
+				}),
+				session("fake:wait", {
+					status: "active",
+					startedAt: new Date(NOW.getTime() - 2 * 3_600_000).toISOString(),
+					currentActivity: "Waiting for human approval",
+				}),
+			]),
+		],
+		port: 0,
+		now: () => currentNow,
+	});
+	handles.push(handle);
+
+	// First poll records samples at NOW - 5m
+	await fetch(`${handle.url}/api/sessions`);
+	currentNow = NOW;
 
 	const res24 = await fetch(`${handle.url}/api/timeline?window=24h`);
 	expect(res24.status).toBe(200);
@@ -852,7 +872,8 @@ test("GET /api/timeline supports 24h and 7d windows, validates window param, and
 	const report24 = TimelineReport.parse(await res24.json());
 	expect(report24.window).toBe("24h");
 	expect(report24.windowHours).toBe(24);
-	expect(report24.totalHumanWaitMs).toBe(2 * 3_600_000);
+	// Only observed 5m of needs_input counts; idle and pre-sample startedAt gap add 0
+	expect(report24.totalHumanWaitMs).toBe(5 * 60_000);
 	expect(report24.longestWaitSession?.id).toBe("fake:wait");
 
 	const res7d = await fetch(`${handle.url}/api/timeline?window=7d`);
@@ -861,6 +882,7 @@ test("GET /api/timeline supports 24h and 7d windows, validates window param, and
 	const report7d = TimelineReport.parse(await res7d.json());
 	expect(report7d.window).toBe("7d");
 	expect(report7d.windowHours).toBe(168);
+	expect(report7d.totalHumanWaitMs).toBe(5 * 60_000);
 
 	const bad = await fetch(`${handle.url}/api/timeline?window=30d`);
 	expect(bad.status).toBe(400);

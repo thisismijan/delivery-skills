@@ -13,6 +13,7 @@ import {
 	parseCliArgs,
 	pollMonitor,
 	sanitizeSwiftBarText,
+	sessionCompletionMs,
 	validateLoopbackUrl,
 } from "./monitor-menubar";
 import { startMonitorServer } from "./monitor-server";
@@ -814,6 +815,9 @@ test("menubar companion assets exist with expected executable wrapper, Swift app
 	expect(swift).toContain("X-Delivery-CSRF");
 	expect(swift).toContain("Idle / Recent");
 	expect(swift).toContain("killUrlSession");
+	expect(swift).toContain("ISO8601DateFormatter");
+	expect(swift).toContain("sessionCompletionTimestamp");
+	expect(swift).toContain("sortUnviewedNewestFirst");
 
 	const readme = readFileSync(readmePath, "utf8");
 	expect(readme).toContain("brew install --cask swiftbar");
@@ -962,4 +966,269 @@ test("agent-monitor.5s.sh and CLI formats run end-to-end against live loopback m
 	} finally {
 		server.stop();
 	}
+});
+
+test("groups.unviewed sorts newest-first by completion timestamp with deterministic id tie-breaking across swiftbar, json, and text", async () => {
+	const sessions: AgentSession[] = [
+		// Oldest completion: 22:10:00Z + 60s = 22:11:00Z
+		makeSession({
+			id: "u-oldest",
+			status: "finished",
+			startedAt: "2026-12-16T22:10:00.000Z",
+			durationSeconds: 60,
+			task: "Task oldest",
+			attention: { state: "finished_unviewed", reason: "Finished oldest" },
+		}),
+		// Tied at 22:40:00Z (id "u-tie-b" appears before "u-tie-a" in snapshot)
+		makeSession({
+			id: "u-tie-b",
+			status: "finished",
+			startedAt: "2026-12-16T22:30:00.000Z",
+			durationSeconds: 600,
+			task: "Task tie B",
+			attention: { state: "finished_unviewed", reason: "Finished tie B" },
+		}),
+		makeSession({
+			id: "u-tie-a",
+			status: "finished",
+			startedAt: "2026-12-16T22:35:00.000Z",
+			durationSeconds: 300,
+			task: "Task tie A",
+			attention: { state: "finished_unviewed", reason: "Finished tie A" },
+		}),
+		// Invalid timestamp: sorts last
+		makeSession({
+			id: "u-invalid-ts",
+			status: "finished",
+			startedAt: "not-a-timestamp",
+			durationSeconds: 10,
+			task: "Task invalid",
+			attention: { state: "finished_unviewed", reason: "Invalid ts" },
+		}),
+		// Newest completion: 22:45:00Z + 600s = 22:55:00Z
+		makeSession({
+			id: "u-newest",
+			status: "finished",
+			startedAt: "2026-12-16T22:45:00.000Z",
+			durationSeconds: 600,
+			task: "Task newest",
+			attention: { state: "finished_unviewed", reason: "Finished newest" },
+		}),
+	];
+
+	const state = await pollMonitor({
+		url: "http://127.0.0.1:4319",
+		now: () => NOW,
+		fetchImpl: async () =>
+			Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{
+						provider: "delivery",
+						mode: "available",
+						sessionCount: sessions.length,
+					},
+				],
+				sessions,
+			}),
+	});
+
+	const expectedOrder = [
+		"u-newest",
+		"u-tie-a",
+		"u-tie-b",
+		"u-oldest",
+		"u-invalid-ts",
+	];
+	expect(state.groups.unviewed.map((s) => s.id)).toEqual(expectedOrder);
+
+	const json = JSON.parse(formatJson(state));
+	expect(json.groups.unviewed.map((s: { id: string }) => s.id)).toEqual(
+		expectedOrder,
+	);
+
+	const swiftbar = formatSwiftBar(state);
+	const idxNewest = swiftbar.indexOf("Task newest");
+	const idxTieA = swiftbar.indexOf("Task tie A");
+	const idxTieB = swiftbar.indexOf("Task tie B");
+	const idxOldest = swiftbar.indexOf("Task oldest");
+	const idxInvalid = swiftbar.indexOf("Task invalid");
+	expect(idxNewest).toBeGreaterThan(-1);
+	expect(idxNewest).toBeLessThan(idxTieA);
+	expect(idxTieA).toBeLessThan(idxTieB);
+	expect(idxTieB).toBeLessThan(idxOldest);
+	expect(idxOldest).toBeLessThan(idxInvalid);
+
+	expect(formatPill(state)).toBe("○ 5 unviewed");
+});
+
+test("sessionCompletionMs and groups.unviewed honor valid attention.updatedAt precedence over startedAt + durationSeconds and fail closed on invalid/empty updatedAt", async () => {
+	const promotedByUpdatedAt = {
+		...makeSession({
+			id: "u-promoted",
+			provider: "claude-code",
+			status: "idle",
+			startedAt: "2026-12-16T20:00:00.000Z",
+			durationSeconds: 60,
+			task: "Promoted by attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Updated at 22:59Z",
+			updatedAt: "2026-12-16T22:59:00.000Z",
+		},
+	};
+	const baselineByStartPlusDur = makeSession({
+		id: "u-baseline",
+		status: "finished",
+		startedAt: "2026-12-16T22:40:00.000Z",
+		durationSeconds: 600, // 22:50:00Z
+		task: "Baseline startedAt + duration",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished at 22:50Z",
+		},
+	});
+	const demotedByUpdatedAt = {
+		...makeSession({
+			id: "u-demoted",
+			status: "finished",
+			startedAt: "2026-12-16T22:55:00.000Z",
+			durationSeconds: 60, // 22:56:00Z if updatedAt were ignored
+			task: "Demoted by earlier attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Updated at 22:20Z",
+			updatedAt: "2026-12-16T22:20:00.000Z",
+		},
+	};
+	const invalidUpdatedAt = {
+		...makeSession({
+			id: "u-invalid-updated",
+			status: "finished",
+			startedAt: "2026-12-16T22:58:00.000Z",
+			durationSeconds: 60,
+			task: "Invalid attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Corrupt updatedAt fails closed",
+			updatedAt: "not-a-valid-date",
+		},
+	};
+	const emptyUpdatedAt = {
+		...makeSession({
+			id: "u-empty-updated",
+			status: "finished",
+			startedAt: "2026-12-16T22:58:00.000Z",
+			durationSeconds: 60,
+			task: "Empty attention.updatedAt",
+		}),
+		attention: {
+			state: "finished_unviewed" as const,
+			reason: "Blank updatedAt fails closed",
+			updatedAt: "   ",
+		},
+	};
+
+	expect(sessionCompletionMs(promotedByUpdatedAt)).toBe(
+		Date.parse("2026-12-16T22:59:00.000Z"),
+	);
+	expect(sessionCompletionMs(baselineByStartPlusDur)).toBe(
+		Date.parse("2026-12-16T22:50:00.000Z"),
+	);
+	expect(sessionCompletionMs(demotedByUpdatedAt)).toBe(
+		Date.parse("2026-12-16T22:20:00.000Z"),
+	);
+	expect(sessionCompletionMs(invalidUpdatedAt)).toBe(Number.NEGATIVE_INFINITY);
+	expect(sessionCompletionMs(emptyUpdatedAt)).toBe(Number.NEGATIVE_INFINITY);
+
+	const state = await pollMonitor({
+		url: "http://127.0.0.1:4319",
+		now: () => NOW,
+		fetchImpl: async () =>
+			Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 5 },
+				],
+				sessions: [
+					demotedByUpdatedAt,
+					invalidUpdatedAt,
+					baselineByStartPlusDur,
+					emptyUpdatedAt,
+					promotedByUpdatedAt,
+				],
+			}),
+	});
+
+	// Valid updatedAt takes priority over startedAt+duration; invalid/empty updatedAt fail closed to -Infinity (sorted last by ascending id)
+	expect(state.groups.unviewed.map((s) => s.id)).toEqual([
+		"u-promoted",
+		"u-baseline",
+		"u-demoted",
+		"u-empty-updated",
+		"u-invalid-updated",
+	]);
+});
+
+test("emergencyStopSessions fetches /api/sessions?refresh=1 to bypass provider cache while pollMonitor fetches /api/sessions", async () => {
+	const polledUrls: string[] = [];
+	await pollMonitor({
+		url: "http://127.0.0.1:4319",
+		now: () => NOW,
+		fetchImpl: async (input) => {
+			polledUrls.push(input);
+			return Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 0 },
+				],
+				sessions: [],
+			});
+		},
+	});
+	expect(polledUrls).toEqual(["http://127.0.0.1:4319/api/sessions"]);
+
+	const dryUrls: string[] = [];
+	await emergencyStopSessions({
+		url: "http://127.0.0.1:4319",
+		confirm: false,
+		fetchImpl: async (input) => {
+			dryUrls.push(input);
+			return Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [makeSession({ id: "delivery:r1:W1" })],
+			});
+		},
+	});
+	expect(dryUrls).toEqual(["http://127.0.0.1:4319/api/sessions?refresh=1"]);
+
+	const confirmUrls: string[] = [];
+	const res = await emergencyStopSessions({
+		url: "http://127.0.0.1:4319",
+		confirm: true,
+		fetchImpl: async (input, init) => {
+			confirmUrls.push(`${init?.method ?? "GET"} ${input}`);
+			if (init?.method === "POST") {
+				return Response.json({ stopped: 1, skipped: 0, failed: 0 });
+			}
+			return Response.json({
+				generatedAt: NOW.toISOString(),
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [makeSession({ id: "delivery:r1:W1" })],
+			});
+		},
+	});
+	expect(res.stopped).toBe(1);
+	expect(confirmUrls).toEqual([
+		"GET http://127.0.0.1:4319/api/sessions?refresh=1",
+		"POST http://127.0.0.1:4319/api/sessions/kill-all",
+	]);
 });
