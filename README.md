@@ -76,6 +76,7 @@ Start working:
 /delivery help
 /delivery doctor
 /delivery status
+/delivery research <idea>
 /delivery monitor [--port <port>]
 /delivery <idea, PRD path, or epic key>
 /delivery auto max <idea, PRD path, or key>

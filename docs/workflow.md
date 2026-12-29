@@ -15,13 +15,19 @@ live cheat-sheet is `/delivery help`, from
 2. **Init.** Confirm one work-item provider. Use `/delivery init --quick`
    (`delivery-init.ts --quick --work-items <id>`) for single-confirmation setup
    or `/delivery init` for full placement, board-map, worktree-file, and
-   sandbox setup. Local files need no service.
-3. **Shape.** `/delivery <idea>` or `/delivery discover` / `groom` until the
-   atomic ticket plan is honest. Discovery runs a solution-shape check
-   (splitting deterministic steps for plain code from judgment steps), checks
-   external build-readiness prerequisites (stopping at `Not ready` when
-   unaccepted gaps remain), and records `## Baseline` and `## Readiness` in the
-   one-pager.
+   sandbox setup. Local files need no service. Optionally pass
+   `--scaffold-project-skills --confirm-project-skills` to scaffold target-repo
+   `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+   blueprints and calibrate them for autonomous decisions.
+3. **Research & Shape.** Run `/delivery research <idea>` (read-only) to test an
+   ask against standing `/design-principles` and `/project-goals` with live
+   primary sources or an isolated spike and a validated max-6-line `SHIP` /
+   `REJECT` / `SPIKE MORE` decision memo. Then run `/delivery <idea>` or
+   `/delivery discover` / `groom` until the atomic ticket plan is honest.
+   Discovery runs a solution-shape check (splitting deterministic steps for
+   plain code from judgment steps), checks external build-readiness
+   prerequisites (stopping at `Not ready` when unaccepted gaps remain), and
+   records `## Baseline` and `## Readiness` in the one-pager.
 4. **Approve the plan.** That is the single routine delivery authorization for
    the run. It authorizes landing a change only through the land gate: a person
    approved it on the forge, its pipeline passed, readiness gave GO, and

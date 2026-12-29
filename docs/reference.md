@@ -1422,3 +1422,40 @@ key or id of letters, digits, `.`, `_`, and `-` for `draft`, `execute`, and
 digits, and `-` for `improve-apply` and `improve-rollback`; safe tokens for
 `auto` and `land`; none for `init`. Any other argument is left out and the
 brief shows the placeholder, and an allowed stage ignores resume arguments.
+
+## Target-repo project skills (`scripts/project-skills.ts`)
+
+Target repositories can carry three portable, version-controlled skills under
+`.agents/skills/`:
+
+- `.agents/skills/design-principles/SKILL.md` — Priority ladder, non-negotiable
+  invariants, explicit anti-patterns, reversible vs. irreversible autonomous
+  decision gate, and a 30-day calibration loop.
+- `.agents/skills/project-goals/SKILL.md` — North-star metric, explicit
+  non-goals, subsystem scorecards (`Subsystem | Target Metric | Pass Bar | Eval Command`),
+  observable-done contract, zero-regression gate, and autonomy unlock threshold.
+- `.agents/skills/empirical-research/SKILL.md` — Pre-commitment proof loop
+  against standing skills using live primary sources, scratch-directory spikes,
+  `[UNVERIFIED]` tagging, max-6-line `SHIP` / `REJECT` / `SPIKE MORE` decision
+  memos, and 1-line patch proposals back to `/design-principles` or
+  `/project-goals`.
+
+Commands:
+
+```bash
+bun "$FACTORY_ROOT/scripts/project-skills.ts" discover [repo-root]
+bun "$FACTORY_ROOT/scripts/project-skills.ts" scaffold [repo-root] --confirm [--skills <list>] [--force]
+bun "$FACTORY_ROOT/scripts/project-skills.ts" check [repo-root]
+bun "$FACTORY_ROOT/scripts/project-skills.ts" check-memo <memo-path>
+```
+
+`delivery-init.ts` reports target-repo project skill status automatically and
+supports opt-in `--scaffold-project-skills [list] --confirm-project-skills`
+(plus `--force-project-skills`). `check` exits `0` when all three skills are
+present, valid, and calibrated (no unfilled template placeholders), `3` when
+missing or still uncalibrated, and `1` fail-closed on symlinks or malformed
+frontmatter/sections. `/delivery research <idea>` runs the read-only
+`workflows/empirical-research.md` loop without requiring `/delivery init` or an
+enforced mutation guard, and `discovery.md`, `groom/SKILL.md`, and `retro.md`
+consult calibrated project skills while keeping edits proposal-only.
+
