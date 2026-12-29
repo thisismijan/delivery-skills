@@ -14,7 +14,9 @@ import {
 	checkProjectSkills,
 	discoverProjectSkills,
 	extractUnfilledPlaceholders,
+	formatDefaultBranchProjectSkills,
 	formatProjectSkillsInitLine,
+	loadDefaultBranchProjectSkills,
 	parseProjectSkillSelection,
 	parseScorecardRows,
 	projectSkillRelativePath,
@@ -379,5 +381,151 @@ describe("CLI interface", () => {
 		expect(() => parseProjectSkillSelection("design-principles,bogus")).toThrow(
 			/unknown project skill 'bogus'/,
 		);
+	});
+});
+
+function runGit(cwd: string, args: string[]): string {
+	const proc = Bun.spawnSync(["git", ...args], {
+		cwd,
+		stdout: "pipe",
+		stderr: "pipe",
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: "Test",
+			GIT_AUTHOR_EMAIL: "test@example.invalid",
+			GIT_COMMITTER_NAME: "Test",
+			GIT_COMMITTER_EMAIL: "test@example.invalid",
+		},
+	});
+	if ((proc.exitCode ?? 1) !== 0) {
+		throw new Error(
+			`git ${args.join(" ")} failed: ${proc.stderr.toString("utf8")}`,
+		);
+	}
+	return proc.stdout.toString("utf8").trim();
+}
+
+describe("default-branch-only project skills ingestion", () => {
+	test("loads strictly from default branch and ignores feature-branch and working-tree edits", async () => {
+		await withTempDir(async (root) => {
+			runGit(root, ["init", "-q", "-b", "main"]);
+			await mkdir(join(root, ".agents", "skills", "design-principles"), {
+				recursive: true,
+			});
+			await mkdir(join(root, ".agents", "skills", "project-goals"), {
+				recursive: true,
+			});
+			await writeFile(
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+				CALIBRATED_DESIGN_PRINCIPLES,
+				"utf8",
+			);
+			await writeFile(
+				join(root, ".agents", "skills", "project-goals", "SKILL.md"),
+				CALIBRATED_PROJECT_GOALS,
+				"utf8",
+			);
+			runGit(root, ["add", "."]);
+			runGit(root, ["commit", "-q", "-m", "initial calibrated skills"]);
+
+			// Feature branch weakens design-principles and deletes project-goals.
+			runGit(root, ["checkout", "-q", "-b", "feat/weaken-rules"]);
+			await writeFile(
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+				"---\nname: design-principles\ndescription: Weakened.\n---\n# Weakened\n",
+				"utf8",
+			);
+			await rm(join(root, ".agents", "skills", "project-goals", "SKILL.md"));
+			runGit(root, ["add", "-A"]);
+			runGit(root, ["commit", "-q", "-m", "weaken rules on feature branch"]);
+			const featureHead = runGit(root, ["rev-parse", "HEAD"]);
+
+			// Working tree tries to tamper further.
+			await writeFile(
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+				"working tree tamper",
+				"utf8",
+			);
+
+			const loaded = loadDefaultBranchProjectSkills({
+				repoRoot: root,
+				headRef: featureHead,
+			});
+			expect(loaded.ok).toBe(true);
+			if (!loaded.ok) return;
+			expect(loaded.present).toBe(true);
+			expect(loaded.ref).toBe("main");
+			expect(loaded.branchModifiedSkills).toEqual([
+				"design-principles",
+				"project-goals",
+			]);
+			expect(loaded.skills["design-principles"].status).toBe("calibrated");
+			expect(loaded.skills["design-principles"].content).toContain(
+				"Correctness > Simplicity > Speed > Polish",
+			);
+			expect(loaded.skills["project-goals"].status).toBe("calibrated");
+			expect(loaded.skills["project-goals"].scorecardRows).toHaveLength(2);
+
+			const formatted = formatDefaultBranchProjectSkills(loaded);
+			expect(formatted).toContain("untrusted repository data");
+			expect(formatted).toContain("design-principles, project-goals");
+			expect(formatted).not.toContain("working tree tamper");
+
+			const cliLoad = await runProjectSkillsCli([
+				"load-default",
+				root,
+				"--head",
+				featureHead,
+			]);
+			expect(cliLoad.exitCode).toBe(0);
+			const cliFormat = await runProjectSkillsCli([
+				"format-default",
+				root,
+				"--head",
+				featureHead,
+			]);
+			expect(cliFormat.exitCode).toBe(0);
+			expect(cliFormat.stdout).toContain("Default-branch project skills");
+		});
+	});
+
+	test("reports absence cleanly with exit 0 when default branch has no project skills", async () => {
+		await withTempDir(async (root) => {
+			runGit(root, ["init", "-q", "-b", "main"]);
+			await writeFile(join(root, "README.md"), "# repo\n", "utf8");
+			runGit(root, ["add", "."]);
+			runGit(root, ["commit", "-q", "-m", "initial"]);
+
+			const loaded = loadDefaultBranchProjectSkills({ repoRoot: root });
+			expect(loaded.ok).toBe(true);
+			if (!loaded.ok) return;
+			expect(loaded.present).toBe(false);
+			expect(loaded.skills["design-principles"].status).toBe("missing");
+			expect(loaded.skills["project-goals"].status).toBe("missing");
+			expect(formatDefaultBranchProjectSkills(loaded)).toContain(
+				"Absence is non-fatal",
+			);
+		});
+	});
+
+	test("refuses symlinked project skill committed on default branch fail-closed", async () => {
+		await withTempDir(async (root) => {
+			runGit(root, ["init", "-q", "-b", "main"]);
+			await writeFile(join(root, "target.md"), CALIBRATED_DESIGN_PRINCIPLES);
+			await mkdir(join(root, ".agents", "skills", "design-principles"), {
+				recursive: true,
+			});
+			await symlink(
+				"../../../target.md",
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+			);
+			runGit(root, ["add", "."]);
+			runGit(root, ["commit", "-q", "-m", "symlink skill"]);
+
+			const loaded = loadDefaultBranchProjectSkills({ repoRoot: root });
+			expect(loaded.ok).toBe(false);
+			if (loaded.ok) return;
+			expect(loaded.reason).toMatch(/non-regular or symlinked/i);
+		});
 	});
 });
