@@ -290,7 +290,7 @@ export async function githubCall(
 		return await deps.githubRequest(request);
 	} catch (error) {
 		if (error instanceof GitHubHttpError) {
-			fail(error.message, token);
+			throw new GitHubHttpError(redact(error.message, token), error.status);
 		}
 		fail(
 			error instanceof Error ? error.message : "GitHub request failed.",

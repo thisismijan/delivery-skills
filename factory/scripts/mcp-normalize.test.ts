@@ -253,3 +253,29 @@ test("keeps numeric discussion ids and nested GitLab anchors", () => {
 		],
 	});
 });
+
+test("normalizes GitLab and GitHub branch-protection payloads onto the portable contract", () => {
+	const gitlabMapped = mapMcpForgeResult({
+		provider: "gitlab",
+		operation: "branch-protection",
+		raw: {
+			name: "main",
+			push_access_levels: [{ access_level: 0 }],
+			allow_force_push: false,
+			code_owner_approval_required: true,
+			only_allow_merge_if_pipeline_succeeds: true,
+		},
+		input: { branch: "main" },
+	});
+	expect(parseForgeOperationResult("branch-protection", gitlabMapped)).toEqual({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
+	});
+});

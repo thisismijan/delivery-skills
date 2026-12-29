@@ -942,12 +942,19 @@ for every operation's input shape.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`, `discussions`,
 `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`,
-`recent-merged`. Also `plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
+`recent-merged`, `branch-protection`. Also `plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
 refuses them when no executable adapter is advertised, and `normalize` never accepts them.
 
 `recent-merged` is strictly read-only, takes `{ "limit": 50 }` (default `50`,
 max `100`), and returns normalized merged-change records (`ref`, `title`,
 `url`, `mergedAt`, `isRevert`, `labels`, `notes`) for cold-start retro mining.
+
+`branch-protection` is strictly read-only, takes `{ "branch"?: "<name>" }`
+(defaulting to the repository's default branch), and returns normalized
+advisory protection status (`branch`, `accessible`, `protected`,
+`directPushRestricted`, `forcePushBlocked`, `requiresReview`, `requiresChecks`,
+and optional `note`), degrading gracefully to `accessible: false` when token
+scope or repository plan prevents reading protection rules.
 
 `approvals` takes `{ "ref": "<change>" }` and returns who approved the change
 and whether every approval rule is met, at the head it read. `land` takes

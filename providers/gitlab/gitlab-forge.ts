@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import {
+	GitLabHttpError,
 	PROTOCOL_VERSION,
 	PROVIDER_ID,
 	apiUrl,
@@ -50,6 +51,7 @@ export const GITLAB_FORGE_OPERATIONS = [
 	"failures",
 	"retry",
 	"recent-merged",
+	"branch-protection",
 ] as const;
 export type GitLabForgeOperation = (typeof GITLAB_FORGE_OPERATIONS)[number];
 
@@ -1411,6 +1413,205 @@ async function handleRecentMerged(
 	};
 }
 
+function inaccessibleGitLabProtection(
+	branch: string,
+	note: string,
+): Record<string, unknown> {
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		branch,
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+		note,
+	};
+}
+
+function gitlabErrorStatus(error: unknown): number | undefined {
+	if (error instanceof GitLabHttpError) return error.status;
+	if (error instanceof Error) {
+		const match = error.message.match(/\bHTTP\s+(\d{3})\b/i);
+		if (match?.[1]) return Number(match[1]);
+		if (/authentication failed|forbidden/i.test(error.message)) return 403;
+		if (/not found/i.test(error.message)) return 404;
+	}
+	return undefined;
+}
+
+async function readGitLabApprovalRequirement(options: {
+	deps: GitLabForgeDeps;
+	token: string;
+	target: GitLabTarget;
+	branch: string;
+	codeOwnerApproval: boolean | undefined;
+	approvalsBeforeMerge: number | undefined;
+}): Promise<boolean | null> {
+	if (options.codeOwnerApproval === true) return true;
+	if (
+		options.approvalsBeforeMerge !== undefined &&
+		options.approvalsBeforeMerge > 0
+	) {
+		return true;
+	}
+	try {
+		const raw = await gitlabGet(
+			options.deps,
+			options.token,
+			apiUrl(options.target, "/approval_rules"),
+		);
+		if (Array.isArray(raw)) {
+			const requiresAny = raw.some((entry) => {
+				if (!isRecord(entry)) return false;
+				const required = asNumber(entry.approvals_required) ?? 0;
+				if (required <= 0) return false;
+				if (entry.applies_to_all_protected_branches === true) return true;
+				if (!Array.isArray(entry.protected_branches)) return true;
+				if (entry.protected_branches.length === 0) return true;
+				return entry.protected_branches.some(
+					(pb) => isRecord(pb) && asString(pb.name)?.trim() === options.branch,
+				);
+			});
+			if (requiresAny) return true;
+			return false;
+		}
+	} catch {
+		// /approval_rules is unavailable on some GitLab tiers or token scopes.
+	}
+	if (options.approvalsBeforeMerge === 0) return false;
+	return null;
+}
+
+async function handleBranchProtection(
+	envelope: unknown,
+	deps: GitLabForgeDeps,
+): Promise<unknown> {
+	const parsed = envelopeInput(envelope);
+	const repositoryRoot =
+		parsed.repositoryRoot || (deps.cwd ? deps.cwd() : process.cwd());
+	const requestedBranch = asString(parsed.input.branch)?.trim();
+	const fallbackBranch = requestedBranch || "main";
+
+	let token: string;
+	let target: GitLabTarget;
+	try {
+		token = await resolveGitLabToken(deps);
+		target = await resolveGitLabTarget(repositoryRoot, deps);
+	} catch {
+		return inaccessibleGitLabProtection(
+			fallbackBranch,
+			"GitLab credentials or project target are not configured; unable to query default-branch protection.",
+		);
+	}
+
+	let projectDefaultBranch: string | undefined;
+	let pipelineRequired: boolean | null = null;
+	let approvalsBeforeMerge: number | undefined;
+	try {
+		const project = await gitlabGet(deps, token, apiUrl(target, ""));
+		if (isRecord(project)) {
+			projectDefaultBranch = asString(project.default_branch)?.trim();
+			const onlyIfPipeline = asBoolean(
+				project.only_allow_merge_if_pipeline_succeeds,
+			);
+			pipelineRequired = onlyIfPipeline === undefined ? null : onlyIfPipeline;
+			approvalsBeforeMerge = asNumber(project.approvals_before_merge);
+		}
+	} catch (error) {
+		const status = gitlabErrorStatus(error);
+		return inaccessibleGitLabProtection(
+			fallbackBranch,
+			status === 401 || status === 403 || status === 404
+				? `GitLab token scope cannot read project settings for '${fallbackBranch}' (HTTP ${status}).`
+				: `Unable to read GitLab project settings for '${fallbackBranch}'.`,
+		);
+	}
+
+	const branch = requestedBranch || projectDefaultBranch || "main";
+
+	try {
+		const rule = await gitlabGet(
+			deps,
+			token,
+			apiUrl(target, `/protected_branches/${encodeURIComponent(branch)}`),
+		);
+		if (!isRecord(rule)) {
+			return inaccessibleGitLabProtection(
+				branch,
+				`GitLab returned an unrecognized protected branch payload for '${branch}'.`,
+			);
+		}
+		const pushLevels = Array.isArray(rule.push_access_levels)
+			? rule.push_access_levels.filter(isRecord)
+			: [];
+		const directPushRestricted =
+			pushLevels.length > 0
+				? pushLevels.every((entry) => asNumber(entry.access_level) === 0)
+				: null;
+		const allowForce = asBoolean(rule.allow_force_push);
+		const forcePushBlocked = allowForce === undefined ? null : !allowForce;
+		const codeOwnerApproval = asBoolean(rule.code_owner_approval_required);
+		const requiresReview = await readGitLabApprovalRequirement({
+			deps,
+			token,
+			target,
+			branch,
+			codeOwnerApproval,
+			approvalsBeforeMerge,
+		});
+		return {
+			version: PROTOCOL_VERSION,
+			provider: PROVIDER_ID,
+			branch,
+			accessible: true,
+			protected: true,
+			directPushRestricted,
+			forcePushBlocked,
+			requiresReview,
+			requiresChecks: pipelineRequired,
+		};
+	} catch (error) {
+		const status = gitlabErrorStatus(error);
+		if (status === 404) {
+			try {
+				const branchInfo = await gitlabGet(
+					deps,
+					token,
+					apiUrl(target, `/repository/branches/${encodeURIComponent(branch)}`),
+				);
+				if (isRecord(branchInfo) && asBoolean(branchInfo.protected) === false) {
+					return {
+						version: PROTOCOL_VERSION,
+						provider: PROVIDER_ID,
+						branch,
+						accessible: true,
+						protected: false,
+						directPushRestricted: false,
+						forcePushBlocked: false,
+						requiresReview: false,
+						requiresChecks: pipelineRequired ?? false,
+					};
+				}
+			} catch {
+				// Fall through to graceful inaccessible advisory.
+			}
+		}
+		if (status === 401 || status === 403 || status === 404) {
+			return inaccessibleGitLabProtection(
+				branch,
+				`GitLab token scope or role lacks permission to read protected branch rules for '${branch}' (HTTP ${status}).`,
+			);
+		}
+		return inaccessibleGitLabProtection(
+			branch,
+			`Unable to query GitLab protected branch settings for '${branch}'.`,
+		);
+	}
+}
+
 export async function runGitLabForge(
 	operation: string,
 	envelope: unknown,
@@ -1459,6 +1660,8 @@ export async function runGitLabForge(
 			return handleReply(envelope, deps);
 		case "recent-merged":
 			return handleRecentMerged(envelope, deps);
+		case "branch-protection":
+			return handleBranchProtection(envelope, deps);
 	}
 }
 

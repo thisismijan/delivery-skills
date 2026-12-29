@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { graphqlUrl } from "../../providers/github/github-client";
+import {
+	GitHubHttpError,
+	graphqlUrl,
+} from "../../providers/github/github-client";
 import {
 	type GitHubDeps,
 	type GitHubRequest,
@@ -1226,4 +1229,174 @@ test("recent-merged lists merged PRs read-only with normalized notes, labels, re
 	await expect(
 		runGitHubForge("recent-merged", envelope({ limit: 0 }), empty.deps),
 	).rejects.toThrow(/positive integer/i);
+});
+
+test("branch-protection reads GitHub classic branch protection and rulesets strictly via GET", async () => {
+	const classic = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path === "") {
+			return { default_branch: "main" };
+		}
+		if (path === "/branches/main") {
+			return { name: "main", protected: true };
+		}
+		if (path === "/branches/main/protection") {
+			return {
+				required_status_checks: { contexts: ["ci/build"] },
+				enforce_admins: { enabled: true },
+				required_pull_request_reviews: {
+					required_approving_review_count: 1,
+					require_code_owner_reviews: true,
+				},
+				allow_force_pushes: { enabled: false },
+				restrictions: null,
+			};
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+
+	const result = parseForgeOperationResult(
+		"branch-protection",
+		await runGitHubForge("branch-protection", envelope({}), classic.deps),
+	);
+	expect(result).toEqual({
+		version: 1,
+		provider: "github",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
+	});
+	expect(classic.requests.every((r) => r.method === "GET")).toBe(true);
+
+	const ruleset = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path === "/branches/trunk") {
+			return { name: "trunk", protected: true };
+		}
+		if (path === "/branches/trunk/protection") {
+			throw new GitHubHttpError("Branch not protected", 404);
+		}
+		if (path === "/rules/branches/trunk") {
+			return [
+				{
+					type: "pull_request",
+					parameters: {
+						required_approving_review_count: 1,
+						require_code_owner_review: true,
+					},
+				},
+				{
+					type: "required_status_checks",
+					parameters: {
+						required_status_checks: [{ context: "test" }],
+					},
+				},
+				{ type: "non_fast_forward" },
+			];
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	expect(
+		parseForgeOperationResult(
+			"branch-protection",
+			await runGitHubForge(
+				"branch-protection",
+				envelope({ branch: "trunk" }),
+				ruleset.deps,
+			),
+		),
+	).toEqual({
+		version: 1,
+		provider: "github",
+		branch: "trunk",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
+	});
+	expect(ruleset.requests.every((r) => r.method === "GET")).toBe(true);
+
+	const unprotected = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path === "") return { default_branch: "main" };
+		if (path === "/branches/main") return { name: "main", protected: false };
+		if (path === "/rules/branches/main") return [];
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	expect(
+		parseForgeOperationResult(
+			"branch-protection",
+			await runGitHubForge("branch-protection", envelope({}), unprotected.deps),
+		),
+	).toEqual({
+		version: 1,
+		provider: "github",
+		branch: "main",
+		accessible: true,
+		protected: false,
+		directPushRestricted: false,
+		forcePushBlocked: false,
+		requiresReview: false,
+		requiresChecks: false,
+	});
+
+	const forbidden = recordingDeps((request) => {
+		const path = resource(request.url);
+		if (path === "") return { default_branch: "main" };
+		if (path === "/branches/main") return { name: "main", protected: true };
+		if (path === "/branches/main/protection") {
+			throw new GitHubHttpError("GitHub authentication failed.", 403);
+		}
+		if (path === "/rules/branches/main") {
+			throw new GitHubHttpError("GitHub authentication failed.", 403);
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	const scopeResult = parseForgeOperationResult(
+		"branch-protection",
+		await runGitHubForge("branch-protection", envelope({}), forbidden.deps),
+	);
+	expect(scopeResult).toMatchObject({
+		version: 1,
+		provider: "github",
+		branch: "main",
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+	});
+	expect("note" in scopeResult && scopeResult.note).toMatch(
+		/scope|plan|permission/i,
+	);
+	expect(JSON.stringify(scopeResult)).not.toContain(TOKEN);
+
+	const unauth = recordingDeps(() => {
+		throw new Error("should not call network without credentials");
+	});
+	unauth.deps.env = {};
+	unauth.deps.fileExists = () => false;
+	const unauthResult = parseForgeOperationResult(
+		"branch-protection",
+		await runGitHubForge("branch-protection", envelope({}), unauth.deps),
+	);
+	expect(unauthResult).toMatchObject({
+		version: 1,
+		provider: "github",
+		branch: "main",
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+	});
+	expect(unauth.requests).toHaveLength(0);
 });

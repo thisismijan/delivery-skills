@@ -30,6 +30,9 @@
   Run `bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" discover "<repoRoot>"`
   to detect an existing verify recipe, or offer `--scaffold-verify` (host-neutral
   `.delivery/verify.md`).
+  Run `bun "${FACTORY_ROOT}/scripts/governance-check.ts" audit "<repoRoot>"`
+  to check `CODEOWNERS` coverage; if missing, offer `--scaffold-codeowners <@owner>`
+  after explicit confirmation to write the forge-appropriate `CODEOWNERS` path.
   Then ask where created work items should land. Show the provider's placement
   settings from its README (assignee, sprint/milestone) and record each choice
   with
@@ -67,6 +70,7 @@
   worktree file, or a sandbox setting for the operator.
 - Never show the contents of a candidate worktree file.
 - Never create a remote resource or a work item during setup.
+- Never modify remote branch protection settings during setup or doctor.
 
 ## Terminal stops
 
@@ -77,6 +81,6 @@
 ## Ledger writes
 
 None. Setup writes only `.delivery/work-items.json`, `.delivery/toolchain.json`,
-`.delivery/verify.md` (opt-in), the board map, `.delivery/worktree-files.json`,
-and `.delivery/sandbox.json`, each with the operator's exact words where it
-records a choice.
+`.delivery/verify.md` (opt-in), `CODEOWNERS` (opt-in), the board map,
+`.delivery/worktree-files.json`, and `.delivery/sandbox.json`, each with the
+operator's exact words where it records a choice.

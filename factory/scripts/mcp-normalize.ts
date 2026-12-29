@@ -616,6 +616,143 @@ function recentMergedResult(
 	};
 }
 
+function branchProtectionResult(
+	provider: string,
+	raw: unknown,
+	requestedBranch?: string,
+): Record<string, unknown> {
+	const unwrapped = unwrap(raw);
+	if (!isRecord(unwrapped)) {
+		throw new Error(
+			"Session tool output did not contain branch protection settings.",
+		);
+	}
+	const branch =
+		requestedBranch ||
+		asString(unwrapped.branch) ||
+		asString(unwrapped.name) ||
+		"main";
+	if (
+		typeof unwrapped.accessible === "boolean" &&
+		typeof unwrapped.protected === "boolean"
+	) {
+		const note = asString(unwrapped.note);
+		return {
+			version: 1,
+			provider,
+			branch,
+			accessible: unwrapped.accessible,
+			protected: unwrapped.protected,
+			directPushRestricted:
+				typeof unwrapped.directPushRestricted === "boolean"
+					? unwrapped.directPushRestricted
+					: null,
+			forcePushBlocked:
+				typeof unwrapped.forcePushBlocked === "boolean"
+					? unwrapped.forcePushBlocked
+					: null,
+			requiresReview:
+				typeof unwrapped.requiresReview === "boolean"
+					? unwrapped.requiresReview
+					: null,
+			requiresChecks:
+				typeof unwrapped.requiresChecks === "boolean"
+					? unwrapped.requiresChecks
+					: null,
+			...(note ? { note } : {}),
+		};
+	}
+	// GitLab protected branch payload
+	if (
+		Array.isArray(unwrapped.push_access_levels) ||
+		unwrapped.allow_force_push !== undefined ||
+		unwrapped.code_owner_approval_required !== undefined
+	) {
+		const pushLevels = Array.isArray(unwrapped.push_access_levels)
+			? unwrapped.push_access_levels.filter(isRecord)
+			: [];
+		const directPushRestricted =
+			pushLevels.length > 0
+				? pushLevels.every((entry) => asNumber(entry.access_level) === 0)
+				: null;
+		const allowForcePush = asBoolean(unwrapped.allow_force_push);
+		const forcePushBlocked =
+			allowForcePush === undefined ? null : !allowForcePush;
+		const codeOwner = asBoolean(unwrapped.code_owner_approval_required);
+		const approvalsBefore = asNumber(unwrapped.approvals_before_merge);
+		const requiresReview =
+			codeOwner === true ||
+			(approvalsBefore !== undefined && approvalsBefore > 0)
+				? true
+				: codeOwner === false &&
+						(approvalsBefore === undefined || approvalsBefore === 0)
+					? false
+					: null;
+		const pipelineSucceeds = asBoolean(
+			unwrapped.only_allow_merge_if_pipeline_succeeds,
+		);
+		return {
+			version: 1,
+			provider,
+			branch,
+			accessible: true,
+			protected: true,
+			directPushRestricted,
+			forcePushBlocked,
+			requiresReview,
+			requiresChecks: pipelineSucceeds ?? null,
+		};
+	}
+	// GitHub classic branch protection payload
+	if (
+		unwrapped.required_pull_request_reviews !== undefined ||
+		unwrapped.required_status_checks !== undefined ||
+		unwrapped.allow_force_pushes !== undefined ||
+		unwrapped.restrictions !== undefined ||
+		unwrapped.lock_branch !== undefined
+	) {
+		const reviews = isRecord(unwrapped.required_pull_request_reviews)
+			? unwrapped.required_pull_request_reviews
+			: undefined;
+		const reviewCount = asNumber(reviews?.required_approving_review_count);
+		const requiresReview = Boolean(
+			reviews &&
+				(reviewCount === undefined ||
+					reviewCount > 0 ||
+					asBoolean(reviews.require_code_owner_reviews) === true),
+		);
+		const checks = isRecord(unwrapped.required_status_checks)
+			? unwrapped.required_status_checks
+			: undefined;
+		const contexts = Array.isArray(checks?.contexts) ? checks.contexts : [];
+		const checkList = Array.isArray(checks?.checks) ? checks.checks : [];
+		const requiresChecks = contexts.length > 0 || checkList.length > 0;
+		const allowForce = isRecord(unwrapped.allow_force_pushes)
+			? asBoolean(unwrapped.allow_force_pushes.enabled)
+			: asBoolean(unwrapped.allow_force_pushes);
+		const forcePushBlocked = allowForce !== true;
+		const lockBranch = isRecord(unwrapped.lock_branch)
+			? asBoolean(unwrapped.lock_branch.enabled) === true
+			: false;
+		const directPushRestricted =
+			lockBranch || Boolean(unwrapped.restrictions) || requiresReview;
+		return {
+			version: 1,
+			provider,
+			branch,
+			accessible: true,
+			protected: true,
+			directPushRestricted,
+			forcePushBlocked,
+			requiresReview,
+			requiresChecks,
+		};
+	}
+	throw new Error(
+		"Session tool output did not contain recognized branch protection settings.",
+	);
+}
+
 export function mapMcpForgeResult(options: {
 	provider: string;
 	operation: ForgeOperation;
@@ -651,6 +788,12 @@ export function mapMcpForgeResult(options: {
 				options.provider,
 				options.raw,
 				requestedNumber(options.input, "limit"),
+			);
+		case "branch-protection":
+			return branchProtectionResult(
+				options.provider,
+				options.raw,
+				requestedString(options.input, "branch"),
 			);
 		case "read":
 			return forgeChange(options.provider, options.raw);

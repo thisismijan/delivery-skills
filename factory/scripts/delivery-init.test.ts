@@ -444,3 +444,161 @@ test("delivery init scaffolds host-neutral .delivery/verify.md when operator opt
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("delivery init detects existing CODEOWNERS without modifying it and offers opt-in --scaffold-codeowners with confirmation", async () => {
+	const box = await initSandbox({
+		remoteUrl: "https://github.com/acme/widget.git",
+	});
+	try {
+		// Bare --scaffold-codeowners without owner or --confirm-codeowners fails closed.
+		const unconfirmed = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-codeowners",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [, unconfirmedErr, unconfirmedCode] = await Promise.all([
+			new Response(unconfirmed.stdout).text(),
+			new Response(unconfirmed.stderr).text(),
+			unconfirmed.exited,
+		]);
+		expect(unconfirmedCode).not.toBe(0);
+		expect(unconfirmedErr).toMatch(/confirmation/i);
+		expect(
+			await Bun.file(join(box.repo, ".github", "CODEOWNERS")).exists(),
+		).toBe(false);
+
+		// Explicit owner handle confirms and writes forge-appropriate .github/CODEOWNERS.
+		const scaffolded = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-codeowners",
+				"@platform-team",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(scaffolded.stdout).text(),
+			new Response(scaffolded.stderr).text(),
+			scaffolded.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(stdout).toContain(".github/CODEOWNERS");
+		expect(stdout).toMatch(
+			/never modifies remote branch protection|never modified/i,
+		);
+		const content = await readFile(
+			join(box.repo, ".github", "CODEOWNERS"),
+			"utf8",
+		);
+		expect(content).toContain("/.delivery/ @platform-team");
+		expect(content).toContain("/REVIEW.md @platform-team");
+
+		// Re-running init without --scaffold-codeowners detects existing CODEOWNERS untouched.
+		const detected = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [detOut, detErr, detCode] = await Promise.all([
+			new Response(detected.stdout).text(),
+			new Response(detected.stderr).text(),
+			detected.exited,
+		]);
+		expect(detCode, detErr).toBe(0);
+		expect(detOut).toContain(".github/CODEOWNERS");
+		expect(detOut).toContain("detected");
+
+		// Refuses to overwrite existing CODEOWNERS without --force-codeowners.
+		const blocked = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-codeowners",
+				"@other-team",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [, blockedErr, blockedCode] = await Promise.all([
+			new Response(blocked.stdout).text(),
+			new Response(blocked.stderr).text(),
+			blocked.exited,
+		]);
+		expect(blockedCode).not.toBe(0);
+		expect(blockedErr).toMatch(/already exists|--force/i);
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});
+
+test("delivery init scaffolds .gitlab/CODEOWNERS for GitLab origins with --confirm-codeowners placeholder", async () => {
+	const box = await initSandbox({
+		remoteUrl: "git@gitlab.com:acme/widget.git",
+	});
+	try {
+		const proc = Bun.spawn(
+			[
+				"bun",
+				join(import.meta.dir, "delivery-init.ts"),
+				"--work-items",
+				"local-files",
+				"--scaffold-codeowners",
+				"--confirm-codeowners",
+			],
+			{
+				cwd: box.repo,
+				env: { ...process.env, DELIVERY_FACTORY_ROOT: box.factory },
+				stdout: "pipe",
+				stderr: "pipe",
+			},
+		);
+		const [stdout, stderr, exitCode] = await Promise.all([
+			new Response(proc.stdout).text(),
+			new Response(proc.stderr).text(),
+			proc.exited,
+		]);
+		expect(exitCode, stderr).toBe(0);
+		expect(stdout).toContain(".gitlab/CODEOWNERS");
+		const content = await readFile(
+			join(box.repo, ".gitlab", "CODEOWNERS"),
+			"utf8",
+		);
+		expect(content).toContain("PLACEHOLDER");
+		expect(content).toContain("@owner");
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

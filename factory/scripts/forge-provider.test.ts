@@ -3,8 +3,10 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	BranchProtectionForgeInput,
 	CreateForgeChangeInput,
 	FORGE_OPERATIONS,
+	ForgeBranchProtection,
 	ForgeChange,
 	ForgeDiff,
 	ForgeDryRun,
@@ -165,6 +167,7 @@ test("normalized operations exclude merge, close, and thread resolution", () => 
 		"failures",
 		"retry",
 		"recent-merged",
+		"branch-protection",
 	]);
 	for (const operation of ["merge", "close", "delete", "approve", "resolve"]) {
 		expect(FORGE_OPERATIONS).not.toContain(operation);
@@ -1085,5 +1088,102 @@ test("recent-merged is strictly read-only, defaults limit to 50, caps at 100, an
 			provider: "sample-forge",
 			operation: "recent-merged",
 		});
+	});
+});
+
+test("branch-protection is strictly read-only, defaults branch to optional, validates normalized records, and supports session normalization", async () => {
+	expect(FORGE_OPERATIONS).toContain("branch-protection");
+	expect(BranchProtectionForgeInput.parse({})).toEqual({});
+	expect(BranchProtectionForgeInput.parse({ branch: "main" })).toEqual({
+		branch: "main",
+	});
+	expect(() => BranchProtectionForgeInput.parse({ branch: "   " })).toThrow();
+	expect(() =>
+		BranchProtectionForgeInput.parse({ branch: "main", mutate: true }),
+	).toThrow();
+
+	const protectedResult = ForgeBranchProtection.parse({
+		version: 1,
+		provider: "sample-forge",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
+	});
+	expect(protectedResult.protected).toBe(true);
+
+	const inaccessibleResult = ForgeBranchProtection.parse({
+		version: 1,
+		provider: "sample-forge",
+		branch: "main",
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+		note: "Token scope cannot read branch protection settings.",
+	});
+	expect(inaccessibleResult.accessible).toBe(false);
+
+	await withRoot(async (root) => {
+		const { executable, log } = await recordingAdapter(
+			root,
+			"branch-protection",
+			JSON.stringify(protectedResult),
+		);
+		const result = await runForgeOperation({
+			operation: "branch-protection",
+			repositoryRoot: root,
+			runtime: runtime({ forge: `exec:${executable}` }),
+			input: {},
+		});
+		expect(result).toEqual(protectedResult);
+		const recorded = JSON.parse(await Bun.file(log).text()) as {
+			argv: string[];
+			stdin: string;
+		};
+		expect(recorded.argv).toEqual(["branch-protection"]);
+		expect(JSON.parse(recorded.stdin)).toMatchObject({
+			version: 1,
+			provider: "sample-forge",
+			input: {},
+		});
+		expect(
+			await planForgeOperation({
+				operation: "branch-protection",
+				repositoryRoot: root,
+				runtime: runtime({ forge: `exec:${executable}` }),
+				input: { branch: "main" },
+			}),
+		).toEqual({
+			transport: "adapter",
+			provider: "sample-forge",
+			operation: "branch-protection",
+		});
+	});
+
+	const normalizedGithub = normalizeForgeSessionResult({
+		operation: "branch-protection",
+		provider: "github",
+		raw: {
+			required_pull_request_reviews: { required_approving_review_count: 1 },
+			required_status_checks: { contexts: ["ci/test"] },
+			allow_force_pushes: { enabled: false },
+		},
+		input: { branch: "main" },
+	});
+	expect(ForgeBranchProtection.parse(normalizedGithub)).toMatchObject({
+		provider: "github",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
 	});
 });

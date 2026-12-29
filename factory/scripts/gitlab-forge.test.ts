@@ -885,3 +885,176 @@ test("recent-merged lists merged MRs read-only with normalized notes, labels, re
 		runGitLabForge("recent-merged", envelope({ limit: 0 }), empty.deps),
 	).rejects.toThrow(/positive integer/i);
 });
+
+test("branch-protection reads GitLab protected branch and project gates strictly via GET with GitHub parity", async () => {
+	const projectResource = (url: string): string => {
+		const marker = "/projects/acme%2Fapp";
+		const index = url.indexOf(marker);
+		return index >= 0 ? url.slice(index + marker.length) : url;
+	};
+	const guarded = recordingDeps((request) => {
+		const path = projectResource(request.url);
+		if (path === "") {
+			return {
+				default_branch: "main",
+				only_allow_merge_if_pipeline_succeeds: true,
+				approvals_before_merge: 1,
+			};
+		}
+		if (path === "/protected_branches/main") {
+			return {
+				name: "main",
+				push_access_levels: [{ access_level: 0 }],
+				merge_access_levels: [{ access_level: 40 }],
+				allow_force_push: false,
+				code_owner_approval_required: true,
+			};
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	expect(
+		parseForgeOperationResult(
+			"branch-protection",
+			await runGitLabForge("branch-protection", envelope({}), guarded.deps),
+		),
+	).toEqual({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: true,
+		forcePushBlocked: true,
+		requiresReview: true,
+		requiresChecks: true,
+	});
+	expect(guarded.requests.every((r) => r.method === "GET")).toBe(true);
+
+	const permissive = recordingDeps((request) => {
+		const path = projectResource(request.url);
+		if (path === "") {
+			return {
+				default_branch: "main",
+				only_allow_merge_if_pipeline_succeeds: false,
+				approvals_before_merge: 0,
+			};
+		}
+		if (path === "/protected_branches/main") {
+			return {
+				name: "main",
+				push_access_levels: [{ access_level: 40 }],
+				merge_access_levels: [{ access_level: 40 }],
+				allow_force_push: true,
+				code_owner_approval_required: false,
+			};
+		}
+		if (path === "/approval_rules") {
+			return [];
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	expect(
+		parseForgeOperationResult(
+			"branch-protection",
+			await runGitLabForge("branch-protection", envelope({}), permissive.deps),
+		),
+	).toMatchObject({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: true,
+		protected: true,
+		directPushRestricted: false,
+		forcePushBlocked: false,
+		requiresReview: false,
+		requiresChecks: false,
+	});
+
+	const unprotected = recordingDeps((request) => {
+		const path = projectResource(request.url);
+		if (path === "") {
+			return {
+				default_branch: "main",
+				only_allow_merge_if_pipeline_succeeds: false,
+				approvals_before_merge: 0,
+			};
+		}
+		if (path === "/protected_branches/main") {
+			throw new Error(
+				"GitLab answered HTTP 404 for GET /projects/acme/app/protected_branches/main.",
+			);
+		}
+		if (path === "/repository/branches/main") {
+			return { name: "main", protected: false };
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	expect(
+		parseForgeOperationResult(
+			"branch-protection",
+			await runGitLabForge("branch-protection", envelope({}), unprotected.deps),
+		),
+	).toEqual({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: true,
+		protected: false,
+		directPushRestricted: false,
+		forcePushBlocked: false,
+		requiresReview: false,
+		requiresChecks: false,
+	});
+
+	const forbidden = recordingDeps((request) => {
+		const path = projectResource(request.url);
+		if (path === "") {
+			return { default_branch: "main" };
+		}
+		if (path === "/protected_branches/main") {
+			throw new Error("GitLab authentication failed.");
+		}
+		throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+	});
+	const scopeResult = parseForgeOperationResult(
+		"branch-protection",
+		await runGitLabForge("branch-protection", envelope({}), forbidden.deps),
+	);
+	expect(scopeResult).toMatchObject({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+	});
+	expect("note" in scopeResult && scopeResult.note).toMatch(
+		/scope|permission|access/i,
+	);
+	expect(JSON.stringify(scopeResult)).not.toContain(TOKEN);
+
+	const unauth = recordingDeps(() => {
+		throw new Error("should not call network without credentials");
+	});
+	unauth.deps.env = {};
+	unauth.deps.fileExists = () => false;
+	const unauthResult = parseForgeOperationResult(
+		"branch-protection",
+		await runGitLabForge("branch-protection", envelope({}), unauth.deps),
+	);
+	expect(unauthResult).toMatchObject({
+		version: 1,
+		provider: "gitlab",
+		branch: "main",
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+	});
+	expect(unauth.requests).toHaveLength(0);
+});
