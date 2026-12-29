@@ -106,6 +106,13 @@ function boot(
 				costSummary?: unknown;
 				guardrails?: unknown;
 				guardrailsConfig?: unknown;
+				providers?: Array<{
+					provider: string;
+					mode: string;
+					sessionCount: number;
+					message?: string;
+				}>;
+				filterByProvider?: boolean;
 				peekResult?: (url: string) => unknown;
 		  },
 ) {
@@ -134,7 +141,7 @@ function boot(
 		getElementById: (id: string) => nodes.get(id),
 		createElement: (tag: string) => new FakeNode(tag),
 	};
-	const providers = [
+	const providers = extra.providers ?? [
 		{ provider: "delivery", mode: "available", sessionCount: sessions.length },
 	];
 	const fakeFetch = async (url: string, init?: RequestInit) => {
@@ -204,13 +211,19 @@ function boot(
 				json: async () => peekResult?.(url) ?? {},
 			};
 		}
+		const responseSessions = (() => {
+			if (!extra.filterByProvider) return sessions;
+			const parsed = new URL(url, "http://127.0.0.1");
+			const prov = parsed.searchParams.get("provider");
+			return prov ? sessions.filter((s) => s.provider === prov) : sessions;
+		})();
 		return {
 			ok: true,
 			status: 200,
 			json: async () => ({
 				generatedAt: "2026-10-29T12:00:00.000Z",
 				providers,
-				sessions,
+				sessions: responseSessions,
 				...(extra.monthlyTokens === undefined
 					? {}
 					: { monthlyTokens: extra.monthlyTokens }),
@@ -3115,6 +3128,262 @@ test("recency-bounded unviewed completions include recent provider-flagged finis
 		"cursor-ide:idle-recent",
 	);
 	expect(env.document.title).toBe("Delivery Mission Control");
+});
+
+test("Cards | Timeline switch lives inside #panel-sessions, is absent from top header, hides on non-Sessions tabs, and toggles Cards vs Timeline", async () => {
+	const ui = bootMissionControl({
+		sessions: [session("A", true)],
+	});
+	await settle();
+
+	const headerMatch = /<header class="topbar">([\s\S]*?)<\/header>/.exec(
+		ui.html,
+	);
+	expect(headerMatch).not.toBeNull();
+	expect(headerMatch?.[1]).not.toContain("view-cards");
+	expect(headerMatch?.[1]).not.toContain("view-timeline");
+	expect(headerMatch?.[1]).not.toContain("view-toggle");
+
+	const sessionsPanelMatch =
+		/<div id="panel-sessions"[\s\S]*?(?=<div id="panel-runs")/.exec(ui.html);
+	expect(sessionsPanelMatch).not.toBeNull();
+	expect(sessionsPanelMatch?.[0]).toContain('id="view-cards"');
+	expect(sessionsPanelMatch?.[0]).toContain('id="view-timeline"');
+
+	expect(ui.node("panel-sessions").hidden).toBe(false);
+	expect(ui.node("panel-runs").hidden).toBe(true);
+	expect(ui.node("panel-digest").hidden).toBe(true);
+
+	ui.node("view-timeline").click();
+	await settle();
+	expect(ui.node("cards").hidden).toBe(true);
+	expect(ui.node("timeline-panel").hidden).toBe(false);
+
+	ui.node("tab-runs").click();
+	await settle();
+	expect(ui.node("panel-sessions").hidden).toBe(true);
+	expect(ui.node("panel-runs").hidden).toBe(false);
+
+	ui.node("tab-digest").click();
+	await settle();
+	expect(ui.node("panel-sessions").hidden).toBe(true);
+	expect(ui.node("panel-digest").hidden).toBe(false);
+
+	ui.node("tab-sessions").click();
+	await settle();
+	expect(ui.node("panel-sessions").hidden).toBe(false);
+
+	ui.node("view-cards").click();
+	expect(ui.node("cards").hidden).toBe(false);
+	expect(ui.node("timeline-panel").hidden).toBe(true);
+});
+
+test("session cards omit raw camelCase capability chips while preserving Kill, Peek, Open, token, and delivery controls", async () => {
+	const deliverySession = session("A", true, {
+		tokens: { available: true, totalTokens: 1500 },
+		capabilities: {
+			canKill: true,
+			hasTokens: true,
+			hasLiveActivity: true,
+		},
+		delivery: { runId: "run1", key: "A", sandboxed: true },
+	});
+	const readOnlySession = session("B", false, {
+		provider: "cursor-ide",
+		runtime: "ide",
+		tokens: { available: false, reason: "No token metric" },
+		capabilities: {
+			canKill: false,
+			killReason: "Cursor IDE sessions are read-only",
+			hasTokens: false,
+			hasLiveActivity: false,
+		},
+		delivery: undefined,
+	});
+
+	const { node } = boot([deliverySession, readOnlySession]);
+	await settle();
+
+	const cardsRoot = node("cards");
+	expect(cardsRoot.byClass("cap")).toHaveLength(0);
+	const cards = cardsRoot.byClass("card");
+	expect(cards).toHaveLength(2);
+	for (const card of cards) {
+		expect(card.textContent).not.toContain("canKill");
+		expect(card.textContent).not.toContain("hasTokens");
+		expect(card.textContent).not.toContain("hasLiveActivity");
+	}
+	expect(cards[0]?.textContent).toContain("run1 / A");
+	expect(cards[0]?.textContent).toContain("1,500 tokens");
+	expect(cards[1]?.byClass("card-sub")).toHaveLength(0);
+	expect(cards[1]?.textContent).toContain("Unavailable");
+
+	const killBtns = cardsRoot.byClass("kill-btn");
+	expect(killBtns).toHaveLength(2);
+	expect(killBtns[0]?.disabled).toBe(false);
+	expect(killBtns[1]?.disabled).toBe(true);
+	expect(killBtns[1]?.title).toBe("Cursor IDE sessions are read-only");
+	expect(cardsRoot.byClass("peek-btn")).toHaveLength(2);
+	expect(cardsRoot.byClass("open-btn")).toHaveLength(2);
+});
+
+test("provider-strip renders interactive button pills with plain-text status tooltips, aria-pressed toggle filtering, and dropdown sync", async () => {
+	const deliverySess = session("delivery:r1:A", true, { provider: "delivery" });
+	const cloudSess = session("cursor-cloud:c1", true, {
+		provider: "cursor-cloud",
+		runtime: "cloud",
+	});
+	const providers = [
+		{ provider: "delivery", mode: "available", sessionCount: 1 },
+		{
+			provider: "cursor-cloud",
+			mode: "degraded",
+			sessionCount: 1,
+			message: "HTTP 429 rate limited",
+		},
+		{
+			provider: "claude-code",
+			mode: "failed",
+			sessionCount: 0,
+			message: "permission denied",
+		},
+		{
+			provider: "codex-cli",
+			mode: "absent",
+			sessionCount: 0,
+			message: "not installed",
+		},
+	];
+
+	const ui = boot(
+		[deliverySess, cloudSess],
+		undefined,
+		{},
+		{
+			providers,
+			filterByProvider: true,
+		},
+	);
+	await settle();
+
+	const chips = () => ui.node("provider-strip").byClass("provider-chip");
+	expect(chips()).toHaveLength(4);
+	for (const chip of chips()) {
+		expect(chip.tag).toBe("button");
+		expect(chip.getAttribute("type")).toBe("button");
+		expect(chip.getAttribute("aria-pressed")).toBe("false");
+		expect(chip.className.split(" ")).not.toContain("active");
+	}
+
+	expect(chips()[0]?.title).toContain("delivery");
+	expect(chips()[0]?.title).toContain("ok");
+	expect(chips()[0]?.title).toContain("1 session");
+	expect(chips()[0]?.getAttribute("title")).toBe(chips()[0]?.title ?? null);
+
+	expect(chips()[1]?.title).toContain("cursor-cloud");
+	expect(chips()[1]?.title).toContain("degraded");
+	expect(chips()[1]?.title).toContain("HTTP 429 rate limited");
+
+	expect(chips()[2]?.title).toContain("claude-code");
+	expect(chips()[2]?.title).toContain("failed");
+	expect(chips()[2]?.title).toContain("permission denied");
+
+	expect(chips()[3]?.title).toContain("codex-cli");
+	expect(chips()[3]?.title).toContain("absent");
+	expect(chips()[3]?.title).toContain("not installed");
+
+	// First click on cursor-cloud filters to cursor-cloud and marks chip active + aria-pressed="true"
+	chips()[1]?.click();
+	expect(ui.node("filter-provider").value).toBe("cursor-cloud");
+	expect(chips()[1]?.getAttribute("aria-pressed")).toBe("true");
+	expect(chips()[1]?.className.split(" ")).toContain("active");
+	expect(chips()[0]?.getAttribute("aria-pressed")).toBe("false");
+	await settle();
+
+	expect(ui.gets).toContain("/api/sessions?provider=cursor-cloud");
+	expect(ui.node("cards").byClass("card")).toHaveLength(1);
+	expect(ui.node("cards").textContent).toContain("cursor-cloud");
+	expect(chips()[1]?.getAttribute("aria-pressed")).toBe("true");
+	expect(chips()[1]?.className.split(" ")).toContain("active");
+
+	// Second click on active cursor-cloud clears the provider filter
+	chips()[1]?.click();
+	expect(ui.node("filter-provider").value).toBe("");
+	expect(chips()[1]?.getAttribute("aria-pressed")).toBe("false");
+	expect(chips()[1]?.className.split(" ")).not.toContain("active");
+	await settle();
+
+	const sessionGets = ui.gets.filter((u) => u.startsWith("/api/sessions"));
+	expect(sessionGets.at(-1)).toBe("/api/sessions");
+	expect(ui.node("cards").byClass("card")).toHaveLength(2);
+
+	// Clicking a chip when #filter-provider lacks that <option> still adds it cleanly and filters
+	ui.node("filter-provider").replaceChildren();
+	chips()[2]?.click();
+	expect(ui.node("filter-provider").value).toBe("claude-code");
+	expect(
+		ui.node("filter-provider").children.some((o) => o.value === "claude-code"),
+	).toBe(true);
+	await settle();
+	expect(ui.gets).toContain("/api/sessions?provider=claude-code");
+	expect(chips()[2]?.getAttribute("aria-pressed")).toBe("true");
+
+	// Changing #filter-provider dropdown directly syncs provider-chip pressed state
+	const select = ui.node("filter-provider");
+	select.value = "delivery";
+	for (const fn of select.listeners.change ?? []) fn({ target: select });
+	expect(chips()[0]?.getAttribute("aria-pressed")).toBe("true");
+	expect(chips()[0]?.className.split(" ")).toContain("active");
+	expect(chips()[2]?.getAttribute("aria-pressed")).toBe("false");
+	await settle();
+	expect(ui.gets).toContain("/api/sessions?provider=delivery");
+	expect(chips()[0]?.getAttribute("aria-pressed")).toBe("true");
+	expect(chips()[0]?.className.split(" ")).toContain("active");
+
+	// Reset filters clears active provider chip
+	ui.node("filter-reset").click();
+	await settle();
+	expect(ui.node("filter-provider").value).toBe("");
+	for (const chip of chips()) {
+		expect(chip.getAttribute("aria-pressed")).toBe("false");
+		expect(chip.className.split(" ")).not.toContain("active");
+	}
+});
+
+test("provider-strip renders hostile provider names and status messages strictly as plain text without HTML-injecting APIs", async () => {
+	const hostileName = '<img src=x onerror="alert(1)">';
+	const hostileMsg = '<script>alert("xss")</script>';
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{
+			providers: [
+				{
+					provider: hostileName,
+					mode: "failed",
+					sessionCount: 0,
+					message: hostileMsg,
+				},
+			],
+		},
+	);
+	await settle();
+
+	const chip = ui.node("provider-strip").byClass("provider-chip")[0];
+	expect(chip).toBeDefined();
+	expect(chip?.textContent).toContain(hostileName);
+	expect(chip?.title).toContain(hostileName);
+	expect(chip?.title).toContain(hostileMsg);
+	expect(chip?.getAttribute("title")).toBe(chip?.title ?? null);
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(ui.script).not.toContain(forbidden);
+	}
 });
 
 test("formatCompactTokens formats <1K, K, M, B, non-finite/negative values, and boundary rollovers deterministically", () => {
