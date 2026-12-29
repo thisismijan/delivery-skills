@@ -40,7 +40,9 @@ const MenubarSessionSchema = z
 				runTokens: z.number().optional(),
 			})
 			.optional(),
-		attention: SessionAttention.optional(),
+		attention: SessionAttention.extend({
+			updatedAt: z.string().optional(),
+		}).optional(),
 		repo: z.string().optional(),
 		workspace: z.string().optional(),
 		cwd: z.string().optional(),
@@ -176,6 +178,25 @@ export function sessionFinishedUnviewed(session: MenubarSession): boolean {
 	return session.attention?.state === "finished_unviewed";
 }
 
+export function sessionCompletionMs(
+	session: Pick<MenubarSession, "startedAt" | "durationSeconds" | "attention">,
+): number {
+	const attUpdated = session.attention?.updatedAt;
+	if (attUpdated !== undefined) {
+		const trimmed = attUpdated.trim();
+		if (trimmed === "") return Number.NEGATIVE_INFINITY;
+		const attMs = Date.parse(trimmed);
+		return Number.isFinite(attMs) ? attMs : Number.NEGATIVE_INFINITY;
+	}
+	const startMs = Date.parse(session.startedAt);
+	if (!Number.isFinite(startMs)) return Number.NEGATIVE_INFINITY;
+	const durMs =
+		Number.isFinite(session.durationSeconds) && session.durationSeconds > 0
+			? session.durationSeconds * 1000
+			: 0;
+	return startMs + durMs;
+}
+
 export function sessionRepo(session: MenubarSession): string | undefined {
 	if (session.repo && session.repo.trim() !== "") return session.repo.trim();
 	if (session.workspace && session.workspace.trim() !== "") {
@@ -269,6 +290,7 @@ async function pollMonitorWithCsrf(options?: {
 	timeoutMs?: number;
 	now?: () => Date;
 	fetchImpl?: FetchLike;
+	refresh?: boolean;
 }): Promise<{ state: MenubarState; csrfToken?: string }> {
 	const baseUrl = validateLoopbackUrl(options?.url ?? DEFAULT_MONITOR_URL);
 	const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -278,7 +300,10 @@ async function pollMonitorWithCsrf(options?: {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), timeoutMs);
 	try {
-		const response = await fetchFn(`${baseUrl}/api/sessions`, {
+		const sessionsPath = options?.refresh
+			? "/api/sessions?refresh=1"
+			: "/api/sessions";
+		const response = await fetchFn(`${baseUrl}${sessionsPath}`, {
 			cache: "no-store",
 			signal: controller.signal,
 		});
@@ -299,10 +324,12 @@ async function pollMonitorWithCsrf(options?: {
 			};
 		}
 		const snapshot = parsed.data;
-		const views = snapshot.sessions.map(toSessionView);
 		const needsInput: MenubarSessionView[] = [];
 		const active: MenubarSessionView[] = [];
-		const unviewed: MenubarSessionView[] = [];
+		const unviewedEntries: Array<{
+			view: MenubarSessionView;
+			completedMs: number;
+		}> = [];
 		const other: MenubarSessionView[] = [];
 
 		let activeCount = 0;
@@ -312,7 +339,8 @@ async function pollMonitorWithCsrf(options?: {
 		let killableCount = 0;
 		let totalTokens = 0;
 
-		for (const view of views) {
+		for (const session of snapshot.sessions) {
+			const view = toSessionView(session);
 			if (view.tokens !== null) totalTokens += view.tokens;
 			if (view.canKill) killableCount++;
 			if (view.unviewed) unviewedCount++;
@@ -326,11 +354,22 @@ async function pollMonitorWithCsrf(options?: {
 			} else if (st === "active") {
 				active.push(view);
 			} else if (view.unviewed) {
-				unviewed.push(view);
+				unviewedEntries.push({
+					view,
+					completedMs: sessionCompletionMs(session),
+				});
 			} else {
 				other.push(view);
 			}
 		}
+
+		unviewedEntries.sort((a, b) => {
+			if (b.completedMs !== a.completedMs) {
+				return b.completedMs - a.completedMs;
+			}
+			return a.view.id < b.view.id ? -1 : a.view.id > b.view.id ? 1 : 0;
+		});
+		const unviewed = unviewedEntries.map((entry) => entry.view);
 
 		return {
 			state: {
@@ -340,7 +379,7 @@ async function pollMonitorWithCsrf(options?: {
 				generatedAt: snapshot.generatedAt,
 				error: null,
 				counts: {
-					total: views.length,
+					total: snapshot.sessions.length,
 					active: activeCount,
 					needsInput: needsInput.length,
 					unviewed: unviewedCount,
@@ -628,6 +667,7 @@ export async function emergencyStopSessions(options: {
 			url: baseUrl,
 			timeoutMs: pollTimeoutMs,
 			fetchImpl: fetchFn,
+			refresh: true,
 		});
 		const state = polled.state;
 		if (!state.online) {

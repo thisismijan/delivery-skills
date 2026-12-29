@@ -1725,7 +1725,13 @@ test("dynamic document.title reflects needs_input + unviewed count and resets wh
 	const needsInput = session("s1", true, {
 		status: "needs_input",
 	});
-	const finished = session("s2", false, { status: "finished" });
+	const finished = session("s2", false, {
+		status: "finished",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished — not yet viewed",
+		},
+	});
 	const active = session("s3", true, { status: "active" });
 
 	const env = bootInteractive({ snapshots: [[needsInput, finished, active]] });
@@ -1809,6 +1815,10 @@ test("keyboard triage navigates with j/k, marks viewed with v, opens/focuses wit
 	});
 	const s2 = session("delivery:r1:W-2", false, {
 		status: "finished",
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished — not yet viewed",
+		},
 		delivery: {
 			runId: "r1",
 			key: "W-2",
@@ -2504,4 +2514,117 @@ test("clicking manual Refresh sends refresh=1 while preserving filters and keepi
 	]) {
 		expect(ui.script).not.toContain(forbidden);
 	}
+});
+
+test("recency-bounded unviewed completions exclude stale (>24h), non-flagged, non-finished, and invalid-timestamp sessions while preserving Mark viewed dismiss", async () => {
+	// Snapshot generatedAt in bootInteractive is 2026-10-29T12:00:00.000Z
+	const recentUnviewed = session("recent-unviewed", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:30:00.000Z",
+		durationSeconds: 300,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished 25m ago",
+		},
+	});
+	const exact24hUnviewed = session("boundary-24h", false, {
+		status: "finished",
+		startedAt: "2026-10-28T11:00:00.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished exactly 24h ago",
+		},
+	});
+	const staleOver24h = session("stale-over-24h", false, {
+		status: "finished",
+		startedAt: "2026-10-28T10:59:59.000Z",
+		durationSeconds: 3600,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Finished 24h+1s ago",
+		},
+	});
+	const finishedNoAttention = session("finished-no-attention", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+	});
+	const invalidStartedAt = session("invalid-started-at", false, {
+		status: "finished",
+		startedAt: "not-a-valid-date",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Corrupt startedAt",
+		},
+	});
+	const invalidAttentionUpdatedAt = session("invalid-att-updated", false, {
+		status: "finished",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Corrupt attention.updatedAt",
+			updatedAt: "not-a-date",
+		} as unknown as AgentSession["attention"],
+	});
+	const nonFinishedWithAttention = session("idle-wrong-status", false, {
+		status: "idle",
+		startedAt: "2026-10-29T11:55:00.000Z",
+		durationSeconds: 60,
+		attention: {
+			state: "finished_unviewed",
+			reason: "Mismatched status",
+		},
+	});
+
+	const env = bootInteractive({
+		snapshots: [
+			[
+				recentUnviewed,
+				exact24hUnviewed,
+				staleOver24h,
+				finishedNoAttention,
+				invalidStartedAt,
+				invalidAttentionUpdatedAt,
+				nonFinishedWithAttention,
+			],
+		],
+	});
+	await settle();
+
+	expect(env.node("kpi-attention").textContent).toBe("2");
+	expect(env.node("count-unviewed").textContent).toBe("2");
+	expect(env.document.title).toBe("(2!) Delivery Mission Control");
+	expect(
+		env
+			.node("cards")
+			.byClass("card")
+			.filter((c) => c.className.split(" ").includes("unviewed")),
+	).toHaveLength(2);
+	expect(env.node("cards").byClass("view-btn")).toHaveLength(2);
+
+	// Unviewed filter shows only the two recent provider-flagged finished sessions
+	env.node("filter-unviewed").click();
+	expect(env.node("kpi-sessions").textContent).toBe("2");
+	expect(env.node("cards").textContent).toContain("recent-unviewed");
+	expect(env.node("cards").textContent).toContain("boundary-24h");
+	expect(env.node("cards").textContent).not.toContain("stale-over-24h");
+	expect(env.node("cards").textContent).not.toContain("finished-no-attention");
+	expect(env.node("cards").textContent).not.toContain("invalid-started-at");
+	expect(env.node("cards").textContent).not.toContain("invalid-att-updated");
+	expect(env.node("cards").textContent).not.toContain("idle-wrong-status");
+
+	// Dismissing via Mark viewed persists to delivery-monitor:viewed and clears counts/title
+	env.node("cards").byClass("view-btn")[0]?.click();
+	expect(env.node("count-unviewed").textContent).toBe("1");
+	expect(env.node("kpi-attention").textContent).toBe("1");
+	expect(env.document.title).toBe("(1!) Delivery Mission Control");
+	expect(env.store["delivery-monitor:viewed"]).toContain("recent-unviewed");
+
+	env.node("cards").byClass("view-btn")[0]?.click();
+	expect(env.node("count-unviewed").textContent).toBe("0");
+	expect(env.node("kpi-attention").textContent).toBe("0");
+	expect(env.document.title).toBe("Delivery Mission Control");
 });

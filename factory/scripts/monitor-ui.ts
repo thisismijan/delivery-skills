@@ -1187,10 +1187,37 @@ function saveViewedKeys() {
   } catch (_) {}
 }
 
+var UNVIEWED_RECENCY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function snapshotNowMs() {
+  var raw = state.snapshot && state.snapshot.generatedAt;
+  if (typeof raw === "string" && raw) {
+    var parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return Date.now();
+}
+
+function sessionCompletionMs(s) {
+  if (!s) return null;
+  if (s.attention && s.attention.updatedAt !== undefined) {
+    if (typeof s.attention.updatedAt !== "string" || !s.attention.updatedAt) return null;
+    var attMs = Date.parse(s.attention.updatedAt);
+    return Number.isFinite(attMs) ? attMs : null;
+  }
+  if (typeof s.startedAt !== "string" || !s.startedAt) return null;
+  var startMs = Date.parse(s.startedAt);
+  if (!Number.isFinite(startMs)) return null;
+  var durMs = typeof s.durationSeconds === "number" && Number.isFinite(s.durationSeconds) && s.durationSeconds > 0
+    ? s.durationSeconds * 1000
+    : 0;
+  return startMs + durMs;
+}
+
 function effectiveAttention(s) {
-  if (!s.attention) return null;
-  if (s.attention.state === "finished_unviewed" && state.viewedKeys[sessionViewKey(s)]) {
-    return null;
+  if (!s || !s.attention) return null;
+  if (s.attention.state === "finished_unviewed") {
+    return isUnviewedFinished(s) ? s.attention : null;
   }
   return s.attention;
 }
@@ -1273,11 +1300,12 @@ function isNeedsInput(s) {
 }
 
 function isUnviewedFinished(s) {
-  if (s.status === "finished" && !state.viewedIds[s.id] && !state.viewedKeys[sessionViewKey(s)]) {
-    return true;
-  }
-  var att = effectiveAttention(s);
-  return !!(att && att.state === "finished_unviewed");
+  if (!s || s.status !== "finished") return false;
+  if (!s.attention || s.attention.state !== "finished_unviewed") return false;
+  if (state.viewedIds[s.id] || state.viewedKeys[sessionViewKey(s)]) return false;
+  var completedMs = sessionCompletionMs(s);
+  if (completedMs === null) return false;
+  return (snapshotNowMs() - completedMs) <= UNVIEWED_RECENCY_WINDOW_MS;
 }
 
 function updateTitle() {
