@@ -2014,6 +2014,295 @@ test("Runs & Inbox falls back to plain non-link text tags for local paths, non-H
 	}
 });
 
+test("Digest deduplicates redundant measured/unmeasured summary lines when costTrends is present and retains them when costTrends is absent", async () => {
+	const withCostTrends = bootMissionControl({
+		digest: {
+			generatedAt: "2026-10-29T12:00:00.000Z",
+			runsAnalyzed: 5,
+			totalPapercuts: 2,
+			clusters: [],
+			stageHotspots: [],
+			spendSummaries: [],
+			costTrends: {
+				measuredRuns: 2,
+				unmeasuredRuns: 3,
+				averages: {
+					reviewRounds: { value: 1, runs: 5 },
+					greenGateRepairs: { value: 1, runs: 5 },
+					papercuts: { value: 0.4, runs: 5 },
+					tokens: { value: 4200, runs: 2 },
+					costUsd: { value: null, runs: 0 },
+				},
+				trends: [],
+			},
+			seedCommands: [],
+			summary: [
+				"Analyzed 5 run(s) and 2 papercut(s) strictly read-only.",
+				"Analyzed 5 run(s) and 2 papercut(s) strictly read-only.",
+				"Top friction cluster: execute (2 report(s) across r1, r2) — seed with `/delivery improve all`.",
+				"Measured token runs: 2 of 5 (missing token counts are never fabricated).",
+				"Unmeasured runs: 3 runs lacked token telemetry.",
+				"Summary: 2 measured runs and 3 unmeasured runs.",
+			],
+			warnings: [],
+		},
+	});
+	await settle();
+	withCostTrends.node("tab-digest").click();
+	await settle();
+
+	const summaryCard = withCostTrends
+		.node("digest-view")
+		.byClass("digest-card")
+		.find((section) =>
+			section.textContent.includes("Cross-run Health & Improvement Digest"),
+		);
+	expect(summaryCard).toBeDefined();
+	const lines = (summaryCard?.byClass("activity") ?? []).map(
+		(n) => n.textContent,
+	);
+	expect(lines).toEqual([
+		"Analyzed 5 run(s) and 2 papercut(s) strictly read-only.",
+		"Top friction cluster: execute (2 report(s) across r1, r2) — seed with `/delivery improve all`.",
+		"Measured runs: 2 | Unmeasured runs: 3 | Avg tokens: 4,200 tokens/ticket",
+	]);
+
+	// When costTrends is absent, keep summary measured-runs lines intact (while still deduplicating identical repeats)
+	const withoutCostTrends = bootMissionControl({
+		digest: {
+			generatedAt: "2026-10-29T12:00:00.000Z",
+			runsAnalyzed: 4,
+			totalPapercuts: 0,
+			clusters: [],
+			stageHotspots: [],
+			spendSummaries: [],
+			costTrends: null,
+			seedCommands: [],
+			summary: [
+				"Analyzed 4 run(s) and 0 papercut(s) strictly read-only.",
+				"Measured token runs: 1 of 4 (missing token counts are never fabricated).",
+				"Measured token runs: 1 of 4 (missing token counts are never fabricated).",
+			],
+			warnings: [],
+		},
+	});
+	await settle();
+	withoutCostTrends.node("tab-digest").click();
+	await settle();
+
+	const noTrendCard = withoutCostTrends
+		.node("digest-view")
+		.byClass("digest-card")
+		.find((section) =>
+			section.textContent.includes("Cross-run Health & Improvement Digest"),
+		);
+	expect(noTrendCard).toBeDefined();
+	const noTrendLines = (noTrendCard?.byClass("activity") ?? []).map(
+		(n) => n.textContent,
+	);
+	expect(noTrendLines).toEqual([
+		"Analyzed 4 run(s) and 0 papercut(s) strictly read-only.",
+		"Measured token runs: 1 of 4 (missing token counts are never fabricated).",
+	]);
+});
+
+test("Digest renders dedicated Stage hotspots section with safe textContent metrics and preserves clusters and spend summaries", async () => {
+	const hostileStage = '<img src=x onerror="alert(1)">review';
+	const { node, script } = bootMissionControl({
+		digest: {
+			generatedAt: "2026-10-29T12:00:00.000Z",
+			runsAnalyzed: 3,
+			totalPapercuts: 1,
+			clusters: [
+				{
+					scriptOrSkill: "execute",
+					count: 2,
+					severities: { friction: 1, bug: 1, docs: 0 },
+					affectedRuns: ["r1", "r2"],
+					ids: ["pc-1", "pc-2"],
+					samples: [
+						{
+							id: "pc-1",
+							runId: "r1",
+							stage: "execute",
+							expected: "pass",
+							actual: "retry",
+							suggestedFix: "clear cache",
+							severity: "friction",
+						},
+					],
+					seedCommand: "/delivery improve all",
+				},
+			],
+			stageHotspots: [
+				{
+					stage: "execute",
+					dispatches: 9,
+					reviewRounds: 3,
+					failed: 2,
+					stopped: 1,
+					greenGateAttempts: 4,
+					voidedVerdicts: 0,
+				},
+				{
+					stage: hostileStage,
+					dispatches: 4,
+					reviewRounds: 2,
+					failed: 0,
+					stopped: 0,
+					greenGateAttempts: 0,
+					voidedVerdicts: 1,
+				},
+				{
+					stage: "draft",
+					dispatches: undefined,
+					reviewRounds: "bad",
+					failed: null,
+					stopped: Number.NaN,
+				},
+			],
+			spendSummaries: [
+				{
+					runId: "r1",
+					spent: 12,
+					ceiling: 50,
+					unit: "dispatches",
+					source: "dispatch-estimate",
+					unmeasuredDispatches: 0,
+					entriesCount: 4,
+				},
+			],
+			costTrends: {
+				measuredRuns: 1,
+				unmeasuredRuns: 2,
+				averages: {
+					reviewRounds: { value: 1, runs: 3 },
+					greenGateRepairs: { value: 1, runs: 3 },
+					papercuts: { value: 0.3, runs: 3 },
+					tokens: { value: null, runs: 0 },
+					costUsd: { value: null, runs: 0 },
+				},
+				trends: [],
+			},
+			seedCommands: ["/delivery improve all"],
+			summary: [
+				"Analyzed 3 run(s) and 1 papercut(s) strictly read-only.",
+				"Measured token runs: 1 of 3 (missing token counts are never fabricated).",
+			],
+			warnings: [],
+		},
+	});
+	await settle();
+	node("tab-digest").click();
+	await settle();
+
+	const digestView = node("digest-view");
+	const hotspotsSections = digestView.byClass("stage-hotspots-card");
+	expect(hotspotsSections).toHaveLength(1);
+	const hotspotsCard = hotspotsSections[0];
+	expect(hotspotsCard?.find((n) => n.tag === "h2")[0]?.textContent).toBe(
+		"Stage hotspots",
+	);
+	expect(hotspotsCard?.byClass("empty")).toHaveLength(0);
+
+	const rows = hotspotsCard?.byClass("stage-hotspot-row") ?? [];
+	expect(rows).toHaveLength(3);
+
+	expect(rows[0]?.textContent).toContain("execute");
+	expect(rows[0]?.textContent).toContain("dispatches: 9");
+	expect(rows[0]?.textContent).toContain("review rounds: 3");
+	expect(rows[0]?.textContent).toContain("failed: 2");
+	expect(rows[0]?.textContent).toContain("stopped: 1");
+
+	// Hostile stage name renders strictly as inert textContent with zero injected elements
+	expect(rows[1]?.textContent).toContain(hostileStage);
+	expect(rows[1]?.textContent).toContain("dispatches: 4");
+	expect(rows[1]?.textContent).toContain("review rounds: 2");
+	expect(rows[1]?.textContent).toContain("failed: 0");
+	expect(rows[1]?.textContent).toContain("stopped: 0");
+	expect(hotspotsCard?.find((n) => n.tag === "img")).toHaveLength(0);
+
+	// Missing/non-numeric counts coerce safely to 0
+	expect(rows[2]?.textContent).toContain("draft");
+	expect(rows[2]?.textContent).toContain("dispatches: 0");
+	expect(rows[2]?.textContent).toContain("review rounds: 0");
+	expect(rows[2]?.textContent).toContain("failed: 0");
+	expect(rows[2]?.textContent).toContain("stopped: 0");
+
+	// Existing papercut clusters and recorded spend summaries remain intact
+	expect(digestView.textContent).toContain(
+		"Top recurring papercut clusters (read-only)",
+	);
+	expect(digestView.textContent).toContain(
+		"Seed command: /delivery improve all",
+	);
+	expect(digestView.textContent).toContain("Recorded spend summaries");
+	expect(digestView.textContent).toContain(
+		"r1: 12 / 50 dispatches (dispatch-estimate)",
+	);
+
+	// Strictly zero HTML-injecting APIs in rendered script
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(script).not.toContain(forbidden);
+	}
+});
+
+test("Digest Stage hotspots section renders explicit empty state when stageHotspots is empty or omitted", async () => {
+	for (const stageHotspots of [[], undefined]) {
+		const digest: Record<string, unknown> = {
+			generatedAt: "2026-10-29T12:00:00.000Z",
+			runsAnalyzed: 0,
+			totalPapercuts: 0,
+			clusters: [],
+			spendSummaries: [],
+			costTrends: {
+				measuredRuns: 0,
+				unmeasuredRuns: 0,
+				averages: {
+					reviewRounds: { value: null, runs: 0 },
+					greenGateRepairs: { value: null, runs: 0 },
+					papercuts: { value: null, runs: 0 },
+					tokens: { value: null, runs: 0 },
+					costUsd: { value: null, runs: 0 },
+				},
+				trends: [],
+			},
+			seedCommands: [],
+			summary: [
+				"No run history found under .delivery/runs; nothing to aggregate yet.",
+			],
+			warnings: [],
+		};
+		if (stageHotspots !== undefined) {
+			digest.stageHotspots = stageHotspots;
+		}
+		const { node } = bootMissionControl({ digest });
+		await settle();
+		node("tab-digest").click();
+		await settle();
+
+		const digestView = node("digest-view");
+		const hotspotsSections = digestView.byClass("stage-hotspots-card");
+		expect(hotspotsSections).toHaveLength(1);
+		const hotspotsCard = hotspotsSections[0];
+		expect(hotspotsCard?.find((n) => n.tag === "h2")[0]?.textContent).toBe(
+			"Stage hotspots",
+		);
+		expect(hotspotsCard?.byClass("stage-hotspot-row")).toHaveLength(0);
+		const emptyNodes = hotspotsCard?.byClass("empty") ?? [];
+		expect(emptyNodes).toHaveLength(1);
+		expect(emptyNodes[0]?.textContent).toBe("No stage hotspots recorded yet.");
+		expect(digestView.textContent).toContain(
+			"No run history found under .delivery/runs; nothing to aggregate yet.",
+		);
+	}
+});
+
 test("opt-in pause notifications fire only when enabled and a run transitions into waiting or paused", async () => {
 	const activeRunItem = {
 		runId: "run-watch",
