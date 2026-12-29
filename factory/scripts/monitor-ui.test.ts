@@ -15,7 +15,17 @@ class FakeNode {
 	checked = true;
 	own = "";
 	style: Record<string, string> = {};
+	attributes: Record<string, string> = {};
 	constructor(public tag: string) {}
+	setAttribute(name: string, value: string) {
+		this.attributes[name] = value;
+		if (name === "title") this.title = value;
+	}
+	getAttribute(name: string): string | null {
+		return Object.prototype.hasOwnProperty.call(this.attributes, name)
+			? (this.attributes[name] ?? null)
+			: null;
+	}
 	get textContent(): string {
 		return this.own + this.children.map((c) => c.textContent).join("");
 	}
@@ -547,6 +557,272 @@ test("Cards/Timeline view toggle renders Gantt bars, human-wait summary pill, an
 	ui.node("view-cards").click();
 	expect(ui.node("cards").hidden).toBe(false);
 	expect(ui.node("timeline-panel").hidden).toBe(true);
+});
+
+test("Timeline view renders evenly spaced time-axis ticks and plain-text segment tooltips for 24h and 7d windows", async () => {
+	const formatExpectedTs = (iso: string) => {
+		const months = [
+			"Jan",
+			"Feb",
+			"Mar",
+			"Apr",
+			"May",
+			"Jun",
+			"Jul",
+			"Aug",
+			"Sep",
+			"Oct",
+			"Nov",
+			"Dec",
+		];
+		const d = new Date(Date.parse(iso));
+		const hh = String(d.getHours()).padStart(2, "0");
+		const mm = String(d.getMinutes()).padStart(2, "0");
+		return `${months[d.getMonth()]} ${d.getDate()} ${hh}:${mm}`;
+	};
+	const formatExpectedHm = (ms: number) => {
+		const d = new Date(ms);
+		const hh = String(d.getHours()).padStart(2, "0");
+		const mm = String(d.getMinutes()).padStart(2, "0");
+		return `${hh}:${mm}`;
+	};
+
+	const timeline24h: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 3_600_000,
+		totalHumanWaitMs: 7_200_000,
+		longestWaitSession: {
+			id: "delivery:r1:W-1",
+			provider: "delivery",
+			task: "Wait task",
+			waitMs: 5_400_000,
+		},
+		sessions: [
+			{
+				id: "delivery:r1:W-1",
+				provider: "delivery",
+				runtime: "local",
+				task: "Wait task",
+				currentState: "needs_input",
+				activeMs: 3_600_000,
+				humanWaitMs: 5_400_000,
+				intervals: [
+					{
+						state: "active",
+						start: "2026-10-29T09:00:00.000Z",
+						end: "2026-10-29T10:00:00.000Z",
+						durationMs: 3_600_000,
+					},
+					{
+						state: "needs_input",
+						start: "2026-10-29T10:00:00.000Z",
+						end: "2026-10-29T11:30:00.000Z",
+						durationMs: 5_400_000,
+					},
+					{
+						state: "finished",
+						start: "2026-10-29T11:30:00.000Z",
+						end: "2026-10-29T12:00:00.000Z",
+						durationMs: 1_800_000,
+					},
+				],
+			},
+			{
+				id: "cursor-ide:chat-2",
+				provider: "cursor-ide",
+				runtime: "ide",
+				task: "Idle and unviewed chat",
+				currentState: "idle",
+				activeMs: 0,
+				humanWaitMs: 1_800_000,
+				intervals: [
+					{
+						state: "idle",
+						start: "2026-10-29T08:00:00.000Z",
+						end: "2026-10-29T09:00:00.000Z",
+						durationMs: 3_600_000,
+					},
+					{
+						state: "finished_unviewed",
+						start: "2026-10-29T09:00:00.000Z",
+						end: "2026-10-29T09:30:00.000Z",
+						durationMs: 1_800_000,
+					},
+				],
+			},
+		],
+	};
+	const timeline7d: TimelineReport = {
+		...timeline24h,
+		window: "7d",
+		windowHours: 168,
+		windowStart: "2026-10-22T12:00:00.000Z",
+	};
+
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{ timelines: { "24h": timeline24h, "7d": timeline7d } },
+	);
+	await settle();
+
+	ui.node("view-timeline").click();
+	await settle();
+
+	const rows = ui.node("timeline-rows");
+	expect(rows.byClass("timeline-axis-row")).toHaveLength(1);
+	expect(rows.byClass("timeline-axis")).toHaveLength(1);
+	const ticks24h = rows.byClass("timeline-tick");
+	expect(ticks24h).toHaveLength(5);
+	expect(ticks24h.map((t) => t.style.left)).toEqual([
+		"0.00%",
+		"25.00%",
+		"50.00%",
+		"75.00%",
+		"100.00%",
+	]);
+	const winStart24 = Date.parse(timeline24h.windowStart);
+	const winEnd24 = Date.parse(timeline24h.windowEnd);
+	expect(ticks24h[0]?.textContent).toBe(
+		formatExpectedTs(timeline24h.windowStart),
+	);
+	expect(ticks24h[2]?.textContent).toBe(
+		formatExpectedHm(winStart24 + (winEnd24 - winStart24) * 0.5),
+	);
+	expect(ticks24h[4]?.textContent).toBe(
+		formatExpectedTs(timeline24h.windowEnd),
+	);
+
+	// Idle renders as state-idle rather than human-wait state-wait
+	expect(rows.byClass("state-active")).toHaveLength(1);
+	expect(rows.byClass("state-wait")).toHaveLength(2);
+	expect(rows.byClass("state-idle")).toHaveLength(1);
+	expect(rows.byClass("state-finished")).toHaveLength(1);
+
+	const bars = rows.byClass("timeline-bar");
+	expect(bars).toHaveLength(5);
+
+	const activeBar = rows.byClass("state-active")[0];
+	expect(activeBar?.title).toBe(
+		`Active: ${formatExpectedTs("2026-10-29T09:00:00.000Z")} - ${formatExpectedTs("2026-10-29T10:00:00.000Z")} (1h 0m)`,
+	);
+	expect(activeBar?.getAttribute("title")).toBe(activeBar?.title ?? null);
+
+	const waitBars = rows.byClass("state-wait");
+	expect(waitBars[0]?.title).toBe(
+		`Needs input: ${formatExpectedTs("2026-10-29T10:00:00.000Z")} - ${formatExpectedTs("2026-10-29T11:30:00.000Z")} (1h 30m)`,
+	);
+	expect(waitBars[1]?.title).toBe(
+		`Finished (unviewed): ${formatExpectedTs("2026-10-29T09:00:00.000Z")} - ${formatExpectedTs("2026-10-29T09:30:00.000Z")} (30m 0s)`,
+	);
+
+	const idleBar = rows.byClass("state-idle")[0];
+	expect(idleBar?.title).toBe(
+		`Idle: ${formatExpectedTs("2026-10-29T08:00:00.000Z")} - ${formatExpectedTs("2026-10-29T09:00:00.000Z")} (1h 0m)`,
+	);
+
+	const finishedBar = rows.byClass("state-finished")[0];
+	expect(finishedBar?.title).toBe(
+		`Finished: ${formatExpectedTs("2026-10-29T11:30:00.000Z")} - ${formatExpectedTs("2026-10-29T12:00:00.000Z")} (30m 0s)`,
+	);
+
+	// Switching to 7d updates ticks with date+time labels across the 7d range
+	ui.node("timeline-7d").click();
+	await settle();
+	const ticks7d = rows.byClass("timeline-tick");
+	expect(ticks7d).toHaveLength(5);
+	const winStart7d = Date.parse(timeline7d.windowStart);
+	const winEnd7d = Date.parse(timeline7d.windowEnd);
+	expect(ticks7d[0]?.textContent).toBe(
+		formatExpectedTs(timeline7d.windowStart),
+	);
+	expect(ticks7d[2]?.textContent).toBe(
+		formatExpectedTs(
+			new Date(winStart7d + (winEnd7d - winStart7d) * 0.5).toISOString(),
+		),
+	);
+	expect(ticks7d[4]?.textContent).toBe(formatExpectedTs(timeline7d.windowEnd));
+
+	// Empty timeline shows empty notice and zero axis ticks
+	const emptyUi = boot([session("A", false)]);
+	await settle();
+	emptyUi.node("view-timeline").click();
+	await settle();
+	expect(emptyUi.node("timeline-rows").byClass("timeline-tick")).toHaveLength(
+		0,
+	);
+	expect(emptyUi.node("timeline-rows").textContent).toContain(
+		"No timeline activity in the selected window.",
+	);
+});
+
+test("Timeline view keeps hostile session text and tooltips strictly plain text without HTML-injecting APIs", async () => {
+	const hostileTask = '<script>alert("xss")</script><img src=x onerror=1>';
+	const hostileState = '"><svg onload=alert(1)>' as unknown as "active";
+	const hostileReport: TimelineReport = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		window: "24h",
+		windowHours: 24,
+		windowStart: "2026-10-28T12:00:00.000Z",
+		windowEnd: "2026-10-29T12:00:00.000Z",
+		totalActiveMs: 0,
+		totalHumanWaitMs: 600_000,
+		longestWaitSession: {
+			id: "hostile:1",
+			provider: "delivery",
+			task: hostileTask,
+			waitMs: 600_000,
+		},
+		sessions: [
+			{
+				id: "hostile:1",
+				provider: "delivery",
+				runtime: "local",
+				task: hostileTask,
+				currentState: "needs_input",
+				activeMs: 0,
+				humanWaitMs: 600_000,
+				intervals: [
+					{
+						state: hostileState,
+						start: "2026-10-29T11:50:00.000Z",
+						end: "2026-10-29T12:00:00.000Z",
+						durationMs: 600_000,
+					},
+				],
+			},
+		],
+	};
+
+	const ui = boot(
+		[session("A", false)],
+		undefined,
+		{},
+		{ timelines: { "24h": hostileReport } },
+	);
+	await settle();
+
+	ui.node("view-timeline").click();
+	await settle();
+
+	const rows = ui.node("timeline-rows");
+	expect(rows.textContent).toContain(hostileTask);
+	const bar = rows.byClass("timeline-bar")[0];
+	expect(bar?.title).toContain(hostileState);
+	expect(bar?.getAttribute("title")).toBe(bar?.title ?? null);
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(ui.script).not.toContain(forbidden);
+	}
 });
 
 test("groups agents by session/run/subagent batch and scopes Kill All to active status and token filters", async () => {

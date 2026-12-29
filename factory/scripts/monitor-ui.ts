@@ -1060,12 +1060,36 @@ button.toggle-btn.active{
 }
 .legend-swatch.state-active{background:var(--signal-live)}
 .legend-swatch.state-wait{background:var(--signal-idle)}
+.legend-swatch.state-idle{background:var(--slate);opacity:.45}
 .legend-swatch.state-finished{background:var(--muted)}
 .timeline-rows{
   display:flex;
   flex-direction:column;
   gap:10px;
 }
+.timeline-axis-row{
+  display:grid;
+  grid-template-columns:minmax(180px,260px) 1fr;
+  gap:10px;
+  align-items:end;
+}
+.timeline-axis{
+  position:relative;
+  height:18px;
+  border-bottom:1px solid var(--line);
+}
+.timeline-tick{
+  position:absolute;
+  bottom:3px;
+  transform:translateX(-50%);
+  font-family:var(--mono);
+  font-size:10.5px;
+  color:var(--slate);
+  white-space:nowrap;
+  user-select:none;
+}
+.timeline-tick-start{transform:none}
+.timeline-tick-end{transform:translateX(-100%)}
 .timeline-row{
   display:grid;
   grid-template-columns:minmax(180px,260px) 1fr;
@@ -1101,6 +1125,7 @@ button.toggle-btn.active{
 }
 .timeline-bar.state-active{background:var(--signal-live)}
 .timeline-bar.state-wait{background:var(--signal-idle)}
+.timeline-bar.state-idle{background:var(--slate);opacity:.45}
 .timeline-bar.state-finished{background:var(--muted);opacity:.75}
 @media (max-width:760px){
   .shell{padding:14px 12px 36px}
@@ -1710,10 +1735,75 @@ function renderCollisions(report) {
   radar.appendChild(list);
 }
 
+var TIMELINE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+var TIMELINE_TICK_COUNT = 5;
+
+function timelinePad2(n) {
+  return n < 10 ? "0" + n : String(n);
+}
+
+function formatTimelineTime(ms, includeDate) {
+  if (typeof ms !== "number" || !isFinite(ms)) return "";
+  var d = new Date(ms);
+  var hm = timelinePad2(d.getHours()) + ":" + timelinePad2(d.getMinutes());
+  if (!includeDate) return hm;
+  return TIMELINE_MONTHS[d.getMonth()] + " " + d.getDate() + " " + hm;
+}
+
 function timelineStateClass(st) {
   if (st === "active") return "state-active";
+  if (st === "idle") return "state-idle";
   if (st === "finished") return "state-finished";
   return "state-wait";
+}
+
+function timelineStateLabel(st) {
+  if (st === "active") return "Active";
+  if (st === "needs_input") return "Needs input";
+  if (st === "finished_unviewed") return "Finished (unviewed)";
+  if (st === "idle") return "Idle";
+  if (st === "finished") return "Finished";
+  return String(st || "Unknown");
+}
+
+function setNodeTitle(node, text) {
+  var value = String(text || "");
+  node.title = value;
+  if (typeof node.setAttribute === "function") {
+    node.setAttribute("title", value);
+  }
+}
+
+function formatTimelineSegmentTooltip(iv) {
+  var st = Date.parse(iv.start);
+  var en = Date.parse(iv.end);
+  var startLabel = isFinite(st) ? formatTimelineTime(st, true) : String(iv.start || "");
+  var endLabel = isFinite(en) ? formatTimelineTime(en, true) : String(iv.end || "");
+  var dur = formatDuration((iv.durationMs || 0) / 1000);
+  return timelineStateLabel(iv.state) + ": " + startLabel + " - " + endLabel + " (" + dur + ")";
+}
+
+function renderTimelineAxis(winStart, winEnd, win) {
+  var axisRow = el("div", "timeline-axis-row");
+  axisRow.appendChild(el("div", "timeline-axis-spacer"));
+  var axis = el("div", "timeline-axis");
+  var span = winEnd - winStart;
+  for (var i = 0; i < TIMELINE_TICK_COUNT; i++) {
+    var ratio = i / (TIMELINE_TICK_COUNT - 1);
+    var tickMs = winStart + span * ratio;
+    var includeDate = win === "7d" || i === 0 || i === TIMELINE_TICK_COUNT - 1;
+    var cls = "timeline-tick";
+    if (i === 0) cls += " timeline-tick-start";
+    else if (i === TIMELINE_TICK_COUNT - 1) cls += " timeline-tick-end";
+    var tick = el("span", cls, formatTimelineTime(tickMs, includeDate));
+    if (tick.style) {
+      tick.style.left = (ratio * 100).toFixed(2) + "%";
+    }
+    setNodeTitle(tick, formatTimelineTime(tickMs, true));
+    axis.appendChild(tick);
+  }
+  axisRow.appendChild(axis);
+  return axisRow;
 }
 
 function renderTimeline(report) {
@@ -1742,6 +1832,9 @@ function renderTimeline(report) {
   var winStart = Date.parse(report.windowStart);
   var winEnd = Date.parse(report.windowEnd);
   var span = Math.max(1, winEnd - winStart);
+  if (isFinite(winStart) && isFinite(winEnd) && winEnd > winStart) {
+    rowsBox.appendChild(renderTimelineAxis(winStart, winEnd, report.window));
+  }
 
   sessions.forEach(function (s) {
     var row = el("div", "timeline-row");
@@ -1767,7 +1860,7 @@ function renderTimeline(report) {
         bar.style.left = leftPct.toFixed(2) + "%";
         bar.style.width = widthPct.toFixed(2) + "%";
       }
-      bar.title = iv.state + " (" + formatDuration((iv.durationMs || 0) / 1000) + ")";
+      setNodeTitle(bar, formatTimelineSegmentTooltip(iv));
       track.appendChild(bar);
     });
     row.appendChild(track);
@@ -3462,6 +3555,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <div class="timeline-legend">
 <span><span class="legend-swatch state-active"></span>Active</span>
 <span><span class="legend-swatch state-wait"></span>Waiting on human</span>
+<span><span class="legend-swatch state-idle"></span>Idle</span>
 <span><span class="legend-swatch state-finished"></span>Finished</span>
 </div>
 </div>
