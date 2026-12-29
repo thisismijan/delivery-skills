@@ -100,7 +100,6 @@ export const DEFAULT_COMPACT_PRUNE_THRESHOLD = 200;
 export const HUMAN_WAIT_STATES: ReadonlySet<TimelineState> = new Set([
 	"needs_input",
 	"finished_unviewed",
-	"idle",
 ]);
 
 const NEEDS_INPUT_PATTERN =
@@ -167,7 +166,6 @@ interface SessionAccumulator {
 	runtime: SessionRuntime;
 	task: string;
 	currentState: TimelineState;
-	seen: boolean;
 	intervals: RawInterval[];
 }
 
@@ -228,7 +226,6 @@ export function buildTimelineFromSamples(
 					runtime: s.runtime,
 					task: s.task,
 					currentState: s.state,
-					seen: false,
 					intervals: [],
 				};
 				accMap.set(s.id, acc);
@@ -237,14 +234,6 @@ export function buildTimelineFromSamples(
 				acc.runtime = s.runtime;
 				acc.task = s.task;
 				acc.currentState = s.state;
-			}
-
-			if (!acc.seen) {
-				acc.seen = true;
-				const startedAtMs = Date.parse(s.startedAt);
-				if (!Number.isNaN(startedAtMs) && startedAtMs < current.atMs) {
-					appendInterval(acc.intervals, s.state, startedAtMs, current.atMs);
-				}
 			}
 
 			if (effectiveEndMs > current.atMs) {
