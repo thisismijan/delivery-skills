@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import {
 	mkdirSync,
 	mkdtempSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync,
@@ -9,9 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	type CollisionCandidateSession,
 	type CollisionGitRunner,
 	CollisionReport,
+	type GitWorktreeInfo,
 	detectFileCollisions,
+	matchSessionsToWorktree,
 	parseGitDiffNameOnly,
 	parseGitStatusPorcelain,
 	parseWorktreeListPorcelain,
@@ -19,7 +23,6 @@ import {
 	readOnlyGitEnv,
 	runReadOnlyGit,
 } from "./monitor-collisions";
-import type { AgentSession } from "./monitor-types";
 import { safeGit } from "./safe-git";
 
 const dirs: string[] = [];
@@ -40,8 +43,8 @@ function tempDir(prefix = "monitor-collisions-"): string {
 
 function makeSession(
 	id: string,
-	over: Partial<AgentSession> = {},
-): AgentSession {
+	over: Partial<CollisionCandidateSession> = {},
+): CollisionCandidateSession {
 	return {
 		id,
 		provider: "delivery",
@@ -240,11 +243,13 @@ test("detectFileCollisions assigns medium severity when only one colliding sessi
 				provider: "claude-code",
 				status: "active",
 				task: "Working on branch-a",
+				workspacePath: "/repos/app-a",
 			}),
 			makeSession("codex:2", {
 				provider: "codex-cli",
 				status: "idle",
 				task: "Paused on branch-b",
+				workspacePath: "/repos/app-b",
 			}),
 		],
 		gitRunner,
@@ -464,4 +469,411 @@ test("detectFileCollisions matches session tokens appearing after an earlier pre
 	]);
 	expect(report.collisions[0]?.sessions[0]?.branch).toBe("feat/mon-4");
 	expect(report.collisions[0]?.sessions[1]?.branch).toBe("feat/mon-40");
+});
+
+test("detectFileCollisions excludes finished and cloud sessions referencing the same repository", async () => {
+	const gitRunner: CollisionGitRunner = async (_cwd, args) => {
+		if (args[0] === "worktree") {
+			return {
+				code: 0,
+				stdout: [
+					"worktree /repos/delivery",
+					"HEAD aaa",
+					"branch refs/heads/main",
+					"",
+				].join("\n"),
+				stderr: "",
+			};
+		}
+		if (args[0] === "status") {
+			return {
+				code: 0,
+				stdout: " M factory/scripts/monitor-collisions.ts\n",
+				stderr: "",
+			};
+		}
+		return { code: 0, stdout: "", stderr: "" };
+	};
+
+	const sessions: CollisionCandidateSession[] = [
+		makeSession("claude:active-local", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			repo: "delivery",
+			workspacePath: "/repos/delivery",
+			task: "Editing delivery main",
+		}),
+		makeSession("claude:finished-local", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "finished",
+			repo: "delivery",
+			workspacePath: "/repos/delivery",
+			task: "Finished delivery main work",
+		}),
+		makeSession("cursor-cloud:active-remote", {
+			provider: "cursor-cloud",
+			runtime: "cloud",
+			status: "active",
+			repo: "delivery",
+			workspacePath: "/repos/delivery",
+			task: "Remote cloud agent on delivery main",
+			currentActivity: "Working on delivery main",
+		}),
+		makeSession("cursor-cloud:finished-remote", {
+			provider: "cursor-cloud",
+			runtime: "cloud",
+			status: "finished",
+			repo: "delivery",
+			task: "Finished remote agent on delivery",
+		}),
+	];
+
+	const report = await detectFileCollisions({
+		repoRoot: "/repos/delivery",
+		sessions,
+		sessionHints: {
+			"claude:finished-local": {
+				repo: "/repos/delivery",
+				worktree: "/repos/delivery",
+				files: ["factory/scripts/monitor-collisions.ts"],
+			},
+			"cursor-cloud:active-remote": {
+				repo: "/repos/delivery",
+				worktree: "/repos/delivery",
+				files: ["factory/scripts/monitor-collisions.ts"],
+			},
+		},
+		gitRunner,
+		now: NOW,
+	});
+
+	expect(CollisionReport.safeParse(report).success).toBe(true);
+	expect(report.warnings).toEqual([]);
+	expect(report.collisions).toEqual([]);
+});
+
+test("detectFileCollisions reports collision when two active non-cloud sessions resolve to the same dirty local worktree", async () => {
+	const gitRunner: CollisionGitRunner = async (_cwd, args) => {
+		if (args[0] === "worktree") {
+			return {
+				code: 0,
+				stdout: [
+					"worktree /repos/delivery",
+					"HEAD aaa",
+					"branch refs/heads/feat/mux-2",
+					"",
+				].join("\n"),
+				stderr: "",
+			};
+		}
+		if (args[0] === "status") {
+			return {
+				code: 0,
+				stdout:
+					" M factory/scripts/monitor-collisions.ts\n?? factory/scripts/new-helper.ts\n",
+				stderr: "",
+			};
+		}
+		return { code: 0, stdout: "", stderr: "" };
+	};
+
+	const sessions: CollisionCandidateSession[] = [
+		makeSession("cursor-ide:composer-1", {
+			provider: "cursor-ide",
+			runtime: "ide",
+			status: "active",
+			workspacePath: "/repos/delivery/",
+			task: "Refactor collision radar",
+		}),
+		makeSession("claude-code:session-2", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			task: "Write collision tests",
+		}),
+	];
+
+	const report = await detectFileCollisions({
+		repoRoot: "/repos/delivery",
+		sessions,
+		sessionHints: {
+			"claude-code:session-2": {
+				worktree: "/repos/other/../delivery",
+			},
+		},
+		gitRunner,
+		now: NOW,
+	});
+
+	expect(CollisionReport.safeParse(report).success).toBe(true);
+	expect(report.warnings).toEqual([]);
+	expect(report.collisions).toHaveLength(2);
+	expect(report.collisions.map((c) => c.path)).toEqual([
+		"factory/scripts/monitor-collisions.ts",
+		"factory/scripts/new-helper.ts",
+	]);
+	for (const collision of report.collisions) {
+		expect(collision.repo).toBe("delivery");
+		expect(collision.severity).toBe("high");
+		expect(collision.sessions.map((s) => s.id)).toEqual([
+			"claude-code:session-2",
+			"cursor-ide:composer-1",
+		]);
+		expect(
+			collision.sessions.every((s) => s.worktree === "/repos/delivery"),
+		).toBe(true);
+	}
+});
+
+test("matchSessionsToWorktree maps sessions strictly to their resolved local worktree despite cross-worktree task text", () => {
+	const wtAlpha: GitWorktreeInfo = {
+		path: "/repos/worktree-alpha",
+		head: "111",
+		branch: "feat/alpha",
+		bare: false,
+		prunable: false,
+	};
+	const wtBeta: GitWorktreeInfo = {
+		path: "/repos/worktree-beta",
+		head: "222",
+		branch: "feat/beta",
+		bare: false,
+		prunable: false,
+	};
+
+	const sessions: CollisionCandidateSession[] = [
+		makeSession("local:alpha", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			workspacePath: "/repos/worktree-alpha",
+			task: "Compare worktree-beta and feat/beta against local changes",
+			currentActivity: "Inspecting worktree-beta",
+		}),
+		makeSession("local:beta", {
+			provider: "codex-cli",
+			runtime: "local",
+			status: "active",
+			workspacePath: "/repos/worktree-beta",
+			task: "Port fix from worktree-alpha and feat/alpha",
+			currentActivity: "Reading worktree-alpha",
+		}),
+		makeSession("local:no-path", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			repo: "worktree-alpha",
+			task: "Mentioning worktree-alpha and feat/alpha without a local path",
+			currentActivity: "Talking about worktree-beta and feat/beta",
+		}),
+		makeSession("cloud:alpha", {
+			provider: "cursor-cloud",
+			runtime: "cloud",
+			status: "active",
+			workspacePath: "/repos/worktree-alpha",
+			task: "Cloud run in worktree-alpha",
+		}),
+		makeSession("local:finished-alpha", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "finished",
+			workspacePath: "/repos/worktree-alpha",
+			task: "Finished run in worktree-alpha",
+		}),
+	];
+
+	const alphaMatches = matchSessionsToWorktree(wtAlpha, sessions);
+	expect(alphaMatches.map((p) => p.session.id)).toEqual(["local:alpha"]);
+	expect(alphaMatches[0]?.session.worktree).toBe("/repos/worktree-alpha");
+
+	const betaMatches = matchSessionsToWorktree(wtBeta, sessions);
+	expect(betaMatches.map((p) => p.session.id)).toEqual(["local:beta"]);
+	expect(betaMatches[0]?.session.worktree).toBe("/repos/worktree-beta");
+});
+
+test("matchSessionsToWorktree rejects symlinks, bare repo names, and nested worktree leakage while normalizing realpaths", () => {
+	const root = tempDir("match-strict-");
+	const mainCheckout = join(root, "delivery");
+	const nestedWorktree = join(mainCheckout, ".delivery", "worktrees", "mux-2");
+	const symlinkToMain = join(root, "delivery-symlink");
+	mkdirSync(nestedWorktree, { recursive: true });
+	symlinkSync(mainCheckout, symlinkToMain);
+
+	const mainWt: GitWorktreeInfo = {
+		path: mainCheckout,
+		branch: "main",
+		bare: false,
+		prunable: false,
+	};
+	const nestedWt: GitWorktreeInfo = {
+		path: nestedWorktree,
+		branch: "feat/mux-2",
+		bare: false,
+		prunable: false,
+	};
+	const symlinkWt: GitWorktreeInfo = {
+		path: symlinkToMain,
+		branch: "main",
+		bare: false,
+		prunable: false,
+	};
+
+	const sessions: CollisionCandidateSession[] = [
+		makeSession("local:main", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			workspacePath: mainCheckout,
+		}),
+		makeSession("local:nested", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			workspacePath: nestedWorktree,
+		}),
+		makeSession("local:symlink-session", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			workspacePath: symlinkToMain,
+		}),
+		makeSession("local:bare-repo-name", {
+			provider: "claude-code",
+			runtime: "local",
+			status: "active",
+			workspacePath: "delivery",
+			repo: "delivery",
+		}),
+	];
+
+	expect(
+		matchSessionsToWorktree(mainWt, sessions).map((p) => p.session.id),
+	).toEqual(["local:main"]);
+	expect(
+		matchSessionsToWorktree(nestedWt, sessions).map((p) => p.session.id),
+	).toEqual(["local:nested"]);
+	expect(matchSessionsToWorktree(symlinkWt, sessions)).toEqual([]);
+	expect(
+		matchSessionsToWorktree(mainWt, [
+			makeSession("cloud:only", {
+				provider: "cursor-cloud",
+				runtime: "cloud",
+				status: "active",
+				workspacePath: mainCheckout,
+			}),
+			makeSession("finished:only", {
+				provider: "claude-code",
+				runtime: "local",
+				status: "finished",
+				workspacePath: mainCheckout,
+			}),
+		]),
+	).toEqual([]);
+});
+
+test("detectFileCollisions normalizes real git worktree paths while rejecting symlinks, cloud, and finished sessions", async () => {
+	const root = tempDir("real-active-local-");
+	const repo = join(root, "delivery");
+	const repoLink = join(root, "delivery-link");
+	mkdirSync(repo, { recursive: true });
+	symlinkSync(repo, repoLink);
+
+	const run = (cwd: string, args: string[]) => {
+		const res = safeGit(cwd, args);
+		if (res.code !== 0) {
+			throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+		}
+	};
+
+	run(repo, ["init", "-b", "main"]);
+	run(repo, ["config", "user.email", "test@example.com"]);
+	run(repo, ["config", "user.name", "Test"]);
+	writeFileSync(join(repo, "app.ts"), "export const a = 1;\n");
+	run(repo, ["add", "."]);
+	run(repo, ["commit", "-m", "init"]);
+	writeFileSync(join(repo, "app.ts"), "export const a = 2;\n");
+
+	const realRepo = realpathSync(repo);
+
+	// 1 active local session + finished + cloud + symlinked session => zero collisions
+	const singleReport = await detectFileCollisions({
+		repoRoot: repo,
+		sessions: [
+			makeSession("local:one", {
+				provider: "claude-code",
+				runtime: "local",
+				status: "active",
+				repo: "delivery",
+				workspacePath: repo,
+			}),
+			makeSession("local:symlink", {
+				provider: "codex-cli",
+				runtime: "local",
+				status: "active",
+				repo: "delivery",
+				workspacePath: repoLink,
+			}),
+			makeSession("local:done", {
+				provider: "claude-code",
+				runtime: "local",
+				status: "finished",
+				repo: "delivery",
+				workspacePath: realRepo,
+			}),
+			makeSession("cloud:remote", {
+				provider: "cursor-cloud",
+				runtime: "cloud",
+				status: "active",
+				repo: "delivery",
+				workspacePath: realRepo,
+			}),
+		],
+		now: NOW,
+	});
+	expect(singleReport.warnings).toEqual([]);
+	expect(singleReport.collisions).toEqual([]);
+
+	// 2 active non-cloud sessions (raw tmpdir path + realpath hint) => 1 high-severity collision
+	const pairReport = await detectFileCollisions({
+		repoRoot: repo,
+		sessions: [
+			makeSession("local:one", {
+				provider: "claude-code",
+				runtime: "local",
+				status: "active",
+				workspacePath: repo,
+			}),
+			makeSession("ide:two", {
+				provider: "cursor-ide",
+				runtime: "ide",
+				status: "active",
+			}),
+			makeSession("cloud:remote", {
+				provider: "cursor-cloud",
+				runtime: "cloud",
+				status: "active",
+				workspacePath: realRepo,
+			}),
+			makeSession("local:done", {
+				provider: "claude-code",
+				runtime: "local",
+				status: "finished",
+				workspacePath: realRepo,
+			}),
+		],
+		sessionHints: {
+			"ide:two": { worktree: realRepo },
+		},
+		now: NOW,
+	});
+	expect(pairReport.warnings).toEqual([]);
+	expect(pairReport.collisions).toHaveLength(1);
+	expect(pairReport.collisions[0]?.path).toBe("app.ts");
+	expect(pairReport.collisions[0]?.severity).toBe("high");
+	expect(pairReport.collisions[0]?.sessions.map((s) => s.id)).toEqual([
+		"ide:two",
+		"local:one",
+	]);
 });
