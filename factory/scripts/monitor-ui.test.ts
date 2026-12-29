@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { CollisionReport } from "./monitor-collisions";
 import type { TimelineReport } from "./monitor-timeline";
 import type { AgentSession } from "./monitor-types";
-import { renderMonitorHtml } from "./monitor-ui";
+import { formatCompactTokens, renderMonitorHtml } from "./monitor-ui";
 
 class FakeNode {
 	children: FakeNode[] = [];
@@ -102,6 +102,7 @@ function boot(
 		| {
 				collisions?: CollisionReport;
 				timelines?: Partial<Record<"24h" | "7d", TimelineReport>>;
+				monthlyTokens?: unknown;
 				costSummary?: unknown;
 				guardrails?: unknown;
 				guardrailsConfig?: unknown;
@@ -223,6 +224,9 @@ function boot(
 				generatedAt: "2026-10-29T12:00:00.000Z",
 				providers,
 				sessions: responseSessions,
+				...(extra.monthlyTokens === undefined
+					? {}
+					: { monthlyTokens: extra.monthlyTokens }),
 				...(extra.costSummary === undefined
 					? {}
 					: { costSummary: extra.costSummary }),
@@ -3380,4 +3384,406 @@ test("provider-strip renders hostile provider names and status messages strictly
 	]) {
 		expect(ui.script).not.toContain(forbidden);
 	}
+});
+
+test("formatCompactTokens formats <1K, K, M, B, non-finite/negative values, and boundary rollovers deterministically", () => {
+	expect(formatCompactTokens(Number.NaN)).toBe("0");
+	expect(formatCompactTokens(Number.POSITIVE_INFINITY)).toBe("0");
+	expect(formatCompactTokens(Number.NEGATIVE_INFINITY)).toBe("0");
+	expect(formatCompactTokens(-5000)).toBe("0");
+	expect(formatCompactTokens(0)).toBe("0");
+	expect(formatCompactTokens(1)).toBe("1");
+	expect(formatCompactTokens(420)).toBe("420");
+	expect(formatCompactTokens(999)).toBe("999");
+
+	expect(formatCompactTokens(1_000)).toBe("1.00K");
+	expect(formatCompactTokens(1_250)).toBe("1.25K");
+	expect(formatCompactTokens(9_994)).toBe("9.99K");
+	expect(formatCompactTokens(9_995)).toBe("10.0K");
+	expect(formatCompactTokens(12_300)).toBe("12.3K");
+	expect(formatCompactTokens(99_949)).toBe("99.9K");
+	expect(formatCompactTokens(99_950)).toBe("100K");
+	expect(formatCompactTokens(850_000)).toBe("850K");
+	expect(formatCompactTokens(999_499)).toBe("999K");
+	expect(formatCompactTokens(999_500)).toBe("1.00M");
+	expect(formatCompactTokens(999_999)).toBe("1.00M");
+
+	expect(formatCompactTokens(1_000_000)).toBe("1.00M");
+	expect(formatCompactTokens(42_300_000)).toBe("42.3M");
+	expect(formatCompactTokens(850_000_000)).toBe("850M");
+	expect(formatCompactTokens(999_499_999)).toBe("999M");
+	expect(formatCompactTokens(999_500_000)).toBe("1.00B");
+	expect(formatCompactTokens(999_999_999)).toBe("1.00B");
+
+	expect(formatCompactTokens(1_000_000_000)).toBe("1.00B");
+	expect(formatCompactTokens(1_790_000_000)).toBe("1.79B");
+	expect(formatCompactTokens(1_790_123_456)).toBe("1.79B");
+	expect(formatCompactTokens(12_345_678_900)).toBe("12.3B");
+});
+
+test("#kpi-tokens displays compact notation and stores exact locale-formatted integer count on title for both monthly and aggregate snapshots", async () => {
+	const billionAgg = boot([
+		session("agg-1", false, {
+			tokens: { available: true, totalTokens: 1_790_000_000 },
+		}),
+	]);
+	await settle();
+	expect(billionAgg.node("kpi-tokens").textContent).toBe("1.79B");
+	expect(billionAgg.node("kpi-tokens").title).toContain("1,790,000,000");
+	expect(billionAgg.node("kpi-tokens").getAttribute("title")).toContain(
+		"1,790,000,000",
+	);
+
+	const rolloverMonthly = boot(
+		[session("m-1", false)],
+		undefined,
+		{},
+		{
+			monthlyTokens: {
+				month: "2026-10",
+				monthLabel: "Oct 2026",
+				totalTokens: 999_999_999,
+				byProvider: [
+					{
+						provider: "claude-code",
+						totalTokens: 999_999_999,
+						sessionCount: 4,
+					},
+				],
+			},
+		},
+	);
+	await settle();
+	expect(rolloverMonthly.node("kpi-tokens").textContent).toBe("1.00B");
+	expect(rolloverMonthly.node("kpi-tokens").title).toContain("999,999,999");
+	expect(rolloverMonthly.node("kpi-tokens").getAttribute("title")).toContain(
+		"999,999,999",
+	);
+
+	const smallAgg = boot([
+		session("small-1", false, {
+			tokens: { available: true, totalTokens: 850_000 },
+		}),
+	]);
+	await settle();
+	expect(smallAgg.node("kpi-tokens").textContent).toBe("850K");
+	expect(smallAgg.node("kpi-tokens").title).toContain("850,000");
+});
+
+function bootPopoverEnv(options: {
+	snapshots: Array<{
+		sessions: AgentSession[];
+		costSummary?: unknown;
+		monthlyTokens?: unknown;
+	}>;
+}) {
+	const html = renderMonitorHtml("deadbeef");
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const n = new FakeNode("div");
+		if (
+			id === "collision-radar" ||
+			id === "timeline-panel" ||
+			id === "confirm-dialog" ||
+			id === "guardrails-dialog"
+		) {
+			n.hidden = true;
+		}
+		nodes.set(id, n);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	nodes.get("filter-repo")?.appendChild(new FakeNode("option"));
+
+	const docListeners: Record<string, ((event: unknown) => void)[]> = {};
+	const fakeDocument = {
+		title: "Delivery Mission Control",
+		activeElement: null as FakeNode | null,
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+		createElementNS: (_ns: string, tag: string) => new FakeNode(tag),
+		addEventListener: (name: string, fn: (event: unknown) => void) => {
+			docListeners[name] = [...(docListeners[name] ?? []), fn];
+		},
+	};
+
+	let pollIndex = 0;
+	const fakeFetch = async (url: string) => {
+		if (url.startsWith("/api/runs")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					runs: [],
+					unreadable: [],
+					summary: {
+						totalRuns: 0,
+						activeRuns: 0,
+						waitingRuns: 0,
+						pausedRuns: 0,
+						completedRuns: 0,
+						pendingInboxCount: 0,
+					},
+				}),
+			};
+		}
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		const snap = options.snapshots[
+			Math.min(pollIndex, options.snapshots.length - 1)
+		] ?? {
+			sessions: [],
+		};
+		pollIndex += 1;
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{
+						provider: "delivery",
+						mode: "available",
+						sessionCount: snap.sessions.length,
+					},
+				],
+				sessions: snap.sessions,
+				...(snap.costSummary === undefined
+					? {}
+					: { costSummary: snap.costSummary }),
+				...(snap.monthlyTokens === undefined
+					? {}
+					: { monthlyTokens: snap.monthlyTokens }),
+			}),
+		};
+	};
+
+	new Function("document", "fetch", "setTimeout", "clearTimeout", script)(
+		fakeDocument,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+	);
+
+	const dispatchDocClick = (target: unknown) => {
+		for (const fn of docListeners.click ?? []) fn({ target });
+	};
+	const dispatchKey = (
+		key: string,
+		target: Record<string, unknown> = { tagName: "BODY" },
+	) => {
+		let prevented = false;
+		for (const fn of docListeners.keydown ?? []) {
+			fn({
+				key,
+				target,
+				preventDefault: () => {
+					prevented = true;
+				},
+			});
+		}
+		return prevented;
+	};
+
+	return {
+		html,
+		script,
+		node: (id: string) => nodes.get(id) as FakeNode,
+		dispatchDocClick,
+		dispatchKey,
+	};
+}
+
+test("#kpi-monthly-usd toggles a textContent-only provider breakdown popover with empty-state and live poll refresh", async () => {
+	const hostileNote = '<img src=x onerror="alert(1)"> blended rate';
+	const populatedCostSummary = {
+		month: "2026-10",
+		monthlyUsd: 57.75,
+		activeTokensPerMinute: 1200,
+		spinningCount: 0,
+		measuredSessions: 5,
+		unmeasuredSessions: 5,
+		byProvider: [
+			{
+				provider: "claude-code",
+				monthlyUsd: 42.5,
+				totalTokens: 1_790_000_000,
+				sessionCount: 4,
+				measuredSessions: 3,
+				unmeasuredSessions: 1,
+				pricingNote: hostileNote,
+			},
+			{
+				provider: "cursor-ide",
+				monthlyUsd: 15.25,
+				totalTokens: 42_300_000,
+				sessionCount: 6,
+				measuredSessions: 2,
+				unmeasuredSessions: 4,
+				pricingNote: "Cursor IDE default blended baseline",
+			},
+		],
+	};
+
+	const env = bootPopoverEnv({
+		snapshots: [
+			{ sessions: [session("A", true)] },
+			{
+				sessions: [session("A", true)],
+				costSummary: populatedCostSummary,
+			},
+		],
+	});
+	await settle();
+
+	const trigger = env.node("kpi-monthly-usd");
+	const popover = env.node("monthly-usd-popover");
+
+	// Hidden by default and accessible attributes present
+	expect(popover.hidden).toBe(true);
+	expect(trigger.getAttribute("aria-expanded")).toBe("false");
+	expect(env.html).toContain('aria-controls="monthly-usd-popover"');
+
+	// Clicking trigger with missing costSummary opens popover with clear empty-state line
+	trigger.click();
+	expect(popover.hidden).toBe(false);
+	expect(trigger.getAttribute("aria-expanded")).toBe("true");
+	expect(popover.byClass("usd-popover-empty")).toHaveLength(1);
+	expect(popover.textContent).toMatch(/no monthly provider cost data/i);
+
+	// Background poll arrives while open -> popover stays open and refreshes content smoothly
+	env.node("refresh").click();
+	await settle();
+	expect(popover.hidden).toBe(false);
+	expect(trigger.getAttribute("aria-expanded")).toBe("true");
+	expect(trigger.textContent).toBe("$57.75");
+
+	const text = popover.textContent;
+	expect(text).toContain("2026-10");
+	expect(text).toContain("$57.75");
+	expect(text).toContain("claude-code");
+	expect(text).toContain("$42.50");
+	expect(text).toContain("1.79B");
+	expect(text).toContain("3 measured");
+	expect(text).toContain("1 unmeasured");
+	expect(text).toContain(hostileNote);
+
+	expect(text).toContain("cursor-ide");
+	expect(text).toContain("$15.25");
+	expect(text).toContain("42.3M");
+	expect(text).toContain("2 measured");
+	expect(text).toContain("4 unmeasured");
+	expect(text).toContain("Cursor IDE default blended baseline");
+
+	const tokenNodes = popover.byClass("usd-popover-tokens");
+	expect(tokenNodes).toHaveLength(2);
+	expect(tokenNodes[0]?.title).toContain("1,790,000,000");
+	expect(tokenNodes[0]?.getAttribute("title")).toContain("1,790,000,000");
+	expect(tokenNodes[1]?.title).toContain("42,300,000");
+	expect(tokenNodes[1]?.getAttribute("title")).toContain("42,300,000");
+
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(env.script).not.toContain(forbidden);
+	}
+});
+
+test("Monthly USD popover dismisses on toggle click, outside click, and Escape without altering filters, active tab, or open modals", async () => {
+	const env = bootPopoverEnv({
+		snapshots: [
+			{
+				sessions: [
+					session("s-active", true, { status: "active" }),
+					session("s-finished", false, { status: "finished" }),
+				],
+				costSummary: {
+					month: "2026-10",
+					monthlyUsd: 12.0,
+					activeTokensPerMinute: null,
+					spinningCount: 0,
+					measuredSessions: 1,
+					unmeasuredSessions: 1,
+					byProvider: [
+						{
+							provider: "delivery",
+							monthlyUsd: 12.0,
+							totalTokens: 2_000_000,
+							sessionCount: 2,
+							measuredSessions: 1,
+							unmeasuredSessions: 1,
+							pricingNote: "Delivery baseline",
+						},
+					],
+				},
+			},
+		],
+	});
+	await settle();
+
+	const trigger = env.node("kpi-monthly-usd");
+	const popover = env.node("monthly-usd-popover");
+
+	// Apply Active status filter and verify only 1 session visible
+	env.node("status-active").click();
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+
+	// 1. Toggle open then toggle closed by clicking #kpi-monthly-usd again
+	trigger.click();
+	env.dispatchDocClick(trigger);
+	expect(popover.hidden).toBe(false);
+	trigger.click();
+	env.dispatchDocClick(trigger);
+	expect(popover.hidden).toBe(true);
+	expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+	// 2. Clicking inside the popover keeps it open; clicking outside closes it without altering filters
+	trigger.click();
+	expect(popover.hidden).toBe(false);
+	const insideNode = popover.byClass("usd-popover-row")[0] ?? popover;
+	env.dispatchDocClick(insideNode);
+	expect(popover.hidden).toBe(false);
+
+	env.dispatchDocClick(env.node("cards"));
+	expect(popover.hidden).toBe(true);
+	expect(trigger.getAttribute("aria-expanded")).toBe("false");
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+
+	// 3. Switch to Runs tab, open popover, press Escape -> closes popover without altering active tab or filters
+	env.node("tab-runs").click();
+	await settle();
+	expect(env.node("panel-runs").hidden).toBe(false);
+	expect(env.node("panel-sessions").hidden).toBe(true);
+
+	trigger.click();
+	expect(popover.hidden).toBe(false);
+	const prevented = env.dispatchKey("Escape");
+	expect(prevented).toBe(true);
+	expect(popover.hidden).toBe(true);
+	expect(trigger.getAttribute("aria-expanded")).toBe("false");
+	expect(env.node("panel-runs").hidden).toBe(false);
+	expect(env.node("panel-sessions").hidden).toBe(true);
+
+	// 4. Switch back to Sessions tab, open confirm-dialog, verify Escape does not hijack the open modal
+	env.node("tab-sessions").click();
+	expect(env.node("kpi-sessions").textContent).toBe("1");
+	env.node("cards").byClass("kill-btn")[0]?.click();
+	expect(env.node("confirm-dialog").hidden).toBe(false);
+	const preventedDuringModal = env.dispatchKey("Escape");
+	expect(preventedDuringModal).toBe(false);
+	expect(env.node("confirm-dialog").hidden).toBe(false);
 });
