@@ -30,10 +30,8 @@ list_dirs() {
   printf '%s' "${names[*]}"
 }
 
-usage() {
-  local dest="${1:-stderr}"
-  local message
-  message="$(cat <<EOF
+print_usage() {
+  cat <<EOF
 usage: $0 [--target <adapter>:<skills-dir>]... [--provider <name>]... [--dry-run]
        --help
 
@@ -64,12 +62,15 @@ recorded in its current runtime-manifest.json.
 adapters: $(list_dirs "$adapters_root")
 providers: $(list_dirs "$providers_root")
 EOF
-)"
+}
+
+usage() {
+  local dest="${1:-stderr}"
   if [[ "$dest" == "stdout" ]]; then
-    echo "$message"
+    print_usage
     exit 0
   fi
-  echo "$message" >&2
+  print_usage >&2
   exit 2
 }
 

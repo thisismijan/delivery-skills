@@ -61,6 +61,7 @@ async function runSync(
 		}
 	}
 	mergedEnv.DELIVERY_INSTALL_SKIP_BUN = "1";
+	mergedEnv.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0";
 	// The store default lies outside HOME and a Cloud Agent VM has a real store
 	// there, so isolate every non-CLI discovery root unless a test overrides it.
 	const home = env.HOME ?? join(tmpdir(), "delivery-sync-hosts-no-home");
