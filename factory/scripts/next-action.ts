@@ -421,6 +421,13 @@ function selectForEntry(
 		return { kind: "run", verb: "debug", singleStep: true };
 	}
 
+	if (entry.kind === "explicit-verb" && entry.verb === "research") {
+		if (entry.rest.trim() === "") {
+			return stopped("Research requires an idea or ask to evaluate.");
+		}
+		return { kind: "run", verb: "research", singleStep: true };
+	}
+
 	if (entry.kind === "explicit-verb" && entry.verb === "quick") {
 		if (entry.rest.trim() === "") {
 			return stopped("Quick requires a task description.");

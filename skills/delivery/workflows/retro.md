@@ -318,14 +318,19 @@ sources for every key in scope:
 
 A **candidate** is a durable edge-case ruling or operational fact that the
 repository's documentation does not yet reflect. Check `openspec/specs/`, the
-ADRs, and the runbooks before listing one, and skip any that are already
-recorded. A ruling that applied to one ticket only is not durable.
+ADRs, the runbooks, and any present `.agents/skills/{design-principles,project-goals}/SKILL.md`
+before listing one, and skip any that are already recorded. A ruling that
+applied to one ticket only is not durable. Also check whether a recurring
+mistake class or repeated human correction warrants a 1-line patch proposal to
+`.agents/skills/design-principles/SKILL.md` (invariants, anti-patterns, or
+30-day pruning) or `.agents/skills/project-goals/SKILL.md` (subsystem scorecard
+or zero-regression bar).
 
 List each candidate with:
 
 - its source link: the `decisions.md` entry or the ledger Approvals line;
 - the ruling or fact, in one sentence;
-- the suggested durable target: `openspec/specs/`, an ADR, or a runbook.
+- the suggested durable target: `openspec/specs/`, an ADR, a runbook, or `.agents/skills/{design-principles,project-goals}/SKILL.md`.
 
 When no candidates exist, report that no SOP or spec sync candidates were found.
 Say so plainly and do not invent one. A source that cannot be read is recorded

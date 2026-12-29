@@ -41,6 +41,7 @@ export const STEP_GATE_BUDGET_PAUSE_EXIT_CODE = 3;
 const NO_MODEL_STAGES = new Set([
 	"init",
 	"debug",
+	"research",
 	"archive",
 	"improve-apply",
 	"improve-rollback",

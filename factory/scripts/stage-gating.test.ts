@@ -477,4 +477,20 @@ describe("host profiles in stage gating", () => {
 			allowed: true,
 		});
 	});
+
+	test("research is read-only without mutation.guard", () => {
+		expect(READ_ONLY_STAGES.has("research")).toBe(true);
+		expect(MUTATING_STAGES.has("research")).toBe(false);
+		expect(canStartStage({ stage: "research", runtime: unenforced })).toEqual({
+			allowed: true,
+		});
+		expect(canStartStage({ stage: "research", runtime: empty })).toEqual({
+			allowed: true,
+		});
+		expect(
+			canStartStage({ stage: "research", runtime: declaredReadOnly() }),
+		).toEqual({
+			allowed: true,
+		});
+	});
 });
