@@ -59,6 +59,7 @@ export const AgentSession = z.object({
 	runtime: SessionRuntime,
 	status: SessionStatus,
 	startedAt: z.string(),
+	lastActiveAt: z.string().optional(),
 	durationSeconds: z.number(),
 	task: z.string(),
 	currentActivity: z.string(),

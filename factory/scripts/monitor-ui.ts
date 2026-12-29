@@ -2024,6 +2024,21 @@ function formatDuration(seconds) {
   return h > 0 ? h + "h " + m + "m" : m + "m " + (s % 60) + "s";
 }
 
+function formatRecency(lastActiveAt, nowMs) {
+  if (typeof lastActiveAt !== "string" || lastActiveAt.trim() === "") return null;
+  var ts = Date.parse(lastActiveAt);
+  if (!isFinite(ts)) return null;
+  var refMs = typeof nowMs === "number" && isFinite(nowMs) ? nowMs : Date.now();
+  var diffSec = Math.max(0, Math.floor((refMs - ts) / 1000));
+  if (diffSec < 60) return "active just now";
+  var m = Math.floor(diffSec / 60);
+  if (m < 60) return "active " + m + "m ago";
+  var h = Math.floor(diffSec / 3600);
+  if (h < 24) return "active " + h + "h ago";
+  var d = Math.floor(diffSec / 86400);
+  return "active " + d + "d ago";
+}
+
 function formatTokens(n) {
   return n.toLocaleString("en-US");
 }
@@ -2797,7 +2812,22 @@ function renderCard(s) {
   if (s.cost && typeof s.cost.tokensPerMinute === "number" && s.cost.tokensPerMinute > 0) {
     right.appendChild(tag(formatTokens(Math.round(s.cost.tokensPerMinute)) + " tok/min", "burn-rate", "Live burn rate"));
   }
-  right.appendChild(el("span", "duration", formatDuration(s.durationSeconds)));
+  var durationText = formatDuration(s.durationSeconds);
+  var snapshotRefMs = state.snapshot && state.snapshot.generatedAt
+    ? Date.parse(state.snapshot.generatedAt)
+    : NaN;
+  var recencyText = formatRecency(
+    s.lastActiveAt,
+    isFinite(snapshotRefMs) ? snapshotRefMs : Date.now()
+  );
+  var durationEl = el("span", "duration", recencyText || durationText);
+  if (recencyText) {
+    setNodeTitle(
+      durationEl,
+      "Total duration since start: " + durationText + " (started " + s.startedAt + ", last active " + s.lastActiveAt + ")"
+    );
+  }
+  right.appendChild(durationEl);
 
   if (att && att.state === "finished_unviewed") {
     var viewedBtn = el("button", "view-btn", "Mark viewed");
