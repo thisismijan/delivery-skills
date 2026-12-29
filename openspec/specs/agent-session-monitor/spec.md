@@ -58,12 +58,12 @@ The monitor SHALL read `.delivery/` worker sessions from the resolved state root
 - **THEN** no file under `.delivery/runs/`, `.delivery/workers/`, or `.delivery/packets/` is created, modified, or deleted
 
 ### Requirement: Localhost-only HTTP server and compact dashboard UI
-The monitor SHALL serve a JSON snapshot API (`GET /api/sessions`) and a compact dark HTML dashboard (`GET /`) bound strictly to `127.0.0.1`, enforcing loopback `Host` header validation to block DNS rebinding, supporting filtering by provider, runtime, and delivery run, showing capability badges (`canKill`, `hasTokens`, `hasLiveActivity`), showing token usage or `Unavailable`, and displaying non-blocking provider status notices.
+The monitor SHALL serve a JSON snapshot API (`GET /api/sessions`) and a compact HTML dashboard (`GET /`) bound strictly to `127.0.0.1`, enforcing loopback `Host` header validation to block DNS rebinding, supporting filtering by provider, runtime, and delivery run, placing the `Cards | Timeline` view switch (`#view-cards`, `#view-timeline`) inside `#panel-sessions` rather than the top header bar, rendering clean session cards without raw camelCase `.cap` capability badges (`canKill`, `hasTokens`, `hasLiveActivity`) while surfacing killability via the `Kill` button state/tooltip and token usage or `Unavailable` via the token tag, and displaying non-blocking provider status notices alongside clickable `.provider-chip` filter pills (`<button type="button">` with `aria-pressed`, active visual styling synced with `#filter-provider`, and plain-text `title` tooltips summarizing provider mode and status details) in `#provider-strip`.
 
 #### Scenario: Operator loads dashboard and JSON snapshot on 127.0.0.1
 - **GIVEN** the monitor server is started on `127.0.0.1` against a repository state root with delivery workers
 - **WHEN** an HTTP client requests `GET /` and `GET /api/sessions` with a loopback `Host` header
-- **THEN** `GET /` returns HTML containing the dashboard layout, filter controls, capability badges, and strict CSP headers, and `GET /api/sessions` returns valid JSON matching the normalized snapshot schema
+- **THEN** `GET /` returns HTML containing the dashboard layout, filter controls, `#panel-sessions`-scoped `Cards | Timeline` controls, clickable `#provider-strip` pills, no raw `.cap` capability chips (`canKill`, `hasTokens`, `hasLiveActivity`), and strict CSP headers, and `GET /api/sessions` returns valid JSON matching the normalized snapshot schema
 
 #### Scenario: Query filtering narrows API session rows without dropping provider status
 - **GIVEN** normalized sessions exist across multiple providers or delivery runs
