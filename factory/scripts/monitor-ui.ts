@@ -1899,13 +1899,91 @@ function isEditableTarget(target) {
   return false;
 }
 
-function isModalDialogOpen() {
+var KEYBOARD_SHORTCUTS = [
+  { key: "j", desc: "Focus next session card" },
+  { key: "k", desc: "Focus previous session card" },
+  { key: "v", desc: "Mark focused session as viewed" },
+  { key: "o", desc: "Focus follow-up input or open MR on focused session" },
+  { key: "/", desc: "Focus session search input" },
+  { key: "p", desc: "Toggle Peek panel on focused session" },
+  { key: "Escape", desc: "Close topmost overlay, or clear and blur search" },
+  { key: "?", desc: "Toggle keyboard shortcuts cheatsheet" }
+];
+
+function isConfirmDialogOpen() {
   var confirmDlg = $("confirm-dialog");
+  return Boolean(state.dialogOpen || (confirmDlg && !confirmDlg.hidden));
+}
+
+function isGuardrailsDialogOpen() {
   var guardrailsDlg = $("guardrails-dialog");
+  return Boolean(guardrailsDlg && !guardrailsDlg.hidden && guardrailsDlg.firstChild);
+}
+
+function isShortcutsDialogOpen() {
+  var shortcutsDlg = $("shortcuts-dialog");
+  return Boolean(shortcutsDlg && !shortcutsDlg.hidden && shortcutsDlg.firstChild);
+}
+
+function isVerdictDrawerOpen() {
+  var drawer = $("verdict-drawer");
+  return Boolean(drawer && !drawer.hidden);
+}
+
+function isVisiblePeekOpen() {
+  if (state.activeTab !== "sessions" || !state.peekId) return false;
+  var visible = visibleSessions();
+  for (var i = 0; i < visible.length; i++) {
+    if (visible[i].id === state.peekId) return true;
+  }
+  return false;
+}
+
+function closeShortcutsDialog() {
+  var dlg = $("shortcuts-dialog");
+  if (!dlg) return;
+  dlg.hidden = true;
+  dlg.replaceChildren();
+}
+
+function openShortcutsDialog() {
+  var dlg = $("shortcuts-dialog");
+  if (!dlg) return;
+  if (!dlg._backdropWired) {
+    dlg._backdropWired = true;
+    dlg.addEventListener("click", function (ev) {
+      if (ev && ev.target === dlg) closeShortcutsDialog();
+    });
+  }
+  var box = el("div", "dialog");
+  box.appendChild(el("h2", "", "Keyboard shortcuts"));
+  var list = el("div", "shortcut-list");
+  list.style.display = "flex";
+  list.style.flexDirection = "column";
+  list.style.gap = "8px";
+  KEYBOARD_SHORTCUTS.forEach(function (item) {
+    var row = el("div", "field shortcut-row");
+    row.appendChild(el("kbd", "tag mono shortcut-key", item.key));
+    row.appendChild(el("span", "shortcut-desc", item.desc));
+    list.appendChild(row);
+  });
+  box.appendChild(list);
+  var buttons = el("div", "buttons");
+  var closeBtn = el("button", "shortcuts-close", "Close");
+  closeBtn.type = "button";
+  closeBtn.addEventListener("click", closeShortcutsDialog);
+  buttons.appendChild(closeBtn);
+  box.appendChild(buttons);
+  dlg.replaceChildren(box);
+  dlg.hidden = false;
+  if (typeof closeBtn.focus === "function") closeBtn.focus();
+}
+
+function isModalDialogOpen() {
   return Boolean(
-    state.dialogOpen ||
-    (confirmDlg && !confirmDlg.hidden) ||
-    (guardrailsDlg && !guardrailsDlg.hidden && guardrailsDlg.firstChild)
+    isConfirmDialogOpen() ||
+    isGuardrailsDialogOpen() ||
+    isShortcutsDialogOpen()
   );
 }
 
@@ -1926,17 +2004,94 @@ function nodeContains(container, target) {
 
 function onKeyDown(e) {
   if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (isModalDialogOpen()) return;
+
   if (e.key === "Escape") {
+    if (isShortcutsDialogOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      closeShortcutsDialog();
+      return;
+    }
+    if (isConfirmDialogOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      closeDialog();
+      return;
+    }
+    if (isGuardrailsDialogOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      closeGuardrailsDialog();
+      return;
+    }
+    if (isVerdictDrawerOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      var verdictDrawer = $("verdict-drawer");
+      if (verdictDrawer) {
+        verdictDrawer.hidden = true;
+        verdictDrawer.replaceChildren();
+      }
+      return;
+    }
     if (state.usdPopoverOpen) {
       if (typeof e.preventDefault === "function") e.preventDefault();
       setUsdPopoverOpen(false);
       var usdTrigger = $("kpi-monthly-usd");
       if (usdTrigger && typeof usdTrigger.focus === "function") usdTrigger.focus();
+      return;
+    }
+    if (isVisiblePeekOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      togglePeek({ id: state.peekId });
+      return;
+    }
+    if (state.activeTab === "sessions") {
+      var filterSearch = $("filter-search");
+      var hasQuery = Boolean((filterSearch && filterSearch.value) || state.searchText);
+      var searchFocused = Boolean(
+        filterSearch && (
+          (typeof document !== "undefined" && document.activeElement === filterSearch) ||
+          e.target === filterSearch
+        )
+      );
+      if (hasQuery || searchFocused) {
+        if (typeof e.preventDefault === "function") e.preventDefault();
+        if (hasQuery) {
+          state.searchText = "";
+          if (filterSearch) filterSearch.value = "";
+          renderView();
+        }
+        if (filterSearch && typeof filterSearch.blur === "function") {
+          filterSearch.blur();
+        }
+      }
     }
     return;
   }
+
   if (isEditableTarget(e.target)) return;
+
+  if (e.key === "?") {
+    if (isShortcutsDialogOpen()) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      closeShortcutsDialog();
+      return;
+    }
+    if (isModalDialogOpen()) return;
+    if (typeof e.preventDefault === "function") e.preventDefault();
+    openShortcutsDialog();
+    return;
+  }
+
+  if (isModalDialogOpen()) return;
+  if (state.activeTab !== "sessions") return;
+
+  if (e.key === "/") {
+    var searchEl = $("filter-search");
+    if (searchEl) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      if (typeof searchEl.focus === "function") searchEl.focus();
+    }
+    return;
+  }
+
   var sessions = visibleSessions();
   if (sessions.length === 0) return;
 
@@ -1967,6 +2122,12 @@ function onKeyDown(e) {
 
   if (idx === -1) return;
   var focused = sessions[idx];
+
+  if (e.key === "p") {
+    if (typeof e.preventDefault === "function") e.preventDefault();
+    togglePeek(focused);
+    return;
+  }
 
   if (e.key === "v") {
     if (typeof e.preventDefault === "function") e.preventDefault();
@@ -4448,6 +4609,8 @@ if (resetBtn) {
 initTheme();
 var verdictDrawerInit = $("verdict-drawer");
 if (verdictDrawerInit) verdictDrawerInit.hidden = true;
+var shortcutsDialogInit = $("shortcuts-dialog");
+if (shortcutsDialogInit) shortcutsDialogInit.hidden = true;
 setUsdPopoverOpen(false);
 setActiveTab("sessions");
 state.autoRefresh = $("auto-refresh").checked;
@@ -4540,6 +4703,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <div class="banner" id="result-banner" role="status" hidden></div>
 <div class="dialog-backdrop" id="confirm-dialog" role="dialog" aria-modal="true" hidden></div>
 <div class="dialog-backdrop" id="guardrails-dialog" role="dialog" aria-modal="true" hidden></div>
+<div class="dialog-backdrop" id="shortcuts-dialog" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" hidden></div>
 
 <div id="panel-sessions" class="panel">
 <section class="toolbar" aria-label="Filters and grouping">
