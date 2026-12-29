@@ -2307,3 +2307,201 @@ test("transient /api/collisions failure preserves existing Collision Radar banne
 	await settle();
 	expect(node("collision-radar").hidden).toBe(true);
 });
+
+function bootWithTimers(
+	options: {
+		filters?: Record<string, string>;
+		initialHidden?: boolean;
+	} = {},
+) {
+	const html = renderMonitorHtml();
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const node = new FakeNode("div");
+		if (id === "collision-radar" || id === "timeline-panel") {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+	for (const [id, value] of Object.entries(options.filters ?? {})) {
+		(nodes.get(id) as FakeNode).value = value;
+	}
+
+	const docListeners: Record<string, ((event: unknown) => void)[]> = {};
+	const fakeDocument = {
+		hidden: options.initialHidden ?? false,
+		title: "Delivery Mission Control",
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+		addEventListener: (name: string, fn: (event: unknown) => void) => {
+			docListeners[name] = [...(docListeners[name] ?? []), fn];
+		},
+	};
+
+	const gets: string[] = [];
+	let nextTimerId = 1;
+	const activeTimers = new Map<number, { fn: () => void; delay: number }>();
+	const scheduledDelays: number[] = [];
+	const clearedTimers: number[] = [];
+
+	const fakeSetTimeout = (fn: () => void, delay: number) => {
+		const id = nextTimerId++;
+		activeTimers.set(id, { fn, delay });
+		scheduledDelays.push(delay);
+		return id;
+	};
+	const fakeClearTimeout = (id: number) => {
+		clearedTimers.push(id);
+		activeTimers.delete(id);
+	};
+
+	const fakeFetch = async (url: string) => {
+		gets.push(url);
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/runs")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					runs: [],
+					inbox: [],
+				}),
+			};
+		}
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [session("A", false)],
+			}),
+		};
+	};
+
+	new Function("document", "fetch", "setTimeout", "clearTimeout", script)(
+		fakeDocument,
+		fakeFetch,
+		fakeSetTimeout,
+		fakeClearTimeout,
+	);
+
+	const dispatchVisibility = (hidden: boolean) => {
+		fakeDocument.hidden = hidden;
+		for (const fn of docListeners.visibilitychange ?? []) fn({});
+	};
+	const dispatchAutoRefresh = (checked: boolean) => {
+		const toggle = nodes.get("auto-refresh") as FakeNode;
+		toggle.checked = checked;
+		for (const fn of toggle.listeners.change ?? []) fn({ target: toggle });
+	};
+	const runNextTimer = () => {
+		const first = activeTimers.entries().next();
+		if (first.done) return false;
+		const [id, entry] = first.value;
+		activeTimers.delete(id);
+		entry.fn();
+		return true;
+	};
+
+	return {
+		html,
+		script,
+		node: (id: string) => nodes.get(id) as FakeNode,
+		gets,
+		activeTimers,
+		scheduledDelays,
+		clearedTimers,
+		dispatchVisibility,
+		dispatchAutoRefresh,
+		runNextTimer,
+	};
+}
+
+test("auto-refresh defaults to 10s label and 10000ms schedule, pauses while document.hidden is true, and refreshes on visibility restore", async () => {
+	const ui = bootWithTimers();
+	await settle();
+
+	expect(ui.html).toContain("Auto-refresh 10s");
+	expect(ui.html).not.toContain("Auto-refresh 3s");
+	expect(ui.scheduledDelays).toEqual([10000]);
+	expect(ui.activeTimers.size).toBe(1);
+	const sessionFetches = () =>
+		ui.gets.filter((u) => u.startsWith("/api/sessions"));
+	expect(sessionFetches()).toEqual(["/api/sessions"]);
+
+	// Hide tab -> pending timer is cleared and no background polls are scheduled
+	ui.dispatchVisibility(true);
+	expect(ui.activeTimers.size).toBe(0);
+	expect(ui.clearedTimers.length).toBeGreaterThanOrEqual(1);
+	expect(sessionFetches()).toHaveLength(1);
+
+	// Even if auto-refresh is toggled while hidden, no timer is scheduled until visible
+	ui.dispatchAutoRefresh(false);
+	ui.dispatchAutoRefresh(true);
+	expect(ui.activeTimers.size).toBe(0);
+
+	// Return to visible while auto-refresh is enabled -> immediate refresh and 10s schedule resumes
+	ui.dispatchVisibility(false);
+	await settle();
+	expect(sessionFetches()).toHaveLength(2);
+	expect(sessionFetches()[1]).toBe("/api/sessions");
+	expect(ui.activeTimers.size).toBe(1);
+	expect(ui.scheduledDelays[ui.scheduledDelays.length - 1]).toBe(10000);
+
+	// Firing the 10s timer while visible polls again
+	expect(ui.runNextTimer()).toBe(true);
+	await settle();
+	expect(sessionFetches()).toHaveLength(3);
+
+	// Disable auto-refresh -> hiding and returning to visible does NOT fire a background fetch
+	ui.dispatchAutoRefresh(false);
+	expect(ui.activeTimers.size).toBe(0);
+	ui.dispatchVisibility(true);
+	ui.dispatchVisibility(false);
+	await settle();
+	expect(sessionFetches()).toHaveLength(3);
+	expect(ui.activeTimers.size).toBe(0);
+});
+
+test("clicking manual Refresh sends refresh=1 while preserving filters and keeping textContent-only DOM safety", async () => {
+	const ui = bootWithTimers({ filters: { "filter-provider": "delivery" } });
+	await settle();
+
+	const sessionFetches = () =>
+		ui.gets.filter((u) => u.startsWith("/api/sessions"));
+	expect(sessionFetches()).toEqual(["/api/sessions?provider=delivery"]);
+
+	ui.node("refresh").click();
+	await settle();
+	expect(sessionFetches()).toEqual([
+		"/api/sessions?provider=delivery",
+		"/api/sessions?provider=delivery&refresh=1",
+	]);
+
+	// No HTML-injecting APIs in rendered dashboard script
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(ui.script).not.toContain(forbidden);
+	}
+});

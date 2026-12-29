@@ -525,3 +525,273 @@ test("stops polling /usage on subsequent refreshes after all usage lookups retur
 	expect(usageCalls).toHaveLength(2);
 	expect(second.sessions.every((s) => !s.tokens.available)).toBe(true);
 });
+
+test("HTTP 429 with integer Retry-After retains last-good sessions in degraded mode, skips upstream fetches during backoff, and recovers after expiry", async () => {
+	let phase: "ok1" | "rate-limit" | "ok2" = "ok1";
+	const { fetchFn, calls } = mockFetch((url) => {
+		if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+		if (phase === "ok1") return jsonRes(AGENTS);
+		if (phase === "rate-limit") {
+			return new Response(
+				JSON.stringify({ error: `rate limited ${KEY}\n${BASIC}` }),
+				{
+					status: 429,
+					headers: {
+						"Content-Type": "application/json",
+						"Retry-After": "45",
+					},
+				},
+			);
+		}
+		return jsonRes({
+			agents: [
+				{
+					id: "bc-recovered",
+					name: "Recovered agent",
+					status: "RUNNING",
+					createdAt: "2026-12-16T12:01:00.000Z",
+				},
+			],
+		});
+	});
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	// Initial successful snapshot establishes last-good sessions
+	const first = await provider.listSessions(NOW);
+	expect(first.mode).toBe("available");
+	expect(first.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:bc-run",
+		"cursor-cloud:bc-done",
+		"cursor-cloud:bc-idle",
+	]);
+	const callsAfterFirst = calls.filter(
+		(c) => new URL(c.url).pathname === "/v0/agents",
+	).length;
+	expect(callsAfterFirst).toBe(1);
+
+	// Subsequent call hits HTTP 429 with Retry-After: 45
+	phase = "rate-limit";
+	const t1 = new Date(NOW.getTime() + 10_000);
+	const degraded1 = await provider.listSessions(t1);
+	expect(degraded1.mode).toBe("degraded");
+	expect(degraded1.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:bc-run",
+		"cursor-cloud:bc-done",
+		"cursor-cloud:bc-idle",
+	]);
+	expect(degraded1.message).toContain("429");
+	expect(degraded1.message).not.toMatch(/[\n\r\t]/);
+	assertNoLeak(degraded1);
+	const callsAfter429 = calls.filter(
+		(c) => new URL(c.url).pathname === "/v0/agents",
+	).length;
+	expect(callsAfter429).toBe(2);
+
+	// During the 45s backoff window (t1 + 44s), skip upstream fetches completely
+	phase = "ok2";
+	const t2 = new Date(t1.getTime() + 44_000);
+	const degraded2 = await provider.listSessions(t2);
+	expect(degraded2.mode).toBe("degraded");
+	expect(degraded2.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:bc-run",
+		"cursor-cloud:bc-done",
+		"cursor-cloud:bc-idle",
+	]);
+	expect(degraded2.message).toContain("429");
+	expect(degraded2.message).not.toMatch(/[\n\r\t]/);
+	assertNoLeak(degraded2);
+	expect(
+		calls.filter((c) => new URL(c.url).pathname === "/v0/agents").length,
+	).toBe(callsAfter429);
+
+	// Once backoff expires (t1 + 45s), upstream fetch resumes and recovers
+	const t3 = new Date(t1.getTime() + 45_000);
+	const recovered = await provider.listSessions(t3);
+	expect(recovered.mode).toBe("available");
+	expect(recovered.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:bc-recovered",
+	]);
+	expect(
+		calls.filter((c) => new URL(c.url).pathname === "/v0/agents").length,
+	).toBe(callsAfter429 + 1);
+});
+
+test("HTTP 429 parses HTTP-date Retry-After, clamps to 15s..300s, and defaults to 60s when absent or invalid", async () => {
+	const scenarios: {
+		name: string;
+		header: string | null;
+		expectedMs: number;
+	}[] = [
+		{ name: "absent header defaults to 60s", header: null, expectedMs: 60_000 },
+		{
+			name: "invalid string defaults to 60s",
+			header: "not-a-date",
+			expectedMs: 60_000,
+		},
+		{
+			name: "negative seconds defaults to 60s",
+			header: "-30",
+			expectedMs: 60_000,
+		},
+		{
+			name: "small integer clamps to 15s",
+			header: "5",
+			expectedMs: 15_000,
+		},
+		{
+			name: "huge integer clamps to 300s",
+			header: "900",
+			expectedMs: 300_000,
+		},
+		{
+			name: "HTTP-date is parsed relative to now",
+			header: new Date(NOW.getTime() + 120_000).toUTCString(),
+			expectedMs: 120_000,
+		},
+		{
+			name: "far-future HTTP-date clamps to 300s",
+			header: new Date(NOW.getTime() + 600_000).toUTCString(),
+			expectedMs: 300_000,
+		},
+	];
+
+	for (const scenario of scenarios) {
+		let return429 = true;
+		const { fetchFn, calls } = mockFetch((url) => {
+			if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+			if (return429) {
+				const headers: Record<string, string> = {
+					"Content-Type": "application/json",
+				};
+				if (scenario.header !== null) headers["Retry-After"] = scenario.header;
+				return new Response(JSON.stringify({ error: "slow down" }), {
+					status: 429,
+					headers,
+				});
+			}
+			return jsonRes({ agents: [] });
+		});
+		const provider = createCursorCloudProvider({
+			env,
+			fetchFn,
+			apiBaseUrl: BASE,
+		});
+
+		const first = await provider.listSessions(NOW);
+		expect(first.mode).toBe("failed");
+		expect(calls).toHaveLength(1);
+
+		// 1ms before expected expiry -> still in backoff, no upstream call
+		return429 = false;
+		const stillBlocked = await provider.listSessions(
+			new Date(NOW.getTime() + scenario.expectedMs - 1),
+		);
+		expect(stillBlocked.mode).toBe("failed");
+		expect(calls).toHaveLength(1);
+
+		// At exact expected expiry -> backoff over, fetches upstream
+		const unblocked = await provider.listSessions(
+			new Date(NOW.getTime() + scenario.expectedMs),
+		);
+		expect(unblocked.mode).toBe("available");
+		expect(calls).toHaveLength(2);
+	}
+});
+
+test("HTTP 429 with no prior snapshot returns failed with scrubbed notice and skips upstream during backoff", async () => {
+	const { fetchFn, calls } = mockFetch(
+		() =>
+			new Response(`too many requests for ${KEY} ${BASIC}`, {
+				status: 429,
+			}),
+	);
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	const first = await provider.listSessions(NOW);
+	expect(first.mode).toBe("failed");
+	expect(first.sessions).toEqual([]);
+	expect(first.message).toContain("429");
+	expect(first.message).not.toMatch(/[\n\r\t]/);
+	assertNoLeak(first);
+	expect(calls).toHaveLength(1);
+
+	const duringBackoff = await provider.listSessions(
+		new Date(NOW.getTime() + 30_000),
+	);
+	expect(duringBackoff.mode).toBe("failed");
+	expect(duringBackoff.sessions).toEqual([]);
+	expect(duringBackoff.message).toContain("429");
+	assertNoLeak(duringBackoff);
+	expect(calls).toHaveLength(1);
+});
+
+test("HTTP 429 on a later pagination page enters backoff and retains last-good sessions", async () => {
+	let rateLimitPage2 = false;
+	const { fetchFn, calls } = mockFetch((url) => {
+		if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+		const cursor = url.searchParams.get("cursor");
+		if (cursor === null) {
+			return jsonRes({
+				agents: [
+					{
+						id: "p1",
+						status: "FINISHED",
+						createdAt: "2026-12-16T11:00:00.000Z",
+					},
+				],
+				nextCursor: "c2",
+			});
+		}
+		if (rateLimitPage2) {
+			return new Response(JSON.stringify({ error: "rate limited" }), {
+				status: 429,
+				headers: { "Retry-After": "30" },
+			});
+		}
+		return jsonRes({
+			agents: [
+				{
+					id: "p2",
+					status: "FINISHED",
+					createdAt: "2026-12-16T11:05:00.000Z",
+				},
+			],
+		});
+	});
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	const initial = await provider.listSessions(NOW);
+	expect(initial.mode).toBe("available");
+	expect(initial.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:p1",
+		"cursor-cloud:p2",
+	]);
+
+	rateLimitPage2 = true;
+	const t1 = new Date(NOW.getTime() + 5_000);
+	const limited = await provider.listSessions(t1);
+	expect(limited.mode).toBe("degraded");
+	expect(limited.sessions.map((s) => s.id)).toEqual([
+		"cursor-cloud:p1",
+		"cursor-cloud:p2",
+	]);
+	const callsAfterLimit = calls.length;
+
+	const duringBackoff = await provider.listSessions(
+		new Date(t1.getTime() + 10_000),
+	);
+	expect(duringBackoff.mode).toBe("degraded");
+	expect(calls).toHaveLength(callsAfterLimit);
+});

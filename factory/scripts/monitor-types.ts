@@ -121,6 +121,7 @@ export interface SessionProvider {
 		sessions: AgentSession[];
 	}>;
 	stopSession?(sessionId: string): Promise<{ ok: boolean; message: string }>;
+	getBackoffUntilMs?(): number;
 }
 
 export interface SessionFilter {

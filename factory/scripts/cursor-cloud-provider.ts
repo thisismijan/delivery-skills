@@ -22,6 +22,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_USAGE_LOOKUPS = 25;
 const MAX_PAGES = 5;
 const DEFAULT_USAGE_TIMEOUT_MS = 1500;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 60_000;
+const MIN_RATE_LIMIT_BACKOFF_MS = 15_000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 300_000;
 const NO_KEY_MESSAGE = "CURSOR_API_KEY is not set";
 const FEATURE_UNAVAILABLE_REASON =
 	"Token usage unavailable for this plan (feature_unavailable)";
@@ -169,6 +172,28 @@ function activityOf(agent: Json, rawStatus: string | undefined): string {
 		.join(" ");
 }
 
+export function parseRetryAfterMs(
+	headerValue: string | null,
+	nowMs: number,
+): number {
+	const trimmed = headerValue?.trim() ?? "";
+	if (trimmed === "") return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+	const clamp = (ms: number) =>
+		Math.min(
+			MAX_RATE_LIMIT_BACKOFF_MS,
+			Math.max(MIN_RATE_LIMIT_BACKOFF_MS, ms),
+		);
+	if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+		if (!/^\d+$/.test(trimmed)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+		const seconds = Number.parseInt(trimmed, 10);
+		if (!Number.isFinite(seconds)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+		return clamp(seconds * 1000);
+	}
+	const parsedDateMs = Date.parse(trimmed);
+	if (Number.isNaN(parsedDateMs)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+	return clamp(parsedDateMs - nowMs);
+}
+
 export function createCursorCloudProvider(
 	options: CursorCloudProviderOptions = {},
 ): SessionProvider {
@@ -199,6 +224,31 @@ export function createCursorCloudProvider(
 
 	let usageRouteNotFound = false;
 	let lastKey = "";
+	let lastGoodSessions: AgentSession[] | null = null;
+	let backoffUntilMs = 0;
+
+	function rateLimitResult(
+		scrub: (raw: string) => string,
+		remainingMs: number,
+	) {
+		const retrySeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+		if (lastGoodSessions !== null) {
+			return {
+				mode: "degraded" as const,
+				message: scrub(
+					`Cursor API rate-limited (HTTP 429); showing cached sessions, retrying in ${retrySeconds}s`,
+				),
+				sessions: [...lastGoodSessions],
+			};
+		}
+		return {
+			mode: "failed" as const,
+			message: scrub(
+				`Cursor API rate-limited (HTTP 429); retrying in ${retrySeconds}s`,
+			),
+			sessions: [],
+		};
+	}
 
 	async function lookupUsage(
 		key: string,
@@ -248,16 +298,32 @@ export function createCursorCloudProvider(
 
 	return {
 		id: PROVIDER_ID,
+		getBackoffUntilMs() {
+			return backoffUntilMs;
+		},
 		async listSessions(now) {
 			const key = readKey();
 			if (key === "") {
+				lastKey = "";
+				usageRouteNotFound = false;
+				lastGoodSessions = null;
+				backoffUntilMs = 0;
 				return { mode: "absent", message: NO_KEY_MESSAGE, sessions: [] };
 			}
 			if (key !== lastKey) {
 				lastKey = key;
 				usageRouteNotFound = false;
+				lastGoodSessions = null;
+				backoffUntilMs = 0;
 			}
 			const scrub = makeScrubber(key);
+			const nowMs = now.getTime();
+			if (backoffUntilMs > 0 && nowMs < backoffUntilMs) {
+				return rateLimitResult(scrub, backoffUntilMs - nowMs);
+			}
+			if (backoffUntilMs > 0 && nowMs >= backoffUntilMs) {
+				backoffUntilMs = 0;
+			}
 			try {
 				const agents: unknown[] = [];
 				const seen = new Set<string>();
@@ -269,6 +335,14 @@ export function createCursorCloudProvider(
 							? "/v0/agents"
 							: `/v0/agents?cursor=${encodeURIComponent(cursor)}`;
 					const res = await request(key, path, "GET");
+					if (res.status === 429) {
+						const backoffMs = parseRetryAfterMs(
+							res.headers.get("retry-after"),
+							nowMs,
+						);
+						backoffUntilMs = nowMs + backoffMs;
+						return rateLimitResult(scrub, backoffMs);
+					}
 					if (!res.ok) {
 						if (page > 0) {
 							warning = scrub(
@@ -392,6 +466,8 @@ export function createCursorCloudProvider(
 				if (warning !== undefined) {
 					return { mode: "available", message: warning, sessions };
 				}
+				lastGoodSessions = sessions;
+				backoffUntilMs = 0;
 				return { mode: "available", sessions };
 			} catch (error) {
 				return {
