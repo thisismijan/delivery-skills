@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const DELIVERY_ROOT =
 	process.env.DELIVERY_SKILL_ROOT ?? join(import.meta.dir, "..");
 const SKILLS_ROOT =
 	process.env.DELIVERY_SKILLS_ROOT ?? join(import.meta.dir, "..", "..");
+const PACK_ROOT = join(SKILLS_ROOT, "..");
+const FACTORY_DIR = [
+	join(PACK_ROOT, "factory"),
+	join(SKILLS_ROOT, "_factory"),
+].find((dir) => existsSync(join(dir, "agents")));
 
 function workflow(name: string): string {
 	return readFileSync(join(DELIVERY_ROOT, "workflows", name), "utf8");
@@ -86,5 +91,73 @@ describe("target-repo project skills and empirical-research integration", () => 
 		expect(discoveryDoc).not.toMatch(PRODUCT_TOKENS);
 		expect(groomDoc).not.toMatch(PRODUCT_TOKENS);
 		expect(retroDoc).not.toMatch(PRODUCT_TOKENS);
+	});
+
+	test("draft, execute, review, ship, and verify consume default-branch project skills tamper-resistantly", () => {
+		const draftDoc = readFileSync(
+			join(SKILLS_ROOT, "draft", "SKILL.md"),
+			"utf8",
+		);
+		const approachRef = readFileSync(
+			join(SKILLS_ROOT, "draft", "reference", "approach-challenge.md"),
+			"utf8",
+		);
+		const executeDoc = readFileSync(
+			join(SKILLS_ROOT, "execute", "SKILL.md"),
+			"utf8",
+		);
+		const reviewRulesRef = readFileSync(
+			join(SKILLS_ROOT, "code-review-max", "reference", "review-rules.md"),
+			"utf8",
+		);
+		const mrReviewDoc = readFileSync(
+			join(SKILLS_ROOT, "mr-review", "SKILL.md"),
+			"utf8",
+		);
+		const readinessDoc = workflow("release-readiness.md");
+		const verifyDoc = workflow("post-merge-verify.md");
+
+		expect(draftDoc).toContain('project-skills.ts" load-default');
+		expect(approachRef).toContain('project-skills.ts" format-default');
+		expect(executeDoc).toContain('project-skills.ts" format-default');
+		expect(executeDoc).toContain("project-skills.md");
+		expect(reviewRulesRef).toContain('project-skills.ts" load-default');
+		expect(reviewRulesRef).toContain('project-skills.ts" format-default');
+		expect(reviewRulesRef).toMatch(/ignore merge-request branch/i);
+		expect(mrReviewDoc).toContain('project-skills.ts" load-default');
+		expect(readinessDoc).toContain('project-skills.ts" load-default');
+		expect(readinessDoc).toContain("What the checks do not");
+		expect(readinessDoc).toContain("Must fix before merging");
+		expect(verifyDoc).toContain('project-skills.ts" load-default');
+		expect(verifyDoc).toContain("Regressed");
+
+		for (const doc of [
+			draftDoc,
+			approachRef,
+			executeDoc,
+			reviewRulesRef,
+			mrReviewDoc,
+			readinessDoc,
+			verifyDoc,
+		]) {
+			expect(doc).not.toMatch(PRODUCT_TOKENS);
+		}
+
+		if (FACTORY_DIR) {
+			const challenger = readFileSync(
+				join(FACTORY_DIR, "agents", "approach-challenger.md"),
+				"utf8",
+			);
+			const holdout = readFileSync(
+				join(FACTORY_DIR, "agents", "holdout-reviewer.md"),
+				"utf8",
+			);
+			expect(challenger).toContain("/design-principles");
+			expect(challenger).toContain("/project-goals");
+			expect(holdout).toContain("/design-principles");
+			expect(holdout).toContain("/project-goals");
+			expect(challenger).not.toMatch(PRODUCT_TOKENS);
+			expect(holdout).not.toMatch(PRODUCT_TOKENS);
+		}
 	});
 });

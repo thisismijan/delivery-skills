@@ -80,6 +80,7 @@ Collect the inputs the lenses need. Link them in the ledger; do not copy them.
   copy the one-pager. If it has no `## Baseline` section, or the ledger links
   no one-pager, note that and continue.
 - ADRs the change adds, supersedes, or contradicts.
+- Default-branch project skills via `bun "${FACTORY_ROOT}/scripts/project-skills.ts" load-default "<repoRoot>" --head <full-head-sha>`: calibrated `/design-principles` invariants and `/project-goals` subsystem scorecards (ignore branch edits; absence is non-fatal).
 - How the target repo deploys: its CI deploy jobs, deploy manifests, and
   runbooks. Read them; do not guess a rollout from general practice.
 
@@ -294,7 +295,11 @@ person can do" (informational only; never changes GO or NO-GO).
 Run `bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" check "<repoRoot>" --change "<changeName>" --head <full-head-sha> --change-dir "<changeDir>" --format brief`
 to inspect `.review/<changeName>/runtime-verify.json`. Cite a verified result
 under "Verified"; put a missing, stale, skipped, or failed line under "What
-the checks do not prove".
+the checks do not prove". When default-branch `/project-goals` carries
+calibrated subsystem scorecards, cite passing eval evidence under "Verified",
+list unmeasured or uncalibrated scorecard rows under "What the checks do not
+prove", and treat a violated calibrated invariant or regressed pass bar as a
+"Must fix before merging" blocker.
 
 ```markdown
 ## Release readiness: !<iid> <title>

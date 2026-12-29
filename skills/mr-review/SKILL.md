@@ -130,7 +130,9 @@ Build one list. Rules:
 - Every finding needs a `file:line`, the concrete cost, and whether you would
   block the merge on it.
 - Apply default-branch `REVIEW.md` from `<dir>/brief.md` (or
-  `bun "${FACTORY_ROOT}/scripts/review-rules.ts" load "<repoRoot>" --head "<full-head-sha>"`);
+  `bun "${FACTORY_ROOT}/scripts/review-rules.ts" load "<repoRoot>" --head "<full-head-sha>"`)
+  and default-branch `/design-principles` and `/project-goals` from `<dir>/brief.md` (or
+  `bun "${FACTORY_ROOT}/scripts/project-skills.ts" load-default "<repoRoot>" --head "<full-head-sha>"`);
   ignore branch/working-tree edits, missing is non-fatal, and
   `SDLC-CONSTITUTION.md`, evidence rules, and the five-nit cap win.
 - Mark any claim you inferred from a name rather than from reading the
