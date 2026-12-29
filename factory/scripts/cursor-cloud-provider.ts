@@ -22,6 +22,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_USAGE_LOOKUPS = 25;
 const MAX_PAGES = 5;
 const DEFAULT_USAGE_TIMEOUT_MS = 1500;
+const DEFAULT_RATE_LIMIT_BACKOFF_MS = 60_000;
+const MIN_RATE_LIMIT_BACKOFF_MS = 15_000;
+const MAX_RATE_LIMIT_BACKOFF_MS = 300_000;
 const NO_KEY_MESSAGE = "CURSOR_API_KEY is not set";
 const FEATURE_UNAVAILABLE_REASON =
 	"Token usage unavailable for this plan (feature_unavailable)";
@@ -169,6 +172,28 @@ function activityOf(agent: Json, rawStatus: string | undefined): string {
 		.join(" ");
 }
 
+export function parseRetryAfterMs(
+	headerValue: string | null,
+	nowMs: number,
+): number {
+	const trimmed = headerValue?.trim() ?? "";
+	if (trimmed === "") return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+	const clamp = (ms: number) =>
+		Math.min(
+			MAX_RATE_LIMIT_BACKOFF_MS,
+			Math.max(MIN_RATE_LIMIT_BACKOFF_MS, ms),
+		);
+	if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+		if (!/^\d+$/.test(trimmed)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+		const seconds = Number.parseInt(trimmed, 10);
+		if (!Number.isFinite(seconds)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+		return clamp(seconds * 1000);
+	}
+	const parsedDateMs = Date.parse(trimmed);
+	if (Number.isNaN(parsedDateMs)) return DEFAULT_RATE_LIMIT_BACKOFF_MS;
+	return clamp(parsedDateMs - nowMs);
+}
+
 export function createCursorCloudProvider(
 	options: CursorCloudProviderOptions = {},
 ): SessionProvider {
@@ -199,6 +224,52 @@ export function createCursorCloudProvider(
 
 	let usageRouteNotFound = false;
 	let lastKey = "";
+	let lastGoodSessions: AgentSession[] | null = null;
+	let backoffUntilMs = 0;
+	let pollSeq = 0;
+	let lastGoodSeq = 0;
+	// Bumped on every key change, so a poll begun under an old key writes nothing.
+	let keyEpoch = 0;
+	// Session id -> last poll begun before its stop; such polls still list it live.
+	const stoppedSessionIds = new Map<string, number>();
+
+	const asStopped = (session: AgentSession): AgentSession => {
+		const { attention: _attention, ...rest } = session;
+		return {
+			...rest,
+			status: "idle",
+			currentActivity: "Stop requested",
+			capabilities: {
+				...session.capabilities,
+				canKill: false,
+				killReason: "Stop requested",
+			},
+		};
+	};
+
+	function rateLimitResult(
+		scrub: (raw: string) => string,
+		remainingMs: number,
+		epoch: number,
+	) {
+		const retrySeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+		if (epoch === keyEpoch && lastGoodSessions !== null) {
+			return {
+				mode: "degraded" as const,
+				message: scrub(
+					`Cursor API rate-limited (HTTP 429); showing cached sessions, retrying in ${retrySeconds}s`,
+				),
+				sessions: [...lastGoodSessions],
+			};
+		}
+		return {
+			mode: "failed" as const,
+			message: scrub(
+				`Cursor API rate-limited (HTTP 429); retrying in ${retrySeconds}s`,
+			),
+			sessions: [],
+		};
+	}
 
 	async function lookupUsage(
 		key: string,
@@ -208,6 +279,8 @@ export function createCursorCloudProvider(
 		tokens: SessionTokenUsage;
 		featureUnavailable: boolean;
 		notFound: boolean;
+		rateLimited?: true;
+		retryAfterHeader?: string | null;
 	}> {
 		const unavailable = (
 			reason: string,
@@ -225,6 +298,13 @@ export function createCursorCloudProvider(
 				"GET",
 				signal,
 			);
+			if (res.status === 429) {
+				return {
+					...unavailable(NOT_REPORTED_REASON),
+					rateLimited: true,
+					retryAfterHeader: res.headers.get("retry-after"),
+				};
+			}
 			const text = await res.text();
 			if (res.status === 403 && text.includes("feature_unavailable")) {
 				return unavailable(FEATURE_UNAVAILABLE_REASON, true, false);
@@ -248,16 +328,38 @@ export function createCursorCloudProvider(
 
 	return {
 		id: PROVIDER_ID,
+		getBackoffUntilMs() {
+			return backoffUntilMs;
+		},
 		async listSessions(now) {
 			const key = readKey();
 			if (key === "") {
+				keyEpoch += 1;
+				lastKey = "";
+				usageRouteNotFound = false;
+				lastGoodSessions = null;
+				stoppedSessionIds.clear();
+				backoffUntilMs = 0;
 				return { mode: "absent", message: NO_KEY_MESSAGE, sessions: [] };
 			}
 			if (key !== lastKey) {
+				keyEpoch += 1;
 				lastKey = key;
 				usageRouteNotFound = false;
+				lastGoodSessions = null;
+				stoppedSessionIds.clear();
+				backoffUntilMs = 0;
 			}
+			const epoch = keyEpoch;
 			const scrub = makeScrubber(key);
+			const seq = ++pollSeq;
+			const nowMs = now.getTime();
+			if (backoffUntilMs > 0 && nowMs < backoffUntilMs) {
+				return rateLimitResult(scrub, backoffUntilMs - nowMs, epoch);
+			}
+			if (backoffUntilMs > 0 && nowMs >= backoffUntilMs) {
+				backoffUntilMs = 0;
+			}
 			try {
 				const agents: unknown[] = [];
 				const seen = new Set<string>();
@@ -269,6 +371,16 @@ export function createCursorCloudProvider(
 							? "/v0/agents"
 							: `/v0/agents?cursor=${encodeURIComponent(cursor)}`;
 					const res = await request(key, path, "GET");
+					if (res.status === 429) {
+						const backoffMs = parseRetryAfterMs(
+							res.headers.get("retry-after"),
+							nowMs,
+						);
+						if (epoch === keyEpoch) {
+							backoffUntilMs = Math.max(backoffUntilMs, nowMs + backoffMs);
+						}
+						return rateLimitResult(scrub, backoffMs, epoch);
+					}
 					if (!res.ok) {
 						if (page > 0) {
 							warning = scrub(
@@ -331,17 +443,28 @@ export function createCursorCloudProvider(
 								(row) => row.tokens === undefined && row.status !== "finished",
 							)
 							.slice(0, MAX_USAGE_LOOKUPS);
+				let usageBackoffMs = 0;
 				if (lookups.length > 0) {
 					const controller = new AbortController();
 					const timer = setTimeout(() => controller.abort(), usageTimeoutMs);
 					try {
 						const results = await Promise.all(
-							lookups.map((row) => lookupUsage(key, row.id, controller.signal)),
+							lookups.map(async (row) => {
+								const usage = await lookupUsage(key, row.id, controller.signal);
+								if (usage.rateLimited) {
+									usageBackoffMs = Math.max(
+										usageBackoffMs,
+										parseRetryAfterMs(usage.retryAfterHeader ?? null, nowMs),
+									);
+									controller.abort();
+								}
+								return usage;
+							}),
 						);
 						lookups.forEach((row, i) => {
 							row.tokens = results[i]?.tokens;
 						});
-						if (results.every((r) => r.notFound)) {
+						if (epoch === keyEpoch && results.every((r) => r.notFound)) {
 							usageRouteNotFound = true;
 						}
 					} finally {
@@ -349,7 +472,7 @@ export function createCursorCloudProvider(
 					}
 				}
 
-				const sessions: AgentSession[] = rows.map((row) => {
+				const listed: AgentSession[] = rows.map((row) => {
 					const { entry, id, rawStatus, status } = row;
 					const tokens: SessionTokenUsage = row.tokens ?? {
 						available: false,
@@ -389,7 +512,38 @@ export function createCursorCloudProvider(
 						},
 					};
 				});
-				if (warning !== undefined) {
+				const sessions = listed.map((session) =>
+					epoch === keyEpoch && seq <= (stoppedSessionIds.get(session.id) ?? 0)
+						? asStopped(session)
+						: session,
+				);
+				// A partial list never replaces a full one; nor does an older poll.
+				const complete = warning === undefined;
+				const keep =
+					epoch === keyEpoch &&
+					seq > lastGoodSeq &&
+					(complete || (usageBackoffMs > 0 && lastGoodSessions === null));
+				if (keep) {
+					lastGoodSessions = sessions;
+					lastGoodSeq = seq;
+					// This poll began after those stops, so upstream is authoritative.
+					for (const [id, stopSeq] of stoppedSessionIds) {
+						if (seq > stopSeq) stoppedSessionIds.delete(id);
+					}
+				}
+				if (usageBackoffMs > 0) {
+					if (epoch === keyEpoch) {
+						backoffUntilMs = Math.max(backoffUntilMs, nowMs + usageBackoffMs);
+					}
+					return {
+						mode: "degraded",
+						message: scrub(
+							`Cursor API usage rate-limited (HTTP 429); token counts incomplete, retrying in ${Math.ceil(usageBackoffMs / 1000)}s`,
+						),
+						sessions,
+					};
+				}
+				if (!complete) {
 					return { mode: "available", message: warning, sessions };
 				}
 				return { mode: "available", sessions };
@@ -416,12 +570,20 @@ export function createCursorCloudProvider(
 				};
 			}
 			const scrub = makeScrubber(key);
+			const epoch = keyEpoch;
 			try {
 				const res = await request(
 					key,
 					`/v0/agents/${encodeURIComponent(agentId)}/stop`,
 					"POST",
 				);
+				if (res.ok && key === lastKey && epoch === keyEpoch) {
+					stoppedSessionIds.set(sessionId, pollSeq);
+					lastGoodSessions =
+						lastGoodSessions?.map((s) =>
+							s.id === sessionId ? asStopped(s) : s,
+						) ?? null;
+				}
 				return res.ok
 					? { ok: true, message: `Stop requested for ${scrub(agentId)}` }
 					: {

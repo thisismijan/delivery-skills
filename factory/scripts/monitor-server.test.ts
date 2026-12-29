@@ -10,6 +10,7 @@ import {
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createCursorCloudProvider } from "./cursor-cloud-provider";
 import {
 	CURSOR_IDE_KILL_REASON,
 	createCursorIdeProvider,
@@ -334,7 +335,8 @@ test("dashboard refresh guards against out-of-order responses with sequence chec
 	expect(html).toContain("AbortController");
 	expect(html).toContain("reqId !== state.reqId");
 	expect(html).not.toContain("setInterval");
-	expect(html).toContain("setTimeout(refresh, 3000)");
+	expect(html).toContain("AUTO_REFRESH_INTERVAL_MS = 10000");
+	expect(html).toContain("visibilitychange");
 });
 
 test("CLI rejects missing flag values, empty port, and unknown flags with exit code 2", () => {
@@ -2540,4 +2542,722 @@ test("guardrail sweep timer does not leak on bind failure, skips overlapping tic
 	});
 	await new Promise((r) => setTimeout(r, 60));
 	expect(alertOnlyPolls).toBe(0);
+});
+
+test("GET /api/sessions caches provider results per provider TTL (30s cursor-cloud, 5s local) and refreshes after expiry", async () => {
+	let clock = NOW.getTime();
+	let cloudCalls = 0;
+	let localCalls = 0;
+	const cloudProvider: SessionProvider = {
+		id: "cursor-cloud",
+		listSessions: async () => {
+			cloudCalls += 1;
+			return {
+				mode: "available",
+				sessions: [
+					session(`cursor-cloud:c${cloudCalls}`, {
+						provider: "cursor-cloud",
+						runtime: "cloud",
+					}),
+				],
+			};
+		},
+	};
+	const localProvider: SessionProvider = {
+		id: "delivery",
+		listSessions: async () => {
+			localCalls += 1;
+			return {
+				mode: "available",
+				sessions: [
+					session(`delivery:l${localCalls}`, {
+						provider: "delivery",
+						runtime: "local",
+					}),
+				],
+			};
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [cloudProvider, localProvider],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	// t = 0s: initial fetch polls both providers
+	const r1 = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(cloudCalls).toBe(1);
+	expect(localCalls).toBe(1);
+	expect(r1.sessions.map((s) => s.id).sort()).toEqual([
+		"cursor-cloud:c1",
+		"delivery:l1",
+	]);
+
+	// t = 4s: within both TTLs -> both served from cache
+	clock += 4_000;
+	const r2 = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(cloudCalls).toBe(1);
+	expect(localCalls).toBe(1);
+	expect(r2.sessions.map((s) => s.id).sort()).toEqual([
+		"cursor-cloud:c1",
+		"delivery:l1",
+	]);
+
+	// t = 6s: local TTL (5s) expired, cursor-cloud TTL (30s) still warm
+	clock += 2_000;
+	const r3 = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(cloudCalls).toBe(1);
+	expect(localCalls).toBe(2);
+	expect(r3.sessions.map((s) => s.id).sort()).toEqual([
+		"cursor-cloud:c1",
+		"delivery:l2",
+	]);
+
+	// t = 31s: cursor-cloud TTL (30s) expired -> both refresh
+	clock += 25_000;
+	const r4 = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(cloudCalls).toBe(2);
+	expect(localCalls).toBe(3);
+	expect(r4.sessions.map((s) => s.id).sort()).toEqual([
+		"cursor-cloud:c2",
+		"delivery:l3",
+	]);
+});
+
+test("startMonitorServer honors injectable providerCacheTtlMs and defaultProviderTtlMs", async () => {
+	let clock = NOW.getTime();
+	let cloudCalls = 0;
+	let localCalls = 0;
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			{
+				id: "cursor-cloud",
+				listSessions: async () => {
+					cloudCalls += 1;
+					return { mode: "available", sessions: [] };
+				},
+			},
+			{
+				id: "claude-code",
+				listSessions: async () => {
+					localCalls += 1;
+					return { mode: "available", sessions: [] };
+				},
+			},
+		],
+		providerCacheTtlMs: { "cursor-cloud": 10_000 },
+		defaultProviderTtlMs: 0,
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	await fetch(`${handle.url}/api/sessions`);
+	expect(cloudCalls).toBe(1);
+	expect(localCalls).toBe(1);
+
+	// Same clock: local has TTL 0 so it re-polls; cursor-cloud has 10s TTL so it serves cache
+	await fetch(`${handle.url}/api/sessions`);
+	expect(cloudCalls).toBe(1);
+	expect(localCalls).toBe(2);
+
+	clock += 10_000;
+	await fetch(`${handle.url}/api/sessions`);
+	expect(cloudCalls).toBe(2);
+	expect(localCalls).toBe(3);
+});
+
+test("concurrent requests across /api/sessions, /api/collisions, and /api/timeline deduplicate in-flight provider polls", async () => {
+	let providerCalls = 0;
+	let releasePoll!: () => void;
+	const pollGate = new Promise<void>((resolve) => {
+		releasePoll = resolve;
+	});
+	const slowProvider: SessionProvider = {
+		id: "cursor-cloud",
+		listSessions: async () => {
+			providerCalls += 1;
+			await pollGate;
+			return {
+				mode: "available",
+				sessions: [
+					session("cursor-cloud:shared", {
+						provider: "cursor-cloud",
+						runtime: "cloud",
+					}),
+				],
+			};
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [slowProvider],
+		gitRunner: async () => ({ code: 0, stdout: "", stderr: "" }),
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	const pSessions = fetch(`${handle.url}/api/sessions`);
+	const pCollisions = fetch(`${handle.url}/api/collisions`);
+	const pTimeline = fetch(`${handle.url}/api/timeline?window=24h`);
+	let results: Response[];
+	try {
+		await new Promise((r) => setTimeout(r, 15));
+		expect(providerCalls).toBe(1);
+	} finally {
+		releasePoll();
+		results = await Promise.all([pSessions, pCollisions, pTimeline]);
+	}
+	const [rSessions, rCollisions, rTimeline] = results as [
+		Response,
+		Response,
+		Response,
+	];
+	expect(rSessions.status).toBe(200);
+	expect(rCollisions.status).toBe(200);
+	expect(rTimeline.status).toBe(200);
+	expect(providerCalls).toBe(1);
+});
+
+test("GET /api/sessions?refresh=1 bypasses cache TTL for healthy providers while respecting active cursor-cloud 429 backoff", async () => {
+	let clock = NOW.getTime();
+	let localCalls = 0;
+	let cloudUpstreamCalls = 0;
+	let cloudStatus: 200 | 429 = 200;
+
+	const cloudFetch = (async (input: unknown) => {
+		const url = new URL(String(input));
+		if (url.pathname !== "/v0/agents") {
+			return new Response("{}", { status: 404 });
+		}
+		cloudUpstreamCalls += 1;
+		if (cloudStatus === 429) {
+			return new Response(JSON.stringify({ error: "rate limited" }), {
+				status: 429,
+				headers: {
+					"Content-Type": "application/json",
+					"Retry-After": "15",
+				},
+			});
+		}
+		return new Response(
+			JSON.stringify({
+				agents: [
+					{
+						id: "bc-keep",
+						name: "Cloud task",
+						status: "RUNNING",
+						createdAt: "2026-10-29T11:50:00.000Z",
+					},
+				],
+			}),
+			{ status: 200, headers: { "Content-Type": "application/json" } },
+		);
+	}) as unknown as typeof fetch;
+
+	const cloudProvider = createCursorCloudProvider({
+		env: { CURSOR_API_KEY: "crsr_test_key_999" },
+		apiBaseUrl: "https://api.example.test",
+		fetchFn: cloudFetch,
+	});
+	const localProvider: SessionProvider = {
+		id: "delivery",
+		listSessions: async () => {
+			localCalls += 1;
+			return {
+				mode: "available",
+				sessions: [session(`delivery:r${localCalls}`)],
+			};
+		},
+	};
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [cloudProvider, localProvider],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	// 1. Initial load succeeds for both providers
+	const first = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(localCalls).toBe(1);
+	expect(cloudUpstreamCalls).toBe(1);
+	expect(first.sessions.map((s) => s.id)).toContain("cursor-cloud:bc-keep");
+
+	// 2. Within TTL, ?refresh=1 bypasses cache for both healthy providers; cloud hits 429 (15s backoff)
+	clock += 2_000;
+	cloudStatus = 429;
+	const second = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions?refresh=1`)).json(),
+	);
+	expect(localCalls).toBe(2);
+	expect(cloudUpstreamCalls).toBe(2);
+	const cloudRow = second.providers.find((p) => p.provider === "cursor-cloud");
+	expect(cloudRow?.mode).toBe("degraded");
+	expect(cloudRow?.message).toContain("429");
+	expect(second.sessions.map((s) => s.id)).toContain("cursor-cloud:bc-keep");
+
+	// 3. Still inside 15s backoff window (+5s): ?refresh=1 re-polls local, but cloud skips upstream fetch!
+	clock += 5_000;
+	cloudStatus = 200;
+	const third = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions?refresh=1`)).json(),
+	);
+	expect(localCalls).toBe(3);
+	expect(cloudUpstreamCalls).toBe(2);
+	expect(third.providers.find((p) => p.provider === "cursor-cloud")?.mode).toBe(
+		"degraded",
+	);
+	expect(third.sessions.map((s) => s.id)).toContain("cursor-cloud:bc-keep");
+
+	// 4. After 15s backoff expires (+10s more = 15s since 429), normal GET /api/sessions recovers cloud
+	clock += 10_000;
+	const fourth = MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions`)).json(),
+	);
+	expect(cloudUpstreamCalls).toBe(3);
+	expect(
+		fourth.providers.find((p) => p.provider === "cursor-cloud")?.mode,
+	).toBe("available");
+});
+
+function deferred() {
+	let release: () => void = () => {};
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
+}
+
+/** Fails the test fast instead of hanging when a request joins a stuck poll. */
+function soon<T>(promise: Promise<T>, label: string): Promise<T> {
+	return Promise.race([
+		promise,
+		new Promise<never>((_, reject) =>
+			setTimeout(() => reject(new Error(`timed out: ${label}`)), 1_000),
+		),
+	]);
+}
+
+async function until(condition: () => boolean): Promise<void> {
+	for (let i = 0; i < 500 && !condition(); i++) {
+		await new Promise((resolve) => setTimeout(resolve, 2));
+	}
+	expect(condition()).toBe(true);
+}
+
+/** A killable provider whose live session list and poll timing the test controls. */
+function liveProvider(id = "fake") {
+	const state = {
+		live: [`${id}:1`],
+		polls: 0,
+		stops: [] as string[],
+		holdPoll: new Map<number, Promise<void>>(),
+		holdStop: undefined as Promise<void> | undefined,
+	};
+	const provider: SessionProvider = {
+		id,
+		listSessions: async () => {
+			state.polls += 1;
+			const sessions = state.live.map((s) => killable(s, { provider: id }));
+			await state.holdPoll.get(state.polls);
+			return { mode: "available", sessions };
+		},
+		stopSession: async (sessionId) => {
+			state.stops.push(sessionId);
+			await state.holdStop;
+			state.live = state.live.filter((s) => s !== sessionId);
+			return { ok: true, message: "stopped" };
+		},
+	};
+	return { state, provider };
+}
+
+const sessionIds = async (handle: MonitorServerHandle, query = "") =>
+	MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions${query}`)).json(),
+	).sessions.map((s) => s.id);
+
+test("every stop route discovers a session started inside the cache TTL", async () => {
+	const routes = [
+		{
+			path: "/api/emergency-stop",
+			body: {
+				sessions: true,
+				workers: false,
+				claudeDesktop: false,
+				cursorIde: false,
+			},
+		},
+		{ path: "/api/sessions/kill-all", body: { targetIds: ["fake:new"] } },
+		{ path: "/api/sessions/fake:new/kill", body: {} },
+	];
+	for (const route of routes) {
+		const { state, provider } = liveProvider();
+		const handle = start([provider]);
+		expect(await sessionIds(handle)).toEqual(["fake:1"]);
+
+		state.live.push("fake:new");
+		const res = await post(handle, route.path, route.body);
+		expect(res.status).toBe(200);
+		expect(state.stops).toContain("fake:new");
+	}
+});
+
+test("a stop route starts a fresh poll instead of joining one already in flight", async () => {
+	const { state, provider } = liveProvider();
+	const handle = start([provider]);
+	const stuck = deferred();
+	state.holdPoll.set(1, stuck.promise);
+
+	const pending = fetch(`${handle.url}/api/sessions`);
+	try {
+		await until(() => state.polls === 1);
+		state.live.push("fake:new");
+		const res = await soon(
+			post(handle, "/api/sessions/fake:new/kill", {}),
+			"kill",
+		);
+		expect(res.status).toBe(200);
+		expect(state.stops).toEqual(["fake:new"]);
+	} finally {
+		stuck.release();
+		await pending;
+	}
+});
+
+test("a poll in flight across a stop is neither joined afterwards nor cached", async () => {
+	const { state, provider } = liveProvider();
+	const handle = start([provider]);
+	const stop = deferred();
+	const stale = deferred();
+	state.holdStop = stop.promise;
+	state.holdPoll.set(2, stale.promise);
+
+	const kill = post(handle, "/api/sessions/fake:1/kill", {});
+	await until(() => state.stops.length === 1);
+	const preStop = sessionIds(handle, "?refresh=1");
+	try {
+		await until(() => state.polls === 2);
+		stop.release();
+		expect((await kill).status).toBe(200);
+
+		expect(await soon(sessionIds(handle), "post-stop GET")).toEqual([]);
+		expect(state.polls).toBe(3);
+	} finally {
+		stale.release();
+	}
+	expect(await preStop).toEqual(["fake:1"]);
+	expect(await sessionIds(handle)).toEqual([]);
+	expect(state.polls).toBe(3);
+});
+
+test("a transient failed poll is not cached", async () => {
+	let polls = 0;
+	const handle = start([
+		{
+			id: "fake",
+			listSessions: async () => {
+				polls += 1;
+				return polls === 1
+					? { mode: "failed", message: "HTTP 500", sessions: [] }
+					: { mode: "available", sessions: [session("fake:1")] };
+			},
+		},
+	]);
+
+	expect(await sessionIds(handle)).toEqual([]);
+	expect(await sessionIds(handle)).toEqual(["fake:1"]);
+	expect(await sessionIds(handle)).toEqual(["fake:1"]);
+	expect(polls).toBe(2);
+});
+
+test("a successful follow-up invalidates the provider cache and a failed one does not", async () => {
+	let status = 500;
+	const { state, provider } = liveProvider("cursor-cloud");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [provider],
+		followupDeps: {
+			env: { CURSOR_API_KEY: "test-key" },
+			fetchFn: (async () =>
+				new Response("{}", { status })) as unknown as typeof fetch,
+		},
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+	const followup = () =>
+		post(handle, "/api/sessions/cursor-cloud:1/followup", { text: "go" });
+
+	await sessionIds(handle);
+	await followup();
+	await sessionIds(handle);
+	expect(state.polls).toBe(1);
+
+	status = 200;
+	await followup();
+	await sessionIds(handle);
+	expect(state.polls).toBe(2);
+});
+
+test("a stopped system target invalidates every provider cache", async () => {
+	const cloud = liveProvider("cursor-cloud");
+	const local = liveProvider("delivery");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [cloud.provider, local.provider],
+		emergencyStopExecutor: {
+			stopSystemTargets: async () => [
+				{
+					id: "worker:42",
+					category: "worker",
+					ok: true,
+					status: "stopped",
+					message: "stopped",
+				},
+			],
+		},
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	await sessionIds(handle);
+	await post(handle, "/api/emergency-stop", {
+		sessions: false,
+		workers: true,
+		claudeDesktop: false,
+		cursorIde: false,
+	});
+	await sessionIds(handle);
+	expect([cloud.state.polls, local.state.polls]).toEqual([2, 2]);
+});
+
+test("cursor-cloud default TTL serves cache at 29,999 ms and re-polls at 30,000 ms", async () => {
+	let clock = NOW.getTime();
+	const { state, provider } = liveProvider("cursor-cloud");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [provider],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	await sessionIds(handle);
+	clock += 29_999;
+	await sessionIds(handle);
+	expect(state.polls).toBe(1);
+	clock += 1;
+	await sessionIds(handle);
+	expect(state.polls).toBe(2);
+});
+
+test("cached cursor-cloud replays do not distort burn rates while local providers re-poll", async () => {
+	let clock = NOW.getTime();
+	let tokens = 10_000;
+	let localPolls = 0;
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			{
+				id: "cursor-cloud",
+				listSessions: async () => ({
+					mode: "available",
+					sessions: [
+						session("cursor-cloud:burn", {
+							provider: "cursor-cloud",
+							tokens: { available: true, totalTokens: tokens },
+						}),
+					],
+				}),
+			},
+			{
+				id: "delivery",
+				listSessions: async () => {
+					localPolls += 1;
+					return { mode: "available", sessions: [] };
+				},
+			},
+		],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+	const rate = async () => {
+		const body = await (await fetch(`${handle.url}/api/sessions`)).json();
+		return body.sessions[0].cost.tokensPerMinute;
+	};
+
+	const initial = await rate();
+	tokens += 6_000;
+	clock += 10_000;
+	expect(await rate()).toBe(initial);
+	clock += 10_000;
+	expect(await rate()).toBe(initial);
+	expect(localPolls).toBe(3);
+	clock += 10_000;
+	// 6,000 new tokens over the 30 s between the two real cloud observations.
+	expect(await rate()).toBe(12_000);
+});
+
+async function stalledCloudGuardrails() {
+	let clock = NOW.getTime();
+	const state = {
+		retryAfter: undefined as string | undefined,
+		polls: 0,
+		stopCalls: [] as string[],
+	};
+	const cloud = createCursorCloudProvider({
+		env: { CURSOR_API_KEY: "crsr_test_key_999" },
+		apiBaseUrl: "https://api.example.test",
+		fetchFn: (async (input: unknown) => {
+			const url = new URL(String(input));
+			if (url.pathname.endsWith("/stop")) {
+				state.stopCalls.push(url.pathname);
+				return new Response("{}", { status: 200 });
+			}
+			state.polls += 1;
+			if (state.retryAfter !== undefined) {
+				return new Response("limited", {
+					status: 429,
+					headers: { "Retry-After": state.retryAfter },
+				});
+			}
+			return new Response(
+				JSON.stringify({
+					agents: [
+						{
+							id: "bc-healthy",
+							status: "RUNNING",
+							createdAt: "2026-10-29T11:50:00.000Z",
+							usage: { totalTokens: 500 },
+						},
+					],
+				}),
+				{ status: 200 },
+			);
+		}) as unknown as typeof fetch,
+	});
+	const repoRoot = tempRepo();
+	const handle = startMonitorServer({
+		repoRoot,
+		guardrailsPath: join(repoRoot, ".delivery", "monitor-guardrails.json"),
+		providers: [cloud],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+	await post(handle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 2,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+	const sweepAt = async (seconds: number) => {
+		clock = NOW.getTime() + seconds * 1000;
+		return handle.enforceGuardrailsNow();
+	};
+	return { handle, state, sweepAt };
+}
+
+const BC_HEALTHY_STOP = "/v0/agents/bc-healthy/stop";
+
+test("guardrail auto-stop ignores degraded cursor-cloud data past the stall threshold", async () => {
+	const { state, sweepAt } = await stalledCloudGuardrails();
+
+	for (const seconds of [0, 60, 110]) await sweepAt(seconds);
+	state.retryAfter = "90";
+	const degraded = await sweepAt(140);
+	expect(state.polls).toBe(4);
+	expect(degraded.alerts).toEqual([]);
+	expect(state.stopCalls).toEqual([]);
+});
+
+test("guardrail stall clock restarts when cursor-cloud recovers from a 429 backoff", async () => {
+	const { state, sweepAt } = await stalledCloudGuardrails();
+
+	await sweepAt(0);
+	await sweepAt(60);
+	state.retryAfter = "20";
+	await sweepAt(90);
+	state.retryAfter = undefined;
+	// Recovery inside the 2 minute polling gap, so only degradation can reset.
+	await sweepAt(115);
+	expect(state.polls).toBe(4);
+	// 145 s after the first sample, but only 30 s after recovery.
+	await sweepAt(145);
+	await sweepAt(175);
+	expect(state.stopCalls).toEqual([]);
+	await sweepAt(235);
+	expect(state.stopCalls).toEqual([BC_HEALTHY_STOP]);
+});
+
+test("a guardrail auto-stop evicts the provider cache at the same clock time", async () => {
+	const { handle, state, sweepAt } = await stalledCloudGuardrails();
+
+	for (const seconds of [0, 60, 120]) await sweepAt(seconds);
+	expect(state.stopCalls).toEqual([BC_HEALTHY_STOP]);
+	const polls = state.polls;
+	await sessionIds(handle);
+	expect(state.polls).toBe(polls + 1);
+});
+
+test("POST /api/emergency-stop reports degraded and failed providers as skipped", async () => {
+	const degraded: SessionProvider = {
+		id: "limited",
+		listSessions: async () => ({ mode: "degraded", sessions: [] }),
+	};
+	const handle = start([
+		degraded,
+		fakeProvider("broken", [], "failed", "boom"),
+		fakeProvider("missing", [], "absent"),
+		fakeProvider("healthy", []),
+	]);
+
+	const res = await post(handle, "/api/emergency-stop", {
+		sessions: true,
+		workers: false,
+		claudeDesktop: false,
+		cursorIde: false,
+	});
+	const body = await res.json();
+	expect(body.skipped).toBe(2);
+	expect(body.results).toEqual(
+		["limited:degraded", "broken:failed"].map((entry) => {
+			const [id, mode] = entry.split(":");
+			return {
+				id,
+				category: "session",
+				ok: false,
+				status: "skipped",
+				message: `Provider ${id} is ${mode}; session discovery may be incomplete`,
+			};
+		}),
+	);
 });

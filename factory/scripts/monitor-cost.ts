@@ -145,6 +145,10 @@ export interface CostTrackerOptions {
 
 export interface CostEvaluateOptions {
 	monthlyTokens?: MonthlyTokenSummary;
+	/** When each session was actually fetched, so cached replays add no sample. */
+	observedAtMs?: ReadonlyMap<string, number>;
+	/** Sessions from a degraded provider: no new sample, never stalled or spinning. */
+	degradedSessionIds?: ReadonlySet<string>;
 }
 
 export interface TokenBreakdownInput {
@@ -472,7 +476,10 @@ export function createCostTracker(
 					? clampNonNeg(session.tokens.totalTokens)
 					: null;
 				const prev = history.get(session.id);
-				const dtMs = prev ? nowMs - prev.lastSeenAtMs : null;
+				const sampleMs = evalOptions?.observedAtMs?.get(session.id) ?? nowMs;
+				const degraded =
+					evalOptions?.degradedSessionIds?.has(session.id) === true;
+				const dtMs = prev ? sampleMs - prev.lastSeenAtMs : null;
 				const isStaleOutOfOrder =
 					prev !== undefined && dtMs !== null && dtMs < 0;
 				const isActive = session.status === "active";
@@ -481,15 +488,17 @@ export function createCostTracker(
 				let tokensPerMinute: number | null = null;
 				if (!isActive) {
 					tokensPerMinute = null;
-					if (!isStaleOutOfOrder) {
+					if (!isStaleOutOfOrder && !degraded) {
 						samples = [];
 					}
+				} else if (degraded) {
+					tokensPerMinute = prev?.tokensPerMinute ?? null;
 				} else if (isStaleOutOfOrder) {
 					tokensPerMinute = prev.tokensPerMinute;
 				} else if (currentTokens !== null) {
 					samples = updateRollingSamples(
 						prev ? prev.samples : [],
-						nowMs,
+						sampleMs,
 						currentTokens,
 						burnRateWindowMs,
 					);
@@ -499,15 +508,15 @@ export function createCostTracker(
 					tokensPerMinute = null;
 				}
 
-				const trackable = isTrackableForSpinOrStall(session);
+				const trackable = !degraded && isTrackableForSpinOrStall(session);
 				const activity = session.currentActivity.trim();
 				const isPollingGap = dtMs !== null && dtMs > maxPollGapMs;
 
-				let sameActivitySinceMs = nowMs;
+				let sameActivitySinceMs = sampleMs;
 				let sameActivityPolls = trackable ? 1 : 0;
 				let tokensAtSameActivityStart = currentTokens;
 
-				if (isStaleOutOfOrder) {
+				if (isStaleOutOfOrder && !degraded) {
 					sameActivitySinceMs = prev.sameActivitySinceMs;
 					sameActivityPolls = prev.sameActivityPolls;
 					tokensAtSameActivityStart = prev.tokensAtSameActivityStart;
@@ -524,9 +533,14 @@ export function createCostTracker(
 					tokensAtSameActivityStart = prev.tokensAtSameActivityStart;
 				}
 
-				if (!isStaleOutOfOrder) {
+				if (degraded) {
+					// Keep the last reliable sample; recovery restarts the stall clock.
+					if (prev && !isStaleOutOfOrder) {
+						history.set(session.id, { ...prev, lastTrackable: false });
+					}
+				} else if (!isStaleOutOfOrder) {
 					history.set(session.id, {
-						lastSeenAtMs: nowMs,
+						lastSeenAtMs: sampleMs,
 						lastStatus: session.status,
 						lastTrackable: trackable,
 						lastTokens: currentTokens,
@@ -539,10 +553,12 @@ export function createCostTracker(
 					});
 				}
 
-				const effectiveNowMs = isStaleOutOfOrder ? prev.lastSeenAtMs : nowMs;
-				const effectiveTrackable = isStaleOutOfOrder
-					? prev.lastTrackable
-					: trackable;
+				const effectiveNowMs = isStaleOutOfOrder ? prev.lastSeenAtMs : sampleMs;
+				const effectiveTrackable = degraded
+					? false
+					: isStaleOutOfOrder
+						? prev.lastTrackable
+						: trackable;
 				const effectiveTokens = isStaleOutOfOrder
 					? prev.lastTokens
 					: currentTokens;

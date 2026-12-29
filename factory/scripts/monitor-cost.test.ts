@@ -708,6 +708,41 @@ test("out-of-order evaluate calls (dtMs < 0) preserve newer tracker state instea
 	expect(at180.sessionCosts["s-ooo"]?.tokensPerMinute).toBe(10_000);
 });
 
+test("an out-of-order degraded evaluation is never stalled and leaves healthy history intact", () => {
+	const tracker = createCostTracker({
+		minPollsSameActivity: 3,
+		highBurnTokensPerMinute: 5_000,
+	});
+	const base = Date.parse("2026-10-29T12:00:00.000Z");
+	const evaluate = (seconds: number, tokens: number, degraded = false) =>
+		tracker.evaluate(
+			[
+				session({
+					id: "s-ooo-degraded",
+					currentActivity: "Looping",
+					tokens: { available: true, totalTokens: tokens },
+				}),
+			],
+			new Date(base + seconds * 1000),
+			degraded
+				? { degradedSessionIds: new Set(["s-ooo-degraded"]) }
+				: undefined,
+		).sessionCosts["s-ooo-degraded"];
+
+	evaluate(0, 10_000);
+	evaluate(60, 20_000);
+	expect(evaluate(120, 30_000)?.spinning).toBe(true);
+
+	const stale = evaluate(115, 29_000, true);
+	expect(stale?.stalledMinutes).toBe(0);
+	expect(stale?.spinning).toBe(false);
+
+	const resumed = evaluate(180, 40_000);
+	expect(resumed?.stalledMinutes).toBe(3);
+	expect(resumed?.spinning).toBe(true);
+	expect(resumed?.tokensPerMinute).toBe(10_000);
+});
+
 test("rolling burn-rate window prunes samples older than 5 minutes, ignores negative steps, and handles gaps and high-frequency polls", () => {
 	const tracker = createCostTracker();
 	const base = Date.parse("2026-10-29T12:00:00.000Z");

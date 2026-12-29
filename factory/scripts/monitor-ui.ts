@@ -3043,7 +3043,7 @@ function render(snapshot, serverSummary) {
   renderView();
 }
 
-function query() {
+function query(forceRefresh) {
   var params = new URLSearchParams();
   var provider = $("filter-provider").value;
   var runtime = $("filter-runtime").value;
@@ -3051,6 +3051,7 @@ function query() {
   if (provider) params.set("provider", provider);
   if (runtime) params.set("runtime", runtime);
   if (runId) params.set("runId", runId);
+  if (forceRefresh) params.set("refresh", "1");
   var text = params.toString();
   return text ? "?" + text : "";
 }
@@ -3083,12 +3084,40 @@ function refreshDigest() {
     .catch(function () {});
 }
 
-function scheduleNext() {
-  if (state.timer) clearTimeout(state.timer);
-  state.timer = state.autoRefresh ? setTimeout(refresh, 3000) : null;
+var AUTO_REFRESH_INTERVAL_MS = 10000;
+
+function isDocumentHidden() {
+  return Boolean(typeof document !== "undefined" && document.hidden === true);
 }
 
-function refresh() {
+function scheduleNext() {
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  if (!state.autoRefresh || isDocumentHidden()) return;
+  state.timer = setTimeout(function () {
+    state.timer = null;
+    if (!state.autoRefresh || isDocumentHidden()) return;
+    refresh();
+  }, AUTO_REFRESH_INTERVAL_MS);
+}
+
+function onVisibilityChange() {
+  if (isDocumentHidden()) {
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    return;
+  }
+  if (state.autoRefresh) {
+    refresh();
+  }
+}
+
+function refresh(refreshOpts) {
+  var forceRefresh = Boolean(refreshOpts && refreshOpts.force === true);
   if (state.timer) {
     clearTimeout(state.timer);
     state.timer = null;
@@ -3112,7 +3141,7 @@ function refresh() {
   }
   refreshRuns();
   if (state.activeTab === "digest") refreshDigest();
-  return fetch("/api/sessions" + query(), opts)
+  return fetch("/api/sessions" + query(forceRefresh), opts)
     .then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
       return res.json();
@@ -3183,9 +3212,12 @@ if ($("chime-toggle")) {
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 }
 
-$("refresh").addEventListener("click", refresh);
+$("refresh").addEventListener("click", function () {
+  refresh({ force: true });
+});
 var guardrailsBtn = $("guardrails-btn");
 if (guardrailsBtn) guardrailsBtn.addEventListener("click", openGuardrailsDialog);
 $("kill-all").addEventListener("click", confirmKillAll);
@@ -3344,7 +3376,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <button id="view-cards" class="toggle-btn active" type="button">Cards</button>
 <button id="view-timeline" class="toggle-btn" type="button">Timeline</button>
 </div>
-<label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 3s</label>
+<label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 10s</label>
 <label class="toggle"><input id="alerts-toggle" type="checkbox"> Alerts</label>
 <label class="toggle"><input id="chime-toggle" type="checkbox"> Chime</label>
 <label class="toggle"><input id="notify-pauses" type="checkbox"> Notify on pause</label>

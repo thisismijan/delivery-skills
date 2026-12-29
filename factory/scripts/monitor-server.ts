@@ -92,6 +92,8 @@ export interface MonitorServerHandle {
 const LOOPBACK = "127.0.0.1";
 const DEFAULT_PORT = 4319;
 const DEFAULT_COLLISIONS_CACHE_TTL_MS = 2_000;
+const DEFAULT_LOCAL_PROVIDER_TTL_MS = 5_000;
+const DEFAULT_CURSOR_CLOUD_TTL_MS = 30_000;
 const DEFAULT_GUARDRAIL_SWEEP_MS = 15_000;
 const LOOPBACK_HOST = /^127\.0\.0\.1(:\d+)?$/;
 
@@ -269,6 +271,8 @@ export function startMonitorServer(options: {
 	gitRunner?: CollisionGitRunner;
 	sessionHints?: Readonly<Record<string, SessionWorktreeHint>>;
 	collisionsCacheTtlMs?: number;
+	providerCacheTtlMs?: Readonly<Record<string, number>>;
+	defaultProviderTtlMs?: number;
 	timelineRecorder?: TimelineRecorder;
 	timelineHistoryPath?: string | null;
 	guardrailsPath?: string;
@@ -306,6 +310,135 @@ export function startMonitorServer(options: {
 	const emergencyStop: EmergencyStopExecutor =
 		options.emergencyStopExecutor ?? createEmergencyStopExecutor();
 	const now = options.now ?? (() => new Date());
+	type ProviderListResult = Awaited<
+		ReturnType<SessionProvider["listSessions"]>
+	>;
+	interface ProviderCacheEntry {
+		atMs: number;
+		expiresAtMs: number;
+		result: ProviderListResult;
+	}
+	const defaultProviderTtlMs = Math.max(
+		0,
+		options.defaultProviderTtlMs ?? DEFAULT_LOCAL_PROVIDER_TTL_MS,
+	);
+	const providerCacheTtls: Record<string, number> = {
+		"cursor-cloud": DEFAULT_CURSOR_CLOUD_TTL_MS,
+		...(options.providerCacheTtlMs ?? {}),
+	};
+	const ttlForProvider = (providerId: string): number => {
+		const configured = providerCacheTtls[providerId];
+		return Math.max(0, configured ?? defaultProviderTtlMs);
+	};
+	interface ProviderPoll {
+		/** When the data was actually fetched; cache hits keep the original time. */
+		atMs: number;
+		result: ProviderListResult;
+	}
+	const providerCache = new Map<string, ProviderCacheEntry>();
+	const inFlightByProvider = new Map<string, Promise<ProviderPoll>>();
+	const providerGen = new Map<string, number>();
+
+	/** Drops the cache and detaches any in-flight poll so it cannot be reused. */
+	const invalidateProvider = (providerId: string): void => {
+		providerGen.set(providerId, (providerGen.get(providerId) ?? 0) + 1);
+		providerCache.delete(providerId);
+		inFlightByProvider.delete(providerId);
+	};
+
+	const pollProvider = async (
+		provider: SessionProvider,
+		currentNow: Date,
+		bypassCache: boolean,
+	): Promise<ProviderPoll> => {
+		const nowMs = currentNow.getTime();
+		const ttlMs = ttlForProvider(provider.id);
+		if (!bypassCache && ttlMs > 0) {
+			const cached = providerCache.get(provider.id);
+			if (
+				cached !== undefined &&
+				nowMs >= cached.atMs &&
+				nowMs < cached.expiresAtMs
+			) {
+				return cached;
+			}
+		}
+		if (bypassCache) invalidateProvider(provider.id);
+		const existing = inFlightByProvider.get(provider.id);
+		if (existing !== undefined) {
+			return existing;
+		}
+		const gen = providerGen.get(provider.id) ?? 0;
+		const pending = (async () => {
+			const result = await provider.listSessions(currentNow);
+			if (
+				ttlMs > 0 &&
+				result.mode !== "failed" &&
+				(providerGen.get(provider.id) ?? 0) === gen
+			) {
+				const backoffUntilMs = provider.getBackoffUntilMs?.() ?? 0;
+				const expiresAtMs =
+					backoffUntilMs > nowMs
+						? Math.min(nowMs + ttlMs, backoffUntilMs)
+						: nowMs + ttlMs;
+				providerCache.set(provider.id, {
+					atMs: nowMs,
+					expiresAtMs,
+					result,
+				});
+			}
+			return { atMs: nowMs, result };
+		})();
+		inFlightByProvider.set(provider.id, pending);
+		try {
+			return await pending;
+		} finally {
+			if (inFlightByProvider.get(provider.id) === pending) {
+				inFlightByProvider.delete(provider.id);
+			}
+		}
+	};
+
+	/** A snapshot plus how much the cost tracker may trust each session. */
+	const getObservedSnapshot = async (
+		currentNow: Date,
+		snapshotOptions?: { bypassCache?: boolean },
+	) => {
+		const bypassCache = snapshotOptions?.bypassCache === true;
+		const observedAtMs = new Map<string, number>();
+		const degradedSessionIds = new Set<string>();
+		const wrapped: SessionProvider[] = providers.map((provider) => ({
+			id: provider.id,
+			listSessions: async (ts) => {
+				const { atMs, result } = await pollProvider(provider, ts, bypassCache);
+				for (const session of result.sessions) {
+					observedAtMs.set(session.id, atMs);
+					if (result.mode === "degraded") degradedSessionIds.add(session.id);
+				}
+				return result;
+			},
+		}));
+		const snapshot = await aggregateSessions(wrapped, currentNow);
+		return { snapshot, observedAtMs, degradedSessionIds };
+	};
+
+	const getSnapshot = async (
+		currentNow: Date,
+		snapshotOptions?: { bypassCache?: boolean },
+	) => (await getObservedSnapshot(currentNow, snapshotOptions)).snapshot;
+
+	const stopAndInvalidate = async (
+		sessions: readonly AgentSession[],
+		id: string,
+	): Promise<KillResult> => {
+		const outcome = await killSession(providers, sessions, id);
+		if (outcome.ok) {
+			const target = sessions.find((s) => s.id === id);
+			if (target) invalidateProvider(target.provider);
+		}
+		return outcome;
+	};
+
 	const collisionsCacheTtlMs = Math.max(
 		0,
 		options.collisionsCacheTtlMs ?? DEFAULT_COLLISIONS_CACHE_TTL_MS,
@@ -328,7 +461,7 @@ export function startMonitorServer(options: {
 			return inFlightCollisions;
 		}
 		const pending = (async () => {
-			const snapshot = await aggregateSessions(providers, currentNow);
+			const snapshot = await getSnapshot(currentNow);
 			const report = await detectFileCollisions({
 				repoRoot: options.repoRoot,
 				sessions: snapshot.sessions,
@@ -399,20 +532,21 @@ export function startMonitorServer(options: {
 		if (enforceOptions?.backgroundSweep && !config.autoStopSpinning) {
 			return { enabled: true, alerts: [], actions: [] };
 		}
-		const snapshot = await aggregateSessions(providers, currentNow);
+		const { snapshot, observedAtMs, degradedSessionIds } =
+			await getObservedSnapshot(currentNow);
 		const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
+		// Degraded sessions never read as stalled or spinning, so never auto-stop.
 		const { costSummary, sessionCosts } = costTracker.evaluate(
 			snapshot.sessions,
 			currentNow,
-			{ monthlyTokens },
+			{ monthlyTokens, observedAtMs, degradedSessionIds },
 		);
 		return guardrailEnforcer.enforce({
 			config,
 			sessions: snapshot.sessions,
 			costSummary,
 			sessionCosts,
-			stopSession: (target) =>
-				killSession(providers, snapshot.sessions, target.id),
+			stopSession: (target) => stopAndInvalidate(snapshot.sessions, target.id),
 			monitorSessionIds,
 			now: currentNow,
 		});
@@ -578,20 +712,32 @@ export function startMonitorServer(options: {
 					}
 					const results: EmergencyStopResultItem[] = [];
 					if (opts.sessions) {
-						const snapshot = await aggregateSessions(providers, now());
+						const snapshot = await getSnapshot(now(), { bypassCache: true });
 						const killable = snapshot.sessions.filter(
 							(s) => s.capabilities.canKill,
 						);
 						for (const session of killable) {
-							const outcome = await killSession(
-								providers,
+							const outcome = await stopAndInvalidate(
 								snapshot.sessions,
 								session.id,
 							);
 							results.push({ ...outcome, category: "session" });
 						}
+						for (const { provider, mode } of snapshot.providers) {
+							if (mode !== "degraded" && mode !== "failed") continue;
+							results.push({
+								id: provider,
+								category: "session",
+								ok: false,
+								status: "skipped",
+								message: `Provider ${provider} is ${mode}; session discovery may be incomplete`,
+							});
+						}
 					}
 					const systemResults = await emergencyStop.stopSystemTargets(opts);
+					if (systemResults.some((r) => r.status === "stopped")) {
+						for (const provider of providers) invalidateProvider(provider.id);
+					}
 					results.push(...systemResults);
 					const count = (status: KillStatus) =>
 						results.filter((r) => r.status === status).length;
@@ -658,10 +804,10 @@ export function startMonitorServer(options: {
 					if (!parsed.success) {
 						return json({ error: "Body must be { targetIds: string[] }" }, 400);
 					}
-					const snapshot = await aggregateSessions(providers, now());
+					const snapshot = await getSnapshot(now(), { bypassCache: true });
 					const results: KillResult[] = [];
 					for (const id of new Set(parsed.data.targetIds)) {
-						results.push(await killSession(providers, snapshot.sessions, id));
+						results.push(await stopAndInvalidate(snapshot.sessions, id));
 					}
 					const count = (status: KillStatus) =>
 						results.filter((r) => r.status === status).length;
@@ -684,17 +830,13 @@ export function startMonitorServer(options: {
 					} catch {
 						return json({ error: "Invalid session id" }, 400);
 					}
-					const snapshot = await aggregateSessions(providers, now());
+					const snapshot = await getSnapshot(now(), { bypassCache: true });
 					if (!snapshot.sessions.some((session) => session.id === id)) {
 						return json({ error: "Session not found" }, 404);
 					}
-					return json(
-						await killSession(providers, snapshot.sessions, id),
-						200,
-						{
-							"Cache-Control": "no-store",
-						},
-					);
+					return json(await stopAndInvalidate(snapshot.sessions, id), 200, {
+						"Cache-Control": "no-store",
+					});
 				}
 				const followupMatch = /^\/api\/sessions\/([^/]+)\/followup$/.exec(
 					url.pathname,
@@ -721,20 +863,18 @@ export function startMonitorServer(options: {
 							400,
 						);
 					}
-					const snapshot = await aggregateSessions(providers, now());
+					const snapshot = await getSnapshot(now());
 					const target = snapshot.sessions.find((session) => session.id === id);
 					if (!target) {
 						return json({ error: "Session not found" }, 404);
 					}
-					return json(
-						await sendSessionFollowup(
-							target,
-							parsed.data.text,
-							options.followupDeps,
-						),
-						200,
-						{ "Cache-Control": "no-store" },
+					const outcome = await sendSessionFollowup(
+						target,
+						parsed.data.text,
+						options.followupDeps,
 					);
+					if (outcome.ok) invalidateProvider(target.provider);
+					return json(outcome, 200, { "Cache-Control": "no-store" });
 				}
 				const openMatch = /^\/api\/sessions\/([^/]+)\/open$/.exec(url.pathname);
 				if (openMatch) {
@@ -744,7 +884,7 @@ export function startMonitorServer(options: {
 					} catch {
 						return json({ error: "Invalid session id" }, 400);
 					}
-					const snapshot = await aggregateSessions(providers, now());
+					const snapshot = await getSnapshot(now());
 					const session = snapshot.sessions.find((s) => s.id === id);
 					if (!session) {
 						return json({ error: "Session not found" }, 404);
@@ -826,7 +966,7 @@ export function startMonitorServer(options: {
 					} catch {
 						return json({ error: "Invalid session id" }, 400);
 					}
-					const snapshot = await aggregateSessions(providers, now());
+					const snapshot = await getSnapshot(now());
 					const session = snapshot.sessions.find((s) => s.id === id);
 					if (!session) {
 						return json({ error: "Session not found" }, 404);
@@ -862,14 +1002,17 @@ export function startMonitorServer(options: {
 					}
 					filter.runtime = parsed.data;
 				}
+				const refreshParam = url.searchParams.get("refresh");
+				const bypassCache = refreshParam === "1" || refreshParam === "true";
 				const currentNow = now();
-				const snapshot = await aggregateSessions(providers, currentNow);
+				const { snapshot, observedAtMs, degradedSessionIds } =
+					await getObservedSnapshot(currentNow, { bypassCache });
 				timeline.recordSnapshot(snapshot, currentNow);
 				const monthlyTokens = monthlyReader.read(currentNow, snapshot.sessions);
 				const { costSummary, sessionCosts } = costTracker.evaluate(
 					snapshot.sessions,
 					currentNow,
-					{ monthlyTokens },
+					{ monthlyTokens, observedAtMs, degradedSessionIds },
 				);
 				const { config: guardrailsConfig, configError } =
 					await readGuardrailsState(guardrailsFile);
@@ -936,7 +1079,7 @@ export function startMonitorServer(options: {
 				}
 				const currentNow = now();
 				if (timeline.getSamples().length === 0) {
-					const snapshot = await aggregateSessions(providers, currentNow);
+					const snapshot = await getSnapshot(currentNow);
 					timeline.recordSnapshot(snapshot, currentNow);
 				}
 				return json(
