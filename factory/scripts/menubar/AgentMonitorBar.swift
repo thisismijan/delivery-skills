@@ -25,6 +25,7 @@ struct DeliveryMeta: Decodable {
 struct SessionAttention: Decodable {
     let state: String
     let reason: String
+    let updatedAt: String?
 }
 
 struct AgentSession: Decodable {
@@ -95,6 +96,53 @@ func sessionNeedsInput(_ session: AgentSession) -> Bool {
 
 func sessionFinishedUnviewed(_ session: AgentSession) -> Bool {
     session.attention?.state == "finished_unviewed"
+}
+
+let isoFormatterWithFractional: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return formatter
+}()
+
+let isoFormatterStandard: ISO8601DateFormatter = {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter
+}()
+
+func parseIsoTimestamp(_ raw: String?) -> Double? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        return nil
+    }
+    if let date = isoFormatterWithFractional.date(from: trimmed) {
+        return date.timeIntervalSince1970
+    }
+    if let date = isoFormatterStandard.date(from: trimmed) {
+        return date.timeIntervalSince1970
+    }
+    return nil
+}
+
+func sessionCompletionTimestamp(_ session: AgentSession) -> Double? {
+    if let updatedAt = session.attention?.updatedAt {
+        return parseIsoTimestamp(updatedAt)
+    }
+    guard let start = parseIsoTimestamp(session.startedAt) else {
+        return nil
+    }
+    let duration = (session.durationSeconds.isFinite && session.durationSeconds > 0) ? session.durationSeconds : 0
+    return start + duration
+}
+
+func sortUnviewedNewestFirst(_ sessions: [AgentSession]) -> [AgentSession] {
+    return sessions.sorted { lhs, rhs in
+        let lhsTs = sessionCompletionTimestamp(lhs) ?? -Double.infinity
+        let rhsTs = sessionCompletionTimestamp(rhs) ?? -Double.infinity
+        if lhsTs != rhsTs {
+            return lhsTs > rhsTs
+        }
+        return lhs.id < rhs.id
+    }
 }
 
 func sessionRepo(_ session: AgentSession) -> String? {
@@ -309,7 +357,9 @@ final class AgentMonitorBarApp: NSObject, NSApplicationDelegate {
 
             let attention = snapshot.sessions.filter { sessionNeedsInput($0) }
             let active = snapshot.sessions.filter { !sessionNeedsInput($0) && $0.status.lowercased() == "active" }
-            let unviewed = snapshot.sessions.filter { !sessionNeedsInput($0) && $0.status.lowercased() != "active" && sessionFinishedUnviewed($0) }
+            let unviewed = sortUnviewedNewestFirst(
+                snapshot.sessions.filter { !sessionNeedsInput($0) && $0.status.lowercased() != "active" && sessionFinishedUnviewed($0) }
+            )
             let other = snapshot.sessions.filter { !sessionNeedsInput($0) && $0.status.lowercased() != "active" && !sessionFinishedUnviewed($0) }
             if snapshot.sessions.isEmpty {
                 let empty = NSMenuItem(title: "No active agent sessions", action: nil, keyEquivalent: "")
