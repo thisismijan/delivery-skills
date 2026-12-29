@@ -795,3 +795,154 @@ test("HTTP 429 on a later pagination page enters backoff and retains last-good s
 	expect(duringBackoff.mode).toBe("degraded");
 	expect(calls).toHaveLength(callsAfterLimit);
 });
+
+const running = (id: string) => ({
+	id,
+	status: "RUNNING",
+	createdAt: "2026-12-16T11:00:00.000Z",
+});
+
+const at = (ms: number) => new Date(NOW.getTime() + ms);
+
+test("HTTP 429 from /usage backs off and returns the fetched sessions in degraded mode", async () => {
+	for (const [header, backoffMs] of [
+		["45", 45_000],
+		[null, 60_000],
+		["5", 15_000],
+		["900", 300_000],
+	] as const) {
+		let limited = true;
+		const { fetchFn, calls } = mockFetch((url) => {
+			if (url.pathname === "/v0/agents") {
+				return jsonRes({ agents: [running("u1")] });
+			}
+			if (!limited) return jsonRes({ totalTokens: 7 });
+			return new Response(`slow down ${KEY}\n${BASIC}`, {
+				status: 429,
+				headers: header === null ? {} : { "Retry-After": header },
+			});
+		});
+		const provider = createCursorCloudProvider({
+			env,
+			fetchFn,
+			apiBaseUrl: BASE,
+		});
+
+		const first = await provider.listSessions(NOW);
+		expect(first.mode).toBe("degraded");
+		expect(first.sessions.map((s) => s.id)).toEqual(["cursor-cloud:u1"]);
+		expect(first.message).toContain("429");
+		expect(first.message).not.toMatch(/[\n\r\t]/);
+		assertNoLeak(first);
+		const callsAfterLimit = calls.length;
+
+		limited = false;
+		const blocked = await provider.listSessions(at(backoffMs - 1));
+		expect(blocked.mode).toBe("degraded");
+		expect(blocked.sessions.map((s) => s.id)).toEqual(["cursor-cloud:u1"]);
+		expect(calls).toHaveLength(callsAfterLimit);
+
+		const recovered = await provider.listSessions(at(backoffMs));
+		expect(recovered.mode).toBe("available");
+		expect(recovered.sessions[0]?.tokens).toMatchObject({ totalTokens: 7 });
+	}
+});
+
+test("the first /usage HTTP 429 aborts the remaining usage lookups of that poll", async () => {
+	let aborted = 0;
+	const fetchFn = (async (input: unknown, init?: RequestInit) => {
+		const url = new URL(String(input));
+		if (url.pathname === "/v0/agents") {
+			return jsonRes({ agents: [running("a1"), running("a2")] });
+		}
+		if (url.pathname === "/v0/agents/a1/usage") {
+			return new Response("limited", { status: 429 });
+		}
+		return new Promise<Response>((_, reject) => {
+			const fail = () => {
+				aborted += 1;
+				reject(new Error("aborted"));
+			};
+			if (init?.signal?.aborted) fail();
+			else init?.signal?.addEventListener("abort", fail);
+		});
+	}) as unknown as typeof fetch;
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+		usageTimeoutMs: 60_000,
+	});
+
+	const result = await provider.listSessions(NOW);
+	expect(result.mode).toBe("degraded");
+	expect(result.sessions).toHaveLength(2);
+	expect(aborted).toBe(1);
+});
+
+test("an older poll that resolves late neither clears a newer 429 backoff nor replaces newer sessions", async () => {
+	for (const newer of ["rate-limited", "listed"] as const) {
+		let listCalls = 0;
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const fetchFn = (async (input: unknown) => {
+			const url = new URL(String(input));
+			if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+			listCalls += 1;
+			if (listCalls === 1) {
+				await gate;
+				return jsonRes({ agents: [running("old")] });
+			}
+			if (listCalls === 2 && newer === "listed") {
+				return jsonRes({ agents: [running("new")] });
+			}
+			return new Response("limited", { status: 429 });
+		}) as unknown as typeof fetch;
+		const provider = createCursorCloudProvider({
+			env,
+			fetchFn,
+			apiBaseUrl: BASE,
+		});
+
+		const older = provider.listSessions(NOW);
+		await provider.listSessions(at(1_000));
+		release();
+		await older;
+
+		if (newer === "rate-limited") {
+			expect(provider.getBackoffUntilMs?.()).toBe(at(61_000).getTime());
+		} else {
+			const limited = await provider.listSessions(at(2_000));
+			expect(limited.sessions.map((s) => s.id)).toEqual(["cursor-cloud:new"]);
+		}
+	}
+});
+
+test("changing CURSOR_API_KEY drops the previous key's sessions and backoff", async () => {
+	const mutableEnv = { CURSOR_API_KEY: "crsr_first_key" };
+	let limited = false;
+	const { fetchFn, calls } = mockFetch((url) => {
+		if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+		return limited
+			? new Response("limited", { status: 429 })
+			: jsonRes({ agents: [running("first")] });
+	});
+	const provider = createCursorCloudProvider({
+		env: mutableEnv,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	await provider.listSessions(NOW);
+	limited = true;
+	expect((await provider.listSessions(at(1_000))).mode).toBe("degraded");
+	const before = calls.length;
+
+	mutableEnv.CURSOR_API_KEY = "crsr_second_key";
+	const switched = await provider.listSessions(at(2_000));
+	expect(calls.length).toBe(before + 1);
+	expect(switched.mode).toBe("failed");
+	expect(switched.sessions).toEqual([]);
+});

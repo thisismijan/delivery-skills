@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Per-provider TTL cache and in-flight poll deduplication
-The monitor server SHALL cache each registered provider's `listSessions` result per provider with default TTLs of `30_000` ms for `cursor-cloud` and `5_000` ms for local providers (injectable via optional `providerCacheTtlMs` and `defaultProviderTtlMs` options on `startMonitorServer`), deduplicate concurrent in-flight polls for the same provider across `/api/sessions`, `/api/collisions`, `/api/timeline`, and background sweeps, and support `GET /api/sessions?refresh=1` to bypass the server TTL cache while still honoring active provider 429 backoff windows.
+The monitor server SHALL cache each registered provider's `listSessions` result per provider with default TTLs of `30_000` ms for `cursor-cloud` and `5_000` ms for local providers (injectable via optional `providerCacheTtlMs` and `defaultProviderTtlMs` options on `startMonitorServer`), deduplicate concurrent in-flight polls for the same provider across `/api/sessions`, `/api/collisions`, `/api/timeline`, and background sweeps, and support `GET /api/sessions?refresh=1` to bypass the server TTL cache while still honoring active provider 429 backoff windows. Stop routes and `refresh=1` SHALL start a fresh poll, `failed` results SHALL NOT be cached, and a poll that began before a successful stop or follow-up SHALL NOT be reused.
 
 #### Scenario: Repeated requests within provider TTLs serve cached snapshots without duplicate upstream calls
 - **GIVEN** a monitor server with a `cursor-cloud` provider (30s default TTL) and a local provider (5s default TTL)
@@ -18,8 +18,26 @@ The monitor server SHALL cache each registered provider's `listSessions` result 
 - **WHEN** a client requests `GET /api/sessions?refresh=1`
 - **THEN** healthy providers are re-polled immediately bypassing the TTL cache, while a `cursor-cloud` provider in active HTTP 429 backoff skips upstream network calls and continues serving its degraded cached sessions
 
+#### Scenario: Stop routes act on a fresh snapshot
+- **GIVEN** a cached snapshot, or a poll already in flight, that predates a newly started session
+- **WHEN** an operator calls a stop route within the provider TTL
+- **THEN** the provider is polled again, the new session can be stopped, and later reads do not reuse data from before the stop
+
+### Requirement: Cached and degraded data never drives burn rates or auto-stop
+The monitor SHALL sample cost telemetry only at the time provider data was fetched, and SHALL NOT mark a session of a `degraded` provider as stalled or spinning.
+
+#### Scenario: Cached replays add no burn-rate sample
+- **GIVEN** a cached `cursor-cloud` result and a local provider that re-polls more often
+- **WHEN** `GET /api/sessions` is served again inside the cloud TTL
+- **THEN** the cloud burn rate is unchanged
+
+#### Scenario: A rate-limited provider is not auto-stopped
+- **GIVEN** `autoStopSpinning` is enabled and `cursor-cloud` is serving `degraded` sessions
+- **WHEN** a guardrail sweep runs after the stall limit
+- **THEN** no cloud session is stopped, and its stall clock restarts when fresh data returns
+
 ### Requirement: Cursor Cloud HTTP 429 backoff and stale-while-revalidate
-When the Cursor Cloud API returns HTTP `429`, the `cursor-cloud` provider SHALL parse the `Retry-After` header (integer seconds or HTTP-date, clamped to `15s..300s`, defaulting to `60s` when absent or invalid), enter a backoff window until `now + backoffMs`, skip upstream fetches until backoff expires, retain the last known good session list, and return `mode: "degraded"` with a credential-scrubbed single-line rate-limit notice. When no prior successful snapshot exists, it SHALL return `mode: "failed"` with a scrubbed single-line notice.
+When the Cursor Cloud API returns HTTP `429` from the agent list or a usage lookup, the `cursor-cloud` provider SHALL parse the `Retry-After` header (integer seconds or HTTP-date, clamped to `15s..300s`, defaulting to `60s` when absent or invalid), enter a backoff window until `now + backoffMs`, skip upstream fetches until backoff expires, retain the last known good session list, and return `mode: "degraded"` with a credential-scrubbed single-line rate-limit notice. When no prior successful snapshot exists, it SHALL return `mode: "failed"` with a scrubbed single-line notice.
 
 #### Scenario: HTTP 429 with Retry-After retains last-good sessions in degraded mode until backoff expires
 - **GIVEN** `cursor-cloud` previously listed active sessions successfully and a subsequent upstream call returns HTTP `429` with `Retry-After: 45`

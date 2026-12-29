@@ -25,7 +25,7 @@ The Agent Session Monitor server currently invokes every registered session prov
 
 ## Impact
 
-- Scoped to `factory/scripts/monitor-server.ts`, `factory/scripts/cursor-cloud-provider.ts`, `factory/scripts/monitor-ui.ts`, `factory/scripts/monitor-types.ts` (optional `getBackoffUntilMs` hook), and their colocated unit tests.
+- Scoped to `factory/scripts/monitor-server.ts`, `factory/scripts/cursor-cloud-provider.ts`, `factory/scripts/monitor-ui.ts`, `factory/scripts/monitor-cost.ts`, `factory/scripts/monitor-types.ts` (optional `getBackoffUntilMs` hook), and their colocated unit tests.
 - Preserves strict `127.0.0.1` loopback binding, CSRF/Origin/Host guards, `textContent`-only DOM construction, and credential scrubbing.
 
 ## Out of Scope

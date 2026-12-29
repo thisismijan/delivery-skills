@@ -13,3 +13,8 @@
 ## 3. Verification
 
 - [x] 3.1 Run `bun run check` and targeted `bun test` suites inside `factory/` with 100% pass rate.
+
+## 4. MR !140 review fixes
+
+- [x] 4.1 Add regression tests for stop-route freshness, in-flight invalidation, failed-result caching, degraded guardrail safety, usage 429 backoff, and cached burn rates.
+- [x] 4.2 Fix `monitor-server.ts`, `cursor-cloud-provider.ts`, and `monitor-cost.ts`.

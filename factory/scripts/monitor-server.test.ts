@@ -2838,3 +2838,362 @@ test("GET /api/sessions?refresh=1 bypasses cache TTL for healthy providers while
 		fourth.providers.find((p) => p.provider === "cursor-cloud")?.mode,
 	).toBe("available");
 });
+
+function deferred() {
+	let release: () => void = () => {};
+	const promise = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	return { promise, release };
+}
+
+/** Fails the test fast instead of hanging when a request joins a stuck poll. */
+function soon<T>(promise: Promise<T>, label: string): Promise<T> {
+	return Promise.race([
+		promise,
+		new Promise<never>((_, reject) =>
+			setTimeout(() => reject(new Error(`timed out: ${label}`)), 1_000),
+		),
+	]);
+}
+
+async function until(condition: () => boolean): Promise<void> {
+	for (let i = 0; i < 500 && !condition(); i++) {
+		await new Promise((resolve) => setTimeout(resolve, 2));
+	}
+	expect(condition()).toBe(true);
+}
+
+/** A killable provider whose live session list and poll timing the test controls. */
+function liveProvider(id = "fake") {
+	const state = {
+		live: [`${id}:1`],
+		polls: 0,
+		stops: [] as string[],
+		holdPoll: new Map<number, Promise<void>>(),
+		holdStop: undefined as Promise<void> | undefined,
+	};
+	const provider: SessionProvider = {
+		id,
+		listSessions: async () => {
+			state.polls += 1;
+			const sessions = state.live.map((s) => killable(s, { provider: id }));
+			await state.holdPoll.get(state.polls);
+			return { mode: "available", sessions };
+		},
+		stopSession: async (sessionId) => {
+			state.stops.push(sessionId);
+			await state.holdStop;
+			state.live = state.live.filter((s) => s !== sessionId);
+			return { ok: true, message: "stopped" };
+		},
+	};
+	return { state, provider };
+}
+
+const sessionIds = async (handle: MonitorServerHandle, query = "") =>
+	MonitorSnapshot.parse(
+		await (await fetch(`${handle.url}/api/sessions${query}`)).json(),
+	).sessions.map((s) => s.id);
+
+test("every stop route discovers a session started inside the cache TTL", async () => {
+	const routes = [
+		{
+			path: "/api/emergency-stop",
+			body: {
+				sessions: true,
+				workers: false,
+				claudeDesktop: false,
+				cursorIde: false,
+			},
+		},
+		{ path: "/api/sessions/kill-all", body: { targetIds: ["fake:new"] } },
+		{ path: "/api/sessions/fake:new/kill", body: {} },
+	];
+	for (const route of routes) {
+		const { state, provider } = liveProvider();
+		const handle = start([provider]);
+		expect(await sessionIds(handle)).toEqual(["fake:1"]);
+
+		state.live.push("fake:new");
+		const res = await post(handle, route.path, route.body);
+		expect(res.status).toBe(200);
+		expect(state.stops).toContain("fake:new");
+	}
+});
+
+test("a stop route starts a fresh poll instead of joining one already in flight", async () => {
+	const { state, provider } = liveProvider();
+	const handle = start([provider]);
+	const stuck = deferred();
+	state.holdPoll.set(1, stuck.promise);
+
+	const pending = fetch(`${handle.url}/api/sessions`);
+	try {
+		await until(() => state.polls === 1);
+		state.live.push("fake:new");
+		const res = await soon(
+			post(handle, "/api/sessions/fake:new/kill", {}),
+			"kill",
+		);
+		expect(res.status).toBe(200);
+		expect(state.stops).toEqual(["fake:new"]);
+	} finally {
+		stuck.release();
+		await pending;
+	}
+});
+
+test("a poll in flight across a stop is neither joined afterwards nor cached", async () => {
+	const { state, provider } = liveProvider();
+	const handle = start([provider]);
+	const stop = deferred();
+	const stale = deferred();
+	state.holdStop = stop.promise;
+	state.holdPoll.set(2, stale.promise);
+
+	const kill = post(handle, "/api/sessions/fake:1/kill", {});
+	await until(() => state.stops.length === 1);
+	const preStop = sessionIds(handle, "?refresh=1");
+	try {
+		await until(() => state.polls === 2);
+		stop.release();
+		expect((await kill).status).toBe(200);
+
+		expect(await soon(sessionIds(handle), "post-stop GET")).toEqual([]);
+		expect(state.polls).toBe(3);
+	} finally {
+		stale.release();
+	}
+	expect(await preStop).toEqual(["fake:1"]);
+	expect(await sessionIds(handle)).toEqual([]);
+	expect(state.polls).toBe(3);
+});
+
+test("a transient failed poll is not cached", async () => {
+	let polls = 0;
+	const handle = start([
+		{
+			id: "fake",
+			listSessions: async () => {
+				polls += 1;
+				return polls === 1
+					? { mode: "failed", message: "HTTP 500", sessions: [] }
+					: { mode: "available", sessions: [session("fake:1")] };
+			},
+		},
+	]);
+
+	expect(await sessionIds(handle)).toEqual([]);
+	expect(await sessionIds(handle)).toEqual(["fake:1"]);
+	expect(await sessionIds(handle)).toEqual(["fake:1"]);
+	expect(polls).toBe(2);
+});
+
+test("a successful follow-up invalidates the provider cache and a failed one does not", async () => {
+	let status = 500;
+	const { state, provider } = liveProvider("cursor-cloud");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [provider],
+		followupDeps: {
+			env: { CURSOR_API_KEY: "test-key" },
+			fetchFn: (async () =>
+				new Response("{}", { status })) as unknown as typeof fetch,
+		},
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+	const followup = () =>
+		post(handle, "/api/sessions/cursor-cloud:1/followup", { text: "go" });
+
+	await sessionIds(handle);
+	await followup();
+	await sessionIds(handle);
+	expect(state.polls).toBe(1);
+
+	status = 200;
+	await followup();
+	await sessionIds(handle);
+	expect(state.polls).toBe(2);
+});
+
+test("a stopped system target invalidates every provider cache", async () => {
+	const cloud = liveProvider("cursor-cloud");
+	const local = liveProvider("delivery");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [cloud.provider, local.provider],
+		emergencyStopExecutor: {
+			stopSystemTargets: async () => [
+				{
+					id: "worker:42",
+					category: "worker",
+					ok: true,
+					status: "stopped",
+					message: "stopped",
+				},
+			],
+		},
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => NOW,
+	});
+	handles.push(handle);
+
+	await sessionIds(handle);
+	await post(handle, "/api/emergency-stop", {
+		sessions: false,
+		workers: true,
+		claudeDesktop: false,
+		cursorIde: false,
+	});
+	await sessionIds(handle);
+	expect([cloud.state.polls, local.state.polls]).toEqual([2, 2]);
+});
+
+test("cursor-cloud default TTL serves cache at 29,999 ms and re-polls at 30,000 ms", async () => {
+	let clock = NOW.getTime();
+	const { state, provider } = liveProvider("cursor-cloud");
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [provider],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+
+	await sessionIds(handle);
+	clock += 29_999;
+	await sessionIds(handle);
+	expect(state.polls).toBe(1);
+	clock += 1;
+	await sessionIds(handle);
+	expect(state.polls).toBe(2);
+});
+
+test("cached cursor-cloud replays do not distort burn rates while local providers re-poll", async () => {
+	let clock = NOW.getTime();
+	let tokens = 10_000;
+	let localPolls = 0;
+	const handle = startMonitorServer({
+		repoRoot: tempRepo(),
+		providers: [
+			{
+				id: "cursor-cloud",
+				listSessions: async () => ({
+					mode: "available",
+					sessions: [
+						session("cursor-cloud:burn", {
+							provider: "cursor-cloud",
+							tokens: { available: true, totalTokens: tokens },
+						}),
+					],
+				}),
+			},
+			{
+				id: "delivery",
+				listSessions: async () => {
+					localPolls += 1;
+					return { mode: "available", sessions: [] };
+				},
+			},
+		],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+	const rate = async () => {
+		const body = await (await fetch(`${handle.url}/api/sessions`)).json();
+		return body.sessions[0].cost.tokensPerMinute;
+	};
+
+	const initial = await rate();
+	tokens += 6_000;
+	clock += 10_000;
+	expect(await rate()).toBe(initial);
+	clock += 10_000;
+	expect(await rate()).toBe(initial);
+	expect(localPolls).toBe(3);
+	clock += 10_000;
+	// 6,000 new tokens over the 30 s between the two real cloud observations.
+	expect(await rate()).toBe(12_000);
+});
+
+test("guardrail auto-stop ignores degraded cursor-cloud data and restarts the stall clock on recovery", async () => {
+	let clock = NOW.getTime();
+	let limited = false;
+	const stopCalls: string[] = [];
+	const cloud = createCursorCloudProvider({
+		env: { CURSOR_API_KEY: "crsr_test_key_999" },
+		apiBaseUrl: "https://api.example.test",
+		fetchFn: (async (input: unknown) => {
+			const url = new URL(String(input));
+			if (url.pathname.endsWith("/stop")) {
+				stopCalls.push(url.pathname);
+				return new Response("{}", { status: 200 });
+			}
+			if (limited) {
+				return new Response("limited", {
+					status: 429,
+					headers: { "Retry-After": "90" },
+				});
+			}
+			return new Response(
+				JSON.stringify({
+					agents: [
+						{
+							id: "bc-healthy",
+							status: "RUNNING",
+							createdAt: "2026-10-29T11:50:00.000Z",
+							usage: { totalTokens: 500 },
+						},
+					],
+				}),
+				{ status: 200 },
+			);
+		}) as unknown as typeof fetch,
+	});
+	const repoRoot = tempRepo();
+	const handle = startMonitorServer({
+		repoRoot,
+		guardrailsPath: join(repoRoot, ".delivery", "monitor-guardrails.json"),
+		providers: [cloud],
+		guardrailSweepIntervalMs: 0,
+		port: 0,
+		now: () => new Date(clock),
+	});
+	handles.push(handle);
+	await post(handle, "/api/guardrails", {
+		enabled: true,
+		maxStalledMinutes: 2,
+		autoStopSpinning: true,
+		monthlyUsdAlertThreshold: 500,
+		maxActiveCap: 10,
+	});
+	const sweepAt = async (seconds: number) => {
+		clock = NOW.getTime() + seconds * 1000;
+		return handle.enforceGuardrailsNow();
+	};
+
+	await sweepAt(0);
+	limited = true;
+	for (const seconds of [30, 90]) await sweepAt(seconds);
+	expect(stopCalls).toEqual([]);
+	// Still inside the backoff window, past the 2 minute stall limit.
+	const degraded = await sweepAt(119);
+	expect(degraded.alerts).toEqual([]);
+	expect(stopCalls).toEqual([]);
+
+	limited = false;
+	await sweepAt(150);
+	expect(stopCalls).toEqual([]);
+	await sweepAt(210);
+	expect(stopCalls).toEqual([]);
+	await sweepAt(270);
+	expect(stopCalls).toEqual(["/v0/agents/bc-healthy/stop"]);
+});

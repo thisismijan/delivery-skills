@@ -141,6 +141,10 @@ export interface CostTrackerOptions {
 
 export interface CostEvaluateOptions {
 	monthlyTokens?: MonthlyTokenSummary;
+	/** When each session was actually fetched, so cached replays add no sample. */
+	observedAtMs?: ReadonlyMap<string, number>;
+	/** Sessions from a degraded provider: no new sample, never stalled or spinning. */
+	degradedSessionIds?: ReadonlySet<string>;
 }
 
 export interface TokenBreakdownInput {
@@ -357,10 +361,15 @@ export function createCostTracker(
 					? clampNonNeg(session.tokens.totalTokens)
 					: null;
 				const prev = history.get(session.id);
-				const dtMs = prev ? nowMs - prev.lastSeenAtMs : null;
+				const sampleMs = evalOptions?.observedAtMs?.get(session.id) ?? nowMs;
+				const degraded =
+					evalOptions?.degradedSessionIds?.has(session.id) === true;
+				const dtMs = prev ? sampleMs - prev.lastSeenAtMs : null;
 
 				let tokensPerMinute: number | null = null;
-				if (currentTokens !== null) {
+				if (degraded) {
+					tokensPerMinute = prev?.tokensPerMinute ?? null;
+				} else if (currentTokens !== null) {
 					if (prev && prev.lastTokens !== null && dtMs !== null) {
 						if (dtMs > 0) {
 							const delta = currentTokens - prev.lastTokens;
@@ -382,13 +391,13 @@ export function createCostTracker(
 					}
 				}
 
-				const trackable = isTrackableForSpinOrStall(session);
+				const trackable = !degraded && isTrackableForSpinOrStall(session);
 				const activity = session.currentActivity.trim();
 				const isStaleOutOfOrder =
 					prev !== undefined && dtMs !== null && dtMs < 0;
 				const isPollingGap = dtMs !== null && dtMs > maxPollGapMs;
 
-				let sameActivitySinceMs = nowMs;
+				let sameActivitySinceMs = sampleMs;
 				let sameActivityPolls = trackable ? 1 : 0;
 				let tokensAtSameActivityStart = currentTokens;
 
@@ -409,9 +418,12 @@ export function createCostTracker(
 					tokensAtSameActivityStart = prev.tokensAtSameActivityStart;
 				}
 
-				if (!isStaleOutOfOrder) {
+				if (degraded) {
+					// Keep the last reliable sample; recovery restarts the stall clock.
+					if (prev) history.set(session.id, { ...prev, lastTrackable: false });
+				} else if (!isStaleOutOfOrder) {
 					history.set(session.id, {
-						lastSeenAtMs: nowMs,
+						lastSeenAtMs: sampleMs,
 						lastStatus: session.status,
 						lastTrackable: trackable,
 						lastTokens: currentTokens,
@@ -423,7 +435,7 @@ export function createCostTracker(
 					});
 				}
 
-				const effectiveNowMs = isStaleOutOfOrder ? prev.lastSeenAtMs : nowMs;
+				const effectiveNowMs = isStaleOutOfOrder ? prev.lastSeenAtMs : sampleMs;
 				const effectiveTrackable = isStaleOutOfOrder
 					? prev.lastTrackable
 					: trackable;

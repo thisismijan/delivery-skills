@@ -226,6 +226,8 @@ export function createCursorCloudProvider(
 	let lastKey = "";
 	let lastGoodSessions: AgentSession[] | null = null;
 	let backoffUntilMs = 0;
+	let pollSeq = 0;
+	let lastGoodSeq = 0;
 
 	function rateLimitResult(
 		scrub: (raw: string) => string,
@@ -258,6 +260,8 @@ export function createCursorCloudProvider(
 		tokens: SessionTokenUsage;
 		featureUnavailable: boolean;
 		notFound: boolean;
+		rateLimited?: true;
+		retryAfterHeader?: string | null;
 	}> {
 		const unavailable = (
 			reason: string,
@@ -275,6 +279,13 @@ export function createCursorCloudProvider(
 				"GET",
 				signal,
 			);
+			if (res.status === 429) {
+				return {
+					...unavailable(NOT_REPORTED_REASON),
+					rateLimited: true,
+					retryAfterHeader: res.headers.get("retry-after"),
+				};
+			}
 			const text = await res.text();
 			if (res.status === 403 && text.includes("feature_unavailable")) {
 				return unavailable(FEATURE_UNAVAILABLE_REASON, true, false);
@@ -317,6 +328,7 @@ export function createCursorCloudProvider(
 				backoffUntilMs = 0;
 			}
 			const scrub = makeScrubber(key);
+			const seq = ++pollSeq;
 			const nowMs = now.getTime();
 			if (backoffUntilMs > 0 && nowMs < backoffUntilMs) {
 				return rateLimitResult(scrub, backoffUntilMs - nowMs);
@@ -340,7 +352,7 @@ export function createCursorCloudProvider(
 							res.headers.get("retry-after"),
 							nowMs,
 						);
-						backoffUntilMs = nowMs + backoffMs;
+						backoffUntilMs = Math.max(backoffUntilMs, nowMs + backoffMs);
 						return rateLimitResult(scrub, backoffMs);
 					}
 					if (!res.ok) {
@@ -405,12 +417,23 @@ export function createCursorCloudProvider(
 								(row) => row.tokens === undefined && row.status !== "finished",
 							)
 							.slice(0, MAX_USAGE_LOOKUPS);
+				let usageBackoffMs = 0;
 				if (lookups.length > 0) {
 					const controller = new AbortController();
 					const timer = setTimeout(() => controller.abort(), usageTimeoutMs);
 					try {
 						const results = await Promise.all(
-							lookups.map((row) => lookupUsage(key, row.id, controller.signal)),
+							lookups.map(async (row) => {
+								const usage = await lookupUsage(key, row.id, controller.signal);
+								if (usage.rateLimited) {
+									usageBackoffMs = Math.max(
+										usageBackoffMs,
+										parseRetryAfterMs(usage.retryAfterHeader ?? null, nowMs),
+									);
+									controller.abort();
+								}
+								return usage;
+							}),
 						);
 						lookups.forEach((row, i) => {
 							row.tokens = results[i]?.tokens;
@@ -463,11 +486,28 @@ export function createCursorCloudProvider(
 						},
 					};
 				});
-				if (warning !== undefined) {
+				// A partial list never replaces a full one; nor does an older poll.
+				const complete = warning === undefined;
+				const keep =
+					seq > lastGoodSeq &&
+					(complete || (usageBackoffMs > 0 && lastGoodSessions === null));
+				if (keep) {
+					lastGoodSessions = sessions;
+					lastGoodSeq = seq;
+				}
+				if (usageBackoffMs > 0) {
+					backoffUntilMs = Math.max(backoffUntilMs, nowMs + usageBackoffMs);
+					return {
+						mode: "degraded",
+						message: scrub(
+							`Cursor API usage rate-limited (HTTP 429); token counts incomplete, retrying in ${Math.ceil(usageBackoffMs / 1000)}s`,
+						),
+						sessions,
+					};
+				}
+				if (!complete) {
 					return { mode: "available", message: warning, sessions };
 				}
-				lastGoodSessions = sessions;
-				backoffUntilMs = 0;
 				return { mode: "available", sessions };
 			} catch (error) {
 				return {
