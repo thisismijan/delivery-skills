@@ -4273,3 +4273,410 @@ test("Monthly USD popover dismisses on toggle click, outside click, and Escape w
 	expect(preventedDuringModal).toBe(false);
 	expect(env.node("confirm-dialog").hidden).toBe(false);
 });
+
+interface ThemeEnvOptions {
+	prefersDark?: boolean;
+	storedTheme?: string | null;
+	throwStorage?: boolean;
+	runs?: unknown[];
+}
+
+function bootThemeEnv(options: ThemeEnvOptions = {}) {
+	const html = renderMonitorHtml();
+	const style = /<style>([\s\S]*)<\/style>/.exec(html)?.[1] ?? "";
+	const script = /<script>([\s\S]*)<\/script>/.exec(html)?.[1] ?? "";
+	const nodes = new Map<string, FakeNode>();
+	for (const match of html.matchAll(/id="([^"]+)"/g)) {
+		const id = match[1] as string;
+		const node = new FakeNode("div");
+		if (
+			id === "collision-radar" ||
+			id === "timeline-panel" ||
+			id === "confirm-dialog" ||
+			id === "guardrails-dialog" ||
+			id === "monthly-usd-popover" ||
+			id === "verdict-drawer" ||
+			id === "result-banner" ||
+			id === "panel-runs" ||
+			id === "panel-digest"
+		) {
+			node.hidden = true;
+		}
+		nodes.set(id, node);
+	}
+	nodes.get("filter-provider")?.appendChild(new FakeNode("option"));
+
+	const docElement = new FakeNode("html");
+	const document = {
+		title: "Delivery Mission Control",
+		documentElement: docElement,
+		getElementById: (id: string) => nodes.get(id),
+		createElement: (tag: string) => new FakeNode(tag),
+		createElementNS: (_ns: string, tag: string) => new FakeNode(tag),
+		addEventListener: () => {},
+	};
+
+	const store = new Map<string, string>();
+	if (options.storedTheme !== undefined && options.storedTheme !== null) {
+		store.set("monitor.theme", options.storedTheme);
+	}
+	const localStorage = options.throwStorage
+		? {
+				getItem: () => {
+					throw new Error("SecurityError: storage denied");
+				},
+				setItem: () => {
+					throw new Error("SecurityError: storage denied");
+				},
+			}
+		: {
+				getItem: (key: string) => store.get(key) ?? null,
+				setItem: (key: string, value: string) => {
+					store.set(key, value);
+				},
+			};
+
+	let currentPrefersDark = options.prefersDark ?? false;
+	const mediaListeners: ((event: { matches: boolean }) => void)[] = [];
+	const fakeWindow = {
+		matchMedia: (query: string) => ({
+			media: query,
+			matches:
+				query === "(prefers-color-scheme: dark)" ? currentPrefersDark : false,
+			addEventListener: (
+				name: string,
+				fn: (event: { matches: boolean }) => void,
+			) => {
+				if (name === "change") mediaListeners.push(fn);
+			},
+		}),
+	};
+
+	const fakeFetch = async (url: string) => {
+		if (url.startsWith("/api/runs")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					runs: options.runs ?? [],
+					inbox: [],
+					warnings: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/collisions")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					collisions: [],
+					warnings: [],
+				}),
+			};
+		}
+		if (url.startsWith("/api/timeline")) {
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({
+					generatedAt: "2026-10-29T12:00:00.000Z",
+					window: "24h",
+					windowHours: 24,
+					windowStart: "2026-10-28T12:00:00.000Z",
+					windowEnd: "2026-10-29T12:00:00.000Z",
+					totalActiveMs: 0,
+					totalHumanWaitMs: 0,
+					longestWaitSession: null,
+					sessions: [],
+				}),
+			};
+		}
+		return {
+			ok: true,
+			status: 200,
+			json: async () => ({
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				providers: [
+					{ provider: "delivery", mode: "available", sessionCount: 1 },
+				],
+				sessions: [session("s1", true)],
+			}),
+		};
+	};
+
+	new Function(
+		"document",
+		"fetch",
+		"setTimeout",
+		"clearTimeout",
+		"localStorage",
+		"window",
+		script,
+	)(
+		document,
+		fakeFetch,
+		() => 1,
+		() => undefined,
+		localStorage,
+		fakeWindow,
+	);
+
+	const fireSystemThemeChange = (matches: boolean) => {
+		currentPrefersDark = matches;
+		for (const fn of mediaListeners) fn({ matches });
+	};
+
+	return {
+		html,
+		style,
+		script,
+		store,
+		docElement,
+		node: (id: string) => nodes.get(id) as FakeNode,
+		fireSystemThemeChange,
+	};
+}
+
+test("MUX-12: defaults to dark mode when prefers-color-scheme: dark matches and no monitor.theme is stored", async () => {
+	const env = bootThemeEnv({ prefersDark: true });
+	await settle();
+
+	expect(env.docElement.getAttribute("data-theme")).toBe("dark");
+	expect(env.docElement.style.colorScheme).toBe("dark");
+	expect(env.store.has("monitor.theme")).toBe(false);
+
+	const toggle = env.node("theme-toggle");
+	expect(toggle).toBeDefined();
+	expect(toggle.textContent).toBe("Light mode");
+	expect(toggle.getAttribute("aria-pressed")).toBe("true");
+	expect(toggle.getAttribute("aria-label")).toBe("Switch to light mode");
+
+	// CSS supports dark mode via both system media query and explicit data-theme attribute
+	expect(env.style).toMatch(
+		/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)/,
+	);
+	expect(env.style).toContain(':root:not([data-theme="light"])');
+	expect(env.style).toContain(':root[data-theme="dark"]');
+	expect(env.style).toContain(':root[data-theme="light"]');
+	expect(env.style).toContain("color-scheme:dark");
+});
+
+test("MUX-12: defaults to light mode when prefers-color-scheme: dark does not match and no monitor.theme is stored", async () => {
+	const env = bootThemeEnv({ prefersDark: false });
+	await settle();
+
+	expect(env.docElement.getAttribute("data-theme")).toBe("light");
+	expect(env.docElement.style.colorScheme).toBe("light");
+	expect(env.store.has("monitor.theme")).toBe(false);
+
+	const toggle = env.node("theme-toggle");
+	expect(toggle.textContent).toBe("Dark mode");
+	expect(toggle.getAttribute("aria-pressed")).toBe("false");
+	expect(toggle.getAttribute("aria-label")).toBe("Switch to dark mode");
+
+	// Live system theme change updates when no explicit override is stored
+	env.fireSystemThemeChange(true);
+	expect(env.docElement.getAttribute("data-theme")).toBe("dark");
+	expect(env.docElement.style.colorScheme).toBe("dark");
+	expect(toggle.textContent).toBe("Light mode");
+	expect(toggle.getAttribute("aria-pressed")).toBe("true");
+	expect(env.store.has("monitor.theme")).toBe(false);
+});
+
+test("MUX-12: clicking #theme-toggle switches immediately and persists light/dark to localStorage['monitor.theme']", async () => {
+	const env = bootThemeEnv({ prefersDark: false });
+	await settle();
+
+	const toggle = env.node("theme-toggle");
+	expect(env.docElement.getAttribute("data-theme")).toBe("light");
+
+	// Light -> Dark
+	toggle.click();
+	expect(env.docElement.getAttribute("data-theme")).toBe("dark");
+	expect(env.docElement.style.colorScheme).toBe("dark");
+	expect(env.store.get("monitor.theme")).toBe("dark");
+	expect(toggle.textContent).toBe("Light mode");
+	expect(toggle.getAttribute("aria-pressed")).toBe("true");
+	expect(toggle.getAttribute("aria-label")).toBe("Switch to light mode");
+
+	// Dark -> Light
+	toggle.click();
+	expect(env.docElement.getAttribute("data-theme")).toBe("light");
+	expect(env.docElement.style.colorScheme).toBe("light");
+	expect(env.store.get("monitor.theme")).toBe("light");
+	expect(toggle.textContent).toBe("Dark mode");
+	expect(toggle.getAttribute("aria-pressed")).toBe("false");
+	expect(toggle.getAttribute("aria-label")).toBe("Switch to dark mode");
+
+	// Once explicit override is stored, system preference changes are ignored
+	env.fireSystemThemeChange(true);
+	expect(env.docElement.getAttribute("data-theme")).toBe("light");
+	expect(env.docElement.style.colorScheme).toBe("light");
+	expect(toggle.textContent).toBe("Dark mode");
+});
+
+test("MUX-12: reloading with saved monitor.theme overrides system prefers-color-scheme in both directions", async () => {
+	// Saved "light" overrides prefers-color-scheme: dark
+	const lightOverride = bootThemeEnv({
+		prefersDark: true,
+		storedTheme: "light",
+	});
+	await settle();
+	expect(lightOverride.docElement.getAttribute("data-theme")).toBe("light");
+	expect(lightOverride.docElement.style.colorScheme).toBe("light");
+	expect(lightOverride.node("theme-toggle").textContent).toBe("Dark mode");
+	expect(lightOverride.node("theme-toggle").getAttribute("aria-pressed")).toBe(
+		"false",
+	);
+
+	// Saved "dark" overrides light system preference
+	const darkOverride = bootThemeEnv({
+		prefersDark: false,
+		storedTheme: "dark",
+	});
+	await settle();
+	expect(darkOverride.docElement.getAttribute("data-theme")).toBe("dark");
+	expect(darkOverride.docElement.style.colorScheme).toBe("dark");
+	expect(darkOverride.node("theme-toggle").textContent).toBe("Light mode");
+	expect(darkOverride.node("theme-toggle").getAttribute("aria-pressed")).toBe(
+		"true",
+	);
+});
+
+test("MUX-12: corrupt monitor.theme values and throwing localStorage fall back cleanly to system preference", async () => {
+	for (const corrupt of ["sepia", "", "DARK", "system", "{}"]) {
+		const env = bootThemeEnv({
+			prefersDark: true,
+			storedTheme: corrupt,
+		});
+		await settle();
+		expect(env.docElement.getAttribute("data-theme")).toBe("dark");
+		expect(env.docElement.style.colorScheme).toBe("dark");
+		expect(env.node("theme-toggle").textContent).toBe("Light mode");
+	}
+
+	const restricted = bootThemeEnv({
+		prefersDark: true,
+		throwStorage: true,
+	});
+	await settle();
+	expect(restricted.docElement.getAttribute("data-theme")).toBe("dark");
+	expect(restricted.docElement.style.colorScheme).toBe("dark");
+	expect(() => restricted.node("theme-toggle").click()).not.toThrow();
+	expect(restricted.docElement.getAttribute("data-theme")).toBe("light");
+});
+
+test("MUX-12: STYLE uses semantic dark custom properties without hardcoded light colors and DAG SVG uses var(--...) tokens", async () => {
+	const env = bootThemeEnv({
+		prefersDark: true,
+		runs: [
+			{
+				runId: "run-dag-theme",
+				ledgerPath: "/tmp/run-dag-theme.md",
+				targetRepo: "https://gitlab.com/org/repo",
+				branch: "main",
+				updatedAt: "2026-10-29T12:00:00.000Z",
+				budget: {
+					spentUsd: 1,
+					ceilingUsd: 10,
+					percent: 10,
+					warning: false,
+					exceeded: false,
+				},
+				waves: [
+					{ wave: 0, keys: ["T-1"], status: "done" },
+					{ wave: 1, keys: ["T-2", "T-3", "T-4"], status: "active" },
+				],
+				tickets: [
+					{
+						key: "T-1",
+						title: "Merged ticket",
+						wave: 0,
+						stage: "merge",
+						status: "[merged]",
+						blockedBy: [],
+					},
+					{
+						key: "T-2",
+						title: "Active ticket",
+						wave: 1,
+						stage: "execute",
+						status: "[active]",
+						blockedBy: ["T-1"],
+					},
+					{
+						key: "T-3",
+						title: "Paused ticket",
+						wave: 1,
+						stage: "review",
+						status: "[paused:budget]",
+						blockedBy: ["T-1"],
+					},
+					{
+						key: "T-4",
+						title: "Waiting ticket",
+						wave: 1,
+						stage: "review",
+						status: "[waiting:approval]",
+						blockedBy: ["T-1"],
+					},
+				],
+				inbox: [],
+			},
+		],
+	});
+	await settle();
+
+	// Strip :root token definition blocks and verify zero hardcoded hex or rgba colors remain in component CSS rules
+	const rulesWithoutTokenDefs = env.style
+		.replace(/@media\s*\(prefers-color-scheme:dark\)\s*\{[\s\S]*?\}\s*\}/g, "")
+		.replace(/:root(?:\[data-theme="(?:light|dark)"\])?\s*\{[^}]*\}/g, "");
+	expect(rulesWithoutTokenDefs).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+	expect(rulesWithoutTokenDefs).not.toMatch(/rgba?\(/);
+
+	// Header contains #theme-toggle without reorganizing nav or provider pills
+	const headerMatch = /<header class="topbar">([\s\S]*?)<\/header>/.exec(
+		env.html,
+	);
+	expect(headerMatch).not.toBeNull();
+	expect(headerMatch?.[1]).toContain('id="theme-toggle"');
+
+	// Switch to Runs & Inbox to render DAG SVG and verify semantic var(--...) attributes
+	env.node("tab-runs").click();
+	await settle();
+	const runsList = env.node("runs-list");
+	const svgNodes = runsList.find((n) => n.tag === "svg");
+	expect(svgNodes).toHaveLength(1);
+	const svg = svgNodes[0] as FakeNode;
+
+	const lines = svg.find((n) => n.tag === "line");
+	expect(lines.length).toBeGreaterThan(0);
+	for (const line of lines) {
+		expect(line.getAttribute("stroke")).toMatch(/^var\(--/);
+	}
+
+	const rects = svg.find((n) => n.tag === "rect");
+	expect(rects).toHaveLength(4);
+	for (const rect of rects) {
+		expect(rect.getAttribute("fill")).toMatch(/^var\(--/);
+		expect(rect.getAttribute("stroke")).toMatch(/^var\(--/);
+	}
+
+	const texts = svg.find((n) => n.tag === "text");
+	expect(texts).toHaveLength(8);
+	for (const t of texts) {
+		expect(t.getAttribute("fill")).toMatch(/^var\(--/);
+	}
+
+	// Strictly textContent-only DOM construction
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(env.script).not.toContain(forbidden);
+	}
+});
