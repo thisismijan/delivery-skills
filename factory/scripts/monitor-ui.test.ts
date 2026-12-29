@@ -5230,3 +5230,142 @@ test("MUX-12: STYLE uses semantic dark custom properties without hardcoded light
 		expect(env.script).not.toContain(forbidden);
 	}
 });
+
+test("MUX-14: renders recency badge from lastActiveAt with full duration tooltip using textContent only", async () => {
+	const { MonitorSnapshot } = await import("./monitor-types");
+	// Snapshot generatedAt in boot() is "2026-10-29T12:00:00.000Z"
+	const sessions = [
+		session("recency-just-now", false, {
+			provider: "cursor-ide",
+			runtime: "ide",
+			startedAt: "2026-10-29T10:00:00.000Z",
+			lastActiveAt: "2026-10-29T11:59:30.000Z",
+			durationSeconds: 7200,
+		}),
+		session("recency-3m", false, {
+			provider: "cursor-ide",
+			runtime: "ide",
+			startedAt: "2026-10-16T17:00:00.000Z",
+			lastActiveAt: "2026-10-29T11:57:00.000Z",
+			durationSeconds: 12 * 86400 + 19 * 3600,
+		}),
+		session("recency-4h", false, {
+			provider: "cursor-ide",
+			runtime: "ide",
+			startedAt: "2026-10-27T12:00:00.000Z",
+			lastActiveAt: "2026-10-29T07:30:00.000Z",
+			durationSeconds: 2 * 86400,
+		}),
+		session("recency-2d", false, {
+			provider: "cursor-ide",
+			runtime: "ide",
+			startedAt: "2026-10-20T00:00:00.000Z",
+			lastActiveAt: "2026-10-27T11:00:00.000Z",
+			durationSeconds: 9 * 86400 + 12 * 3600,
+		}),
+	];
+
+	const validated = MonitorSnapshot.parse({
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		providers: [
+			{
+				provider: "cursor-ide",
+				mode: "available",
+				sessionCount: sessions.length,
+			},
+		],
+		sessions,
+	});
+	expect(validated.sessions[1]?.lastActiveAt).toBe("2026-10-29T11:57:00.000Z");
+
+	const { node, script } = boot(
+		sessions,
+		undefined,
+		{},
+		{
+			providers: [
+				{
+					provider: "cursor-ide",
+					mode: "available",
+					sessionCount: sessions.length,
+				},
+			],
+		},
+	);
+	await settle();
+
+	const durations = node("cards").byClass("duration");
+	expect(durations).toHaveLength(4);
+
+	expect(durations[0]?.textContent).toBe("active just now");
+	expect(durations[0]?.title).toContain("2h 0m");
+	expect(durations[0]?.getAttribute("title")).toContain("2h 0m");
+
+	expect(durations[1]?.textContent).toBe("active 3m ago");
+	expect(durations[1]?.title).toContain("12d 19h");
+	expect(durations[1]?.title).toContain("2026-10-16T17:00:00.000Z");
+	expect(durations[1]?.title).toContain("2026-10-29T11:57:00.000Z");
+
+	expect(durations[2]?.textContent).toBe("active 4h ago");
+	expect(durations[2]?.title).toContain("2d 0h");
+
+	expect(durations[3]?.textContent).toBe("active 2d ago");
+	expect(durations[3]?.title).toContain("9d 12h");
+
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(script).not.toContain(forbidden);
+	}
+});
+
+test("MUX-14: falls back cleanly to startedAt duration display when lastActiveAt is absent or invalid", async () => {
+	const { MonitorSnapshot } = await import("./monitor-types");
+	const sessions = [
+		session("without-last-active", true, {
+			startedAt: "2026-10-29T10:30:00.000Z",
+			durationSeconds: 5400,
+		}),
+		session("invalid-last-active", true, {
+			startedAt: "2026-10-29T11:55:00.000Z",
+			lastActiveAt: "not-a-valid-iso-timestamp",
+			durationSeconds: 300,
+		}),
+		session("blank-last-active", true, {
+			startedAt: "2026-10-28T06:00:00.000Z",
+			lastActiveAt: "   ",
+			durationSeconds: 30 * 3600,
+		}),
+	];
+
+	const validated = MonitorSnapshot.parse({
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		providers: [
+			{
+				provider: "delivery",
+				mode: "available",
+				sessionCount: sessions.length,
+			},
+		],
+		sessions,
+	});
+	expect(validated.sessions[0]?.lastActiveAt).toBeUndefined();
+
+	const { node } = boot(sessions);
+	await settle();
+
+	const durations = node("cards").byClass("duration");
+	expect(durations).toHaveLength(3);
+
+	expect(durations[0]?.textContent).toBe("1h 30m");
+	expect(durations[0]?.title).toBe("");
+
+	expect(durations[1]?.textContent).toBe("5m 0s");
+	expect(durations[1]?.title).toBe("");
+
+	expect(durations[2]?.textContent).toBe("1d 6h");
+	expect(durations[2]?.title).toBe("");
+});

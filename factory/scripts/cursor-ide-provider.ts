@@ -503,9 +503,7 @@ function parseComposerObject(
 
 	const createdAtMs = parseTimestampMs(obj.createdAt);
 	const updatedAtMs =
-		parseTimestampMs(obj.lastUpdatedAt) ??
-		parseTimestampMs(obj.updatedAt) ??
-		createdAtMs;
+		parseTimestampMs(obj.lastUpdatedAt) ?? parseTimestampMs(obj.updatedAt);
 
 	const title =
 		firstNonEmptyLine(obj.name) ??
@@ -821,8 +819,8 @@ function mergeComposer(
 	existing: RawComposer,
 	incoming: RawComposer,
 ): RawComposer {
-	const existingUpdated = existing.updatedAtMs ?? 0;
-	const incomingUpdated = incoming.updatedAtMs ?? 0;
+	const existingUpdated = existing.updatedAtMs ?? existing.createdAtMs ?? 0;
+	const incomingUpdated = incoming.updatedAtMs ?? incoming.createdAtMs ?? 0;
 	const primary = incomingUpdated >= existingUpdated ? incoming : existing;
 	const secondary = primary === incoming ? existing : incoming;
 
@@ -1122,6 +1120,10 @@ export function createCursorIdeProvider(
 					toValidDateMs(composer.createdAtMs ?? updatedAtMs) ??
 					toValidDateMs(nowMs) ??
 					0;
+				const validUpdatedAtMs =
+					composer.updatedAtMs === undefined
+						? undefined
+						: toValidDateMs(composer.updatedAtMs);
 				const isTerminal =
 					composer.status !== undefined &&
 					TERMINAL_STATUSES.has(composer.status);
@@ -1166,6 +1168,9 @@ export function createCursorIdeProvider(
 						runtime: "ide",
 						status,
 						startedAt: safeIsoTimestamp(startedAtMs, nowMs),
+						...(validUpdatedAtMs === undefined
+							? {}
+							: { lastActiveAt: safeIsoTimestamp(validUpdatedAtMs, nowMs) }),
 						durationSeconds: Math.max(
 							0,
 							Math.floor((nowMs - startedAtMs) / 1000),

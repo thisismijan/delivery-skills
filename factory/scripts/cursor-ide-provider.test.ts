@@ -25,7 +25,7 @@ import {
 	refuseCursorIdeStop,
 	resolveCursorStoragePaths,
 } from "./cursor-ide-provider";
-import type { AgentSession } from "./monitor-types";
+import { AgentSession } from "./monitor-types";
 
 const dirs: string[] = [];
 const lockedDirs: string[] = [];
@@ -1170,4 +1170,100 @@ test("rejects non-local workspaceIdentifier URIs (vscode-remote, ssh) even when 
 		byId(res.sessions, "cursor-ide:oversized-ws-chat").repo,
 	).toBeUndefined();
 	expect(snapshotTree(root)).toEqual(before);
+});
+
+test("MUX-14: populates lastActiveAt from valid updatedAtMs newer than createdAt while preserving startedAt and durationSeconds", async () => {
+	const root = tempDir("ide-last-active-valid-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	const createdMs = NOW.getTime() - (12 * 86400 + 19 * 3600) * 1000;
+	const updatedMs = minutesAgoMs(3);
+	const altUpdatedMs = minutesAgoMs(7);
+
+	seedStateDb(dbPath, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"long-lived-chat": {
+				composerId: "long-lived-chat",
+				name: "Long-lived Cursor IDE chat",
+				createdAt: createdMs,
+				lastUpdatedAt: updatedMs,
+			},
+			"updated-at-alias": {
+				composerId: "updated-at-alias",
+				name: "Composer using updatedAt field",
+				createdAt: minutesAgoMs(90),
+				updatedAt: altUpdatedMs,
+			},
+		},
+	});
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+
+	const longLived = AgentSession.parse(
+		byId(res.sessions, "cursor-ide:long-lived-chat"),
+	);
+	expect(longLived.startedAt).toBe(new Date(createdMs).toISOString());
+	expect(longLived.durationSeconds).toBe(12 * 86400 + 19 * 3600);
+	expect(longLived.lastActiveAt).toBe(new Date(updatedMs).toISOString());
+
+	const aliasSession = AgentSession.parse(
+		byId(res.sessions, "cursor-ide:updated-at-alias"),
+	);
+	expect(aliasSession.startedAt).toBe(new Date(minutesAgoMs(90)).toISOString());
+	expect(aliasSession.durationSeconds).toBe(90 * 60);
+	expect(aliasSession.lastActiveAt).toBe(new Date(altUpdatedMs).toISOString());
+});
+
+test("MUX-14: omits lastActiveAt cleanly when updatedAtMs is missing or invalid and still passes schema validation", async () => {
+	const root = tempDir("ide-last-active-missing-");
+	const dbPath = join(root, "globalStorage", "state.vscdb");
+	const createdOnlyMs = minutesAgoMs(12);
+	const corruptUpdatedCreatedMs = minutesAgoMs(15);
+
+	seedStateDb(dbPath, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"created-only": {
+				composerId: "created-only",
+				name: "Created only chat",
+				createdAt: createdOnlyMs,
+			},
+			"invalid-updated": {
+				composerId: "invalid-updated",
+				name: "Invalid lastUpdatedAt chat",
+				createdAt: corruptUpdatedCreatedMs,
+				lastUpdatedAt: 9e15,
+			},
+		},
+	});
+
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+
+	const createdOnly = AgentSession.parse(
+		byId(res.sessions, "cursor-ide:created-only"),
+	);
+	expect(createdOnly.startedAt).toBe(new Date(createdOnlyMs).toISOString());
+	expect(createdOnly.durationSeconds).toBe(12 * 60);
+	expect(createdOnly.lastActiveAt).toBeUndefined();
+	expect("lastActiveAt" in createdOnly).toBe(false);
+
+	const invalidUpdated = AgentSession.parse(
+		byId(res.sessions, "cursor-ide:invalid-updated"),
+	);
+	expect(invalidUpdated.startedAt).toBe(
+		new Date(corruptUpdatedCreatedMs).toISOString(),
+	);
+	expect(invalidUpdated.durationSeconds).toBe(15 * 60);
+	expect(invalidUpdated.lastActiveAt).toBeUndefined();
+	expect("lastActiveAt" in invalidUpdated).toBe(false);
 });
