@@ -38,6 +38,7 @@ const DEFAULT_MAX_WORKSPACE_DBS = 64;
 const DEFAULT_MAX_SESSIONS = 100;
 const DEFAULT_MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
 const DEFAULT_MAX_KV_ROWS = 500;
+const MAX_WORKSPACE_JSON_BYTES = 256 * 1024;
 
 const TERMINAL_STATUSES = new Set([
 	"completed",
@@ -395,6 +396,22 @@ function extractLocalWorkspacePath(raw: unknown): string | undefined {
 	return resolved.endsWith(".code-workspace") ? dirname(resolved) : resolved;
 }
 
+function isNonLocalUriObject(uri: Record<string, unknown>): boolean {
+	if (typeof uri.scheme === "string" && uri.scheme.trim() !== "") {
+		if (uri.scheme.trim().toLowerCase() !== "file") {
+			return true;
+		}
+	}
+	if (typeof uri.external === "string") {
+		const ext = uri.external.trim();
+		const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]+):/.exec(ext);
+		if (schemeMatch && schemeMatch[1]?.toLowerCase() !== "file") {
+			return true;
+		}
+	}
+	return false;
+}
+
 function extractComposerWorkspacePath(
 	obj: Record<string, unknown>,
 ): string | undefined {
@@ -417,9 +434,11 @@ function extractComposerWorkspacePath(
 			ws.uri && typeof ws.uri === "object" && !Array.isArray(ws.uri)
 				? (ws.uri as Record<string, unknown>)
 				: undefined;
-		for (const candidate of [uri?.fsPath, uri?.path, uri?.external]) {
-			const found = extractLocalWorkspacePath(candidate);
-			if (found) return found;
+		if (uri && !isNonLocalUriObject(uri)) {
+			for (const candidate of [uri.fsPath, uri.path, uri.external]) {
+				const found = extractLocalWorkspacePath(candidate);
+				if (found) return found;
+			}
 		}
 	}
 	if (Array.isArray(obj.workspaceUris)) {
@@ -774,7 +793,8 @@ function readWorkspaceMetadata(dbPath: string): {
 	workspacePath?: string;
 } {
 	const wsFile = join(dirname(dbPath), "workspace.json");
-	if (statRegularNonSymlink(wsFile) === null) return {};
+	const info = statRegularNonSymlink(wsFile);
+	if (info === null || info.size > MAX_WORKSPACE_JSON_BYTES) return {};
 	try {
 		const parsed = JSON.parse(readFileSync(wsFile, "utf8")) as {
 			folder?: unknown;

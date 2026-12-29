@@ -1073,3 +1073,101 @@ test("workspacePath handles workspaceUris, .code-workspace normalization, refuse
 	expect(byId(res.sessions, "cursor-ide:sym-ws-chat").repo).toBeUndefined();
 	expect(snapshotTree(root)).toEqual(before);
 });
+
+test("rejects non-local workspaceIdentifier URIs (vscode-remote, ssh) even when fsPath/path are set and skips oversized workspace.json", async () => {
+	const root = tempDir("ide-remote-uri-");
+	const globalDb = join(root, "globalStorage", "state.vscdb");
+	seedStateDb(globalDb, {
+		journalMode: "DELETE",
+		kvComposers: {
+			"remote-ssh-scheme": {
+				composerId: "remote-ssh-scheme",
+				name: "SSH remote workspace",
+				workspaceIdentifier: {
+					uri: {
+						scheme: "vscode-remote",
+						authority: "ssh-remote+prod-box",
+						fsPath: "/home/ubuntu/remote-only-repo",
+						path: "/home/ubuntu/remote-only-repo",
+						external:
+							"vscode-remote://ssh-remote%2Bprod-box/home/ubuntu/remote-only-repo",
+					},
+				},
+				createdAt: minutesAgoMs(10),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+			"remote-external-only": {
+				composerId: "remote-external-only",
+				name: "External ssh URI without scheme field",
+				workspaceIdentifier: {
+					uri: {
+						fsPath: "/srv/remote-app",
+						path: "/srv/remote-app",
+						external: "ssh://devbox/srv/remote-app",
+					},
+				},
+				createdAt: minutesAgoMs(9),
+				lastUpdatedAt: minutesAgoMs(2),
+			},
+			"local-file-scheme": {
+				composerId: "local-file-scheme",
+				name: "Local file URI",
+				workspaceIdentifier: {
+					uri: {
+						scheme: "file",
+						fsPath: "/tmp/example/local-repo",
+						path: "/tmp/example/local-repo",
+						external: "file:///tmp/example/local-repo",
+					},
+				},
+				createdAt: minutesAgoMs(8),
+				lastUpdatedAt: minutesAgoMs(3),
+			},
+		},
+	});
+
+	const oversizedWsDir = join(root, "workspaceStorage", "ws-oversized");
+	mkdirSync(oversizedWsDir, { recursive: true });
+	writeFileSync(
+		join(oversizedWsDir, "workspace.json"),
+		JSON.stringify({
+			folder: "file:///tmp/example/oversized-repo",
+			pad: "x".repeat(260 * 1024),
+		}),
+	);
+	seedStateDb(join(oversizedWsDir, "state.vscdb"), {
+		journalMode: "DELETE",
+		itemTableComposers: [
+			{
+				composerId: "oversized-ws-chat",
+				name: "Oversized workspace.json chat",
+				createdAt: minutesAgoMs(7),
+				lastUpdatedAt: minutesAgoMs(1),
+			},
+		],
+	});
+
+	const before = snapshotTree(root);
+	const res = await createCursorIdeProvider({
+		storageRoot: root,
+		env: {},
+	}).listSessions(NOW);
+
+	expect(res.mode).toBe("available");
+	expect(
+		byId(res.sessions, "cursor-ide:remote-ssh-scheme").workspacePath,
+	).toBeUndefined();
+	expect(
+		byId(res.sessions, "cursor-ide:remote-external-only").workspacePath,
+	).toBeUndefined();
+	expect(byId(res.sessions, "cursor-ide:local-file-scheme").workspacePath).toBe(
+		"/tmp/example/local-repo",
+	);
+	expect(
+		byId(res.sessions, "cursor-ide:oversized-ws-chat").workspacePath,
+	).toBeUndefined();
+	expect(
+		byId(res.sessions, "cursor-ide:oversized-ws-chat").repo,
+	).toBeUndefined();
+	expect(snapshotTree(root)).toEqual(before);
+});

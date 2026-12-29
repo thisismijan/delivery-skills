@@ -1480,3 +1480,176 @@ test("openSessionTarget opens cursor-workspace for Cursor IDE workspace sessions
 	expect(calls[2]).toEqual(["cursor"]);
 	expect(calls[2]).not.toContain(monitorRepo);
 });
+
+test("readSessionPeek unwraps <user_query> in linear time without backtracking on unclosed whitespace-heavy tags", async () => {
+	const cursorHome = tempDir("cursor-ide-redos-");
+	const txDir = join(cursorHome, "projects", "redos-proj", "agent-transcripts");
+	mkdirSync(txDir, { recursive: true });
+
+	const id = "comp-unclosed-query";
+	const lines = [
+		JSON.stringify({
+			role: "user",
+			message: {
+				content: [{ type: "text", text: `<user_query>${" ".repeat(20_000)}` }],
+			},
+		}),
+		JSON.stringify({
+			role: "user",
+			content: `<user_query>${" ".repeat(20_000)}still typing`,
+		}),
+		JSON.stringify({
+			role: "user",
+			content: "<USER_QUERY>  Actual prompt  </USER_QUERY>",
+		}),
+	];
+	writeFileSync(join(txDir, `${id}.jsonl`), `${lines.join("\n")}\n`);
+
+	const startedAt = performance.now();
+	const peek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${id}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+		{
+			cursorHome,
+			runGit: () => ({ code: 1, stdout: "", stderr: "" }),
+		},
+	);
+	const elapsedMs = performance.now() - startedAt;
+
+	expect(elapsedMs).toBeLessThan(50);
+	expect(peek.events.map((e) => [e.kind, e.text])).toEqual([
+		["user", "<user_query>"],
+		["user", "<user_query> still typing"],
+		["user", "Actual prompt"],
+	]);
+});
+
+test("readSessionPeek bounds Cursor IDE project and subagent scans while enforcing symlink confinement", async () => {
+	// 1. Project directory cap (256): proj-255 is scanned, proj-256 is skipped
+	const projCapHome = tempDir("cursor-ide-proj-cap-");
+	for (let i = 0; i <= 256; i++) {
+		const name = `proj-${String(i).padStart(3, "0")}`;
+		mkdirSync(join(projCapHome, "projects", name, "agent-transcripts"), {
+			recursive: true,
+		});
+	}
+	writeFileSync(
+		join(
+			projCapHome,
+			"projects",
+			"proj-255",
+			"agent-transcripts",
+			"at-proj-cap.jsonl",
+		),
+		`${JSON.stringify({ role: "user", content: "Inside project cap" })}\n`,
+	);
+	writeFileSync(
+		join(
+			projCapHome,
+			"projects",
+			"proj-256",
+			"agent-transcripts",
+			"beyond-proj-cap.jsonl",
+		),
+		`${JSON.stringify({ role: "user", content: "Beyond project cap" })}\n`,
+	);
+
+	const insideProjCap = await readSessionPeek(
+		makeSession({
+			id: "cursor-ide:at-proj-cap",
+			provider: "cursor-ide",
+			runtime: "ide",
+			currentActivity: "Idle fallback",
+		}),
+		{ cursorHome: projCapHome },
+	);
+	expect(insideProjCap.events).toEqual([
+		{ kind: "user", text: "Inside project cap" },
+	]);
+
+	const outsideProjCap = await readSessionPeek(
+		makeSession({
+			id: "cursor-ide:beyond-proj-cap",
+			provider: "cursor-ide",
+			runtime: "ide",
+			currentActivity: "Idle fallback",
+		}),
+		{ cursorHome: projCapHome },
+	);
+	expect(outsideProjCap.events).toEqual([
+		{ kind: "activity", text: "Idle fallback" },
+	]);
+
+	// 2. Subagent parent cap (512) + symlinked subagents directory confinement
+	const subCapHome = tempDir("cursor-ide-sub-cap-");
+	const outsideSubDir = tempDir("cursor-ide-sub-outside-");
+	writeFileSync(
+		join(outsideSubDir, "sym-sub.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_SYM_SUBAGENT" })}\n`,
+	);
+
+	const txDir = join(subCapHome, "projects", "p0", "agent-transcripts");
+	mkdirSync(txDir, { recursive: true });
+	for (let i = 0; i <= 512; i++) {
+		mkdirSync(join(txDir, `parent-${String(i).padStart(3, "0")}`), {
+			recursive: true,
+		});
+	}
+	symlinkSync(outsideSubDir, join(txDir, "parent-000", "subagents"));
+
+	mkdirSync(join(txDir, "parent-511", "subagents"), { recursive: true });
+	writeFileSync(
+		join(txDir, "parent-511", "subagents", "at-sub-cap.jsonl"),
+		`${JSON.stringify({ role: "assistant", content: "Inside subagent cap" })}\n`,
+	);
+	mkdirSync(join(txDir, "parent-512", "subagents"), { recursive: true });
+	writeFileSync(
+		join(txDir, "parent-512", "subagents", "beyond-sub-cap.jsonl"),
+		`${JSON.stringify({ role: "assistant", content: "Beyond subagent cap" })}\n`,
+	);
+
+	const symSubPeek = await readSessionPeek(
+		makeSession({
+			id: "cursor-ide:sym-sub",
+			provider: "cursor-ide",
+			runtime: "ide",
+			currentActivity: "Idle fallback",
+		}),
+		{ cursorHome: subCapHome },
+	);
+	expect(symSubPeek.events.map((e) => e.text)).not.toContain(
+		"SECRET_SYM_SUBAGENT",
+	);
+	expect(symSubPeek.events).toEqual([
+		{ kind: "activity", text: "Idle fallback" },
+	]);
+
+	const insideSubCap = await readSessionPeek(
+		makeSession({
+			id: "cursor-ide:at-sub-cap",
+			provider: "cursor-ide",
+			runtime: "ide",
+			currentActivity: "Idle fallback",
+		}),
+		{ cursorHome: subCapHome },
+	);
+	expect(insideSubCap.events).toEqual([
+		{ kind: "assistant", text: "Inside subagent cap" },
+	]);
+
+	const beyondSubCap = await readSessionPeek(
+		makeSession({
+			id: "cursor-ide:beyond-sub-cap",
+			provider: "cursor-ide",
+			runtime: "ide",
+			currentActivity: "Idle fallback",
+		}),
+		{ cursorHome: subCapHome },
+	);
+	expect(beyondSubCap.events).toEqual([
+		{ kind: "activity", text: "Idle fallback" },
+	]);
+});

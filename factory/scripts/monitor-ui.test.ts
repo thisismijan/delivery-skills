@@ -855,7 +855,12 @@ function bootMissionControl(options: {
 	sessions?: AgentSession[];
 	runsSnapshots?: unknown[];
 	digest?: unknown;
-	onPost?: (post: Posted) => { ok?: boolean; status?: number; body: unknown };
+	onPost?: (post: Posted) => {
+		ok?: boolean;
+		status?: number;
+		body?: unknown;
+		jsonError?: Error;
+	};
 	notificationPermission?: "default" | "granted" | "denied";
 }) {
 	const csrfToken = options.csrfToken ?? "a".repeat(64);
@@ -905,7 +910,10 @@ function bootMissionControl(options: {
 			return {
 				ok: result.ok ?? true,
 				status: result.status ?? 200,
-				json: async () => result.body,
+				json: async () => {
+					if (result.jsonError) throw result.jsonError;
+					return result.body;
+				},
 			};
 		}
 		if (url.startsWith("/api/runs")) {
@@ -2574,4 +2582,40 @@ test("HTTP 403 from Open or another POST action displays a plain-text reload ins
 	]) {
 		expect(generic403.script).not.toContain(forbidden);
 	}
+
+	// 3. Non-JSON HTTP 403 body falls back to "HTTP 403" plus reload guidance without throwing on res.json()
+	const nonJson403 = bootMissionControl({
+		sessions: [ideSession],
+		onPost: () => ({
+			ok: false,
+			status: 403,
+			jsonError: new SyntaxError("Unexpected token '<'"),
+		}),
+	});
+	await settle();
+	nonJson403.node("cards").byClass("open-btn")[0]?.click();
+	await settle();
+	expect(nonJson403.posts).toHaveLength(1);
+	expect(nonJson403.node("result-banner").hidden).toBe(false);
+	expect(nonJson403.node("result-banner").textContent).toContain("HTTP 403");
+	expect(nonJson403.node("result-banner").textContent).toMatch(/reload/i);
+
+	// 4. HTTP 403 message that already mentions "reload" does not append duplicate reload hint
+	const alreadyMentionsReload = bootMissionControl({
+		sessions: [ideSession],
+		onPost: () => ({
+			ok: false,
+			status: 403,
+			body: { error: "Session expired — please reload the dashboard" },
+		}),
+	});
+	await settle();
+	alreadyMentionsReload.node("cards").byClass("open-btn")[0]?.click();
+	await settle();
+	expect(alreadyMentionsReload.posts).toHaveLength(1);
+	const dupText = alreadyMentionsReload.node("result-banner").textContent;
+	expect(alreadyMentionsReload.node("result-banner").hidden).toBe(false);
+	expect(dupText).toContain("Session expired — please reload the dashboard");
+	expect(dupText.match(/reload/gi)).toHaveLength(1);
+	expect(dupText).not.toContain("refresh the session CSRF token");
 });

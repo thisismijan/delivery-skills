@@ -122,6 +122,10 @@ export interface OpenSessionOptions extends SessionDiscoveryOptions {
 const DEFAULT_MAX_EVENTS = 5;
 const MAX_TAIL_BYTES = 256 * 1024;
 const MAX_HEAD_BYTES = 64 * 1024;
+const MAX_CURSOR_PROJECTS = 256;
+const MAX_SUBAGENT_DIRS = 512;
+const USER_QUERY_OPEN_TAG = "<user_query>";
+const USER_QUERY_CLOSE_TAG = "</user_query>";
 const DEFAULT_GIT_TIMEOUT_MS = 2_000;
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -191,6 +195,45 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
 	return candidateReal.startsWith(prefix);
 }
 
+async function verifySegmentsWithinRoot(
+	rootReal: string,
+	baseReal: string,
+	segments: readonly string[],
+	kind: "file" | "dir",
+): Promise<string | undefined> {
+	if (segments.length === 0) return undefined;
+	try {
+		let cur = baseReal;
+		for (let i = 0; i < segments.length; i++) {
+			const segment = segments[i] as string;
+			if (
+				segment === "" ||
+				segment === "." ||
+				segment === ".." ||
+				segment.includes(sep) ||
+				segment.includes("/") ||
+				segment.includes("\\")
+			) {
+				return undefined;
+			}
+			cur = join(cur, segment);
+			const st = await lstat(cur);
+			if (st.isSymbolicLink()) return undefined;
+			const isLast = i === segments.length - 1;
+			if (!isLast && !st.isDirectory()) return undefined;
+			if (isLast && kind === "file" && !st.isFile()) return undefined;
+			if (isLast && kind === "dir" && !st.isDirectory()) return undefined;
+		}
+		const targetReal = await realpath(cur);
+		if (targetReal === rootReal || !isInsideRoot(rootReal, targetReal)) {
+			return undefined;
+		}
+		return targetReal;
+	} catch {
+		return undefined;
+	}
+}
+
 async function verifyPathWithinRoot(
 	rootDir: string,
 	targetPath: string,
@@ -212,33 +255,16 @@ async function verifyPathWithinRoot(
 		const rootStat = await lstat(rootReal);
 		if (!rootStat.isDirectory()) return undefined;
 		const segments = rel.split(sep).filter(Boolean);
-		let cur = rootReal;
-		for (let i = 0; i < segments.length; i++) {
-			cur = join(cur, segments[i] as string);
-			const st = await lstat(cur);
-			if (st.isSymbolicLink()) return undefined;
-			const isLast = i === segments.length - 1;
-			if (!isLast && !st.isDirectory()) return undefined;
-			if (isLast && kind === "file" && !st.isFile()) return undefined;
-			if (isLast && kind === "dir" && !st.isDirectory()) return undefined;
-		}
-		const targetReal = await realpath(cur);
-		if (targetReal === rootReal || !isInsideRoot(rootReal, targetReal)) {
-			return undefined;
-		}
-		return targetReal;
+		return await verifySegmentsWithinRoot(rootReal, rootReal, segments, kind);
 	} catch {
 		return undefined;
 	}
 }
 
-async function readTailBounded(
-	filePath: string,
-	rootDir: string,
+async function readTailFromVerifiedFile(
+	safePath: string,
 	maxBytes = MAX_TAIL_BYTES,
 ): Promise<string | undefined> {
-	const safePath = await verifyPathWithinRoot(rootDir, filePath, "file");
-	if (!safePath) return undefined;
 	try {
 		const st = await lstat(safePath);
 		if (st.isSymbolicLink() || !st.isFile()) return undefined;
@@ -260,6 +286,16 @@ async function readTailBounded(
 	} catch {
 		return undefined;
 	}
+}
+
+async function readTailBounded(
+	filePath: string,
+	rootDir: string,
+	maxBytes = MAX_TAIL_BYTES,
+): Promise<string | undefined> {
+	const safePath = await verifyPathWithinRoot(rootDir, filePath, "file");
+	if (!safePath) return undefined;
+	return readTailFromVerifiedFile(safePath, maxBytes);
 }
 
 async function readHeadBounded(
@@ -638,8 +674,14 @@ async function readDeliveryPeek(
 }
 
 function unwrapUserQueryText(raw: string): string {
-	const match = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i.exec(raw);
-	const inner = match?.[1]?.trim();
+	const lower = raw.toLowerCase();
+	const start = lower.indexOf(USER_QUERY_OPEN_TAG);
+	if (start === -1) return raw;
+	const contentStart = start + USER_QUERY_OPEN_TAG.length;
+	const end = lower.indexOf(USER_QUERY_CLOSE_TAG, contentStart);
+	if (end === -1) return raw;
+	const source = lower.length === raw.length ? raw : lower;
+	const inner = source.slice(contentStart, end).trim();
 	return inner ? inner : raw;
 }
 
@@ -765,58 +807,120 @@ async function readCursorIdePeek(
 		return { events: [] };
 	}
 
-	const projectsRoot = join(cursorHome, "projects");
-	if (!(await verifyPathWithinRoot(cursorHome, projectsRoot, "dir"))) {
+	let cursorHomeReal: string;
+	try {
+		cursorHomeReal = await realpath(resolve(cursorHome));
+		const rootStat = await lstat(cursorHomeReal);
+		if (!rootStat.isDirectory()) return { events: [] };
+	} catch {
+		return { events: [] };
+	}
+
+	const projectsRootReal = await verifySegmentsWithinRoot(
+		cursorHomeReal,
+		cursorHomeReal,
+		["projects"],
+		"dir",
+	);
+	if (!projectsRootReal) {
 		return { events: [] };
 	}
 
 	const txDirs: string[] = [];
 	try {
-		const projects = await readdir(projectsRoot, { withFileTypes: true });
+		const projects = (
+			await readdir(projectsRootReal, { withFileTypes: true })
+		).sort((a, b) => a.name.localeCompare(b.name));
+		let scannedProjects = 0;
 		for (const proj of projects) {
 			if (proj.isSymbolicLink() || !proj.isDirectory()) continue;
-			const txDir = join(projectsRoot, proj.name, "agent-transcripts");
-			if (!(await verifyPathWithinRoot(cursorHome, txDir, "dir"))) continue;
-			txDirs.push(txDir);
+			if (scannedProjects >= MAX_CURSOR_PROJECTS) break;
+			scannedProjects += 1;
+			const txDirReal = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				projectsRootReal,
+				[proj.name, "agent-transcripts"],
+				"dir",
+			);
+			if (!txDirReal) continue;
+			txDirs.push(txDirReal);
 		}
 	} catch {
 		return { events: [] };
 	}
 
-	const directCandidates: string[] = [];
-	for (const txDir of txDirs) {
-		directCandidates.push(
-			join(txDir, `${composerId}.jsonl`),
-			join(txDir, composerId, `${composerId}.jsonl`),
-			join(txDir, composerId, "transcript.jsonl"),
+	for (const txDirReal of txDirs) {
+		const flatFile = await verifySegmentsWithinRoot(
+			cursorHomeReal,
+			txDirReal,
+			[`${composerId}.jsonl`],
+			"file",
 		);
-	}
+		if (flatFile) {
+			const text = await readTailFromVerifiedFile(flatFile);
+			if (text) {
+				const parsed = parseCursorTranscriptText(text);
+				if (parsed.events.length > 0 || parsed.cwd) {
+					return parsed;
+				}
+			}
+		}
 
-	for (const candidate of directCandidates) {
-		const text = await readTailBounded(candidate, cursorHome);
-		if (!text) continue;
-		const parsed = parseCursorTranscriptText(text);
-		if (parsed.events.length > 0 || parsed.cwd) {
-			return parsed;
+		const composerDirReal = await verifySegmentsWithinRoot(
+			cursorHomeReal,
+			txDirReal,
+			[composerId],
+			"dir",
+		);
+		if (!composerDirReal) continue;
+
+		for (const fileName of [`${composerId}.jsonl`, "transcript.jsonl"]) {
+			const nestedFile = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				composerDirReal,
+				[fileName],
+				"file",
+			);
+			if (!nestedFile) continue;
+			const text = await readTailFromVerifiedFile(nestedFile);
+			if (!text) continue;
+			const parsed = parseCursorTranscriptText(text);
+			if (parsed.events.length > 0 || parsed.cwd) {
+				return parsed;
+			}
 		}
 	}
 
-	for (const txDir of txDirs) {
+	let scannedSubagentDirs = 0;
+	for (const txDirReal of txDirs) {
+		if (scannedSubagentDirs >= MAX_SUBAGENT_DIRS) break;
 		let entries: Dirent[];
 		try {
-			entries = await readdir(txDir, { withFileTypes: true });
+			entries = (await readdir(txDirReal, { withFileTypes: true })).sort(
+				(a, b) => a.name.localeCompare(b.name),
+			);
 		} catch {
 			continue;
 		}
 		for (const entry of entries) {
 			if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-			const subPath = join(
-				txDir,
-				entry.name,
-				"subagents",
-				`${composerId}.jsonl`,
+			if (scannedSubagentDirs >= MAX_SUBAGENT_DIRS) break;
+			scannedSubagentDirs += 1;
+			const subagentsDirReal = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				txDirReal,
+				[entry.name, "subagents"],
+				"dir",
 			);
-			const text = await readTailBounded(subPath, cursorHome);
+			if (!subagentsDirReal) continue;
+			const subFile = await verifySegmentsWithinRoot(
+				cursorHomeReal,
+				subagentsDirReal,
+				[`${composerId}.jsonl`],
+				"file",
+			);
+			if (!subFile) continue;
+			const text = await readTailFromVerifiedFile(subFile);
 			if (!text) continue;
 			const parsed = parseCursorTranscriptText(text);
 			if (parsed.events.length > 0 || parsed.cwd) {
