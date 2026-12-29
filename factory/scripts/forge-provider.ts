@@ -77,6 +77,7 @@ export const FORGE_OPERATIONS = [
 	"failures",
 	"retry",
 	"recent-merged",
+	"branch-protection",
 ] as const;
 export type ForgeOperation = (typeof FORGE_OPERATIONS)[number];
 
@@ -236,6 +237,22 @@ export const ForgeRecentMergedResult = z
 	})
 	.strict();
 export type ForgeRecentMergedResult = z.infer<typeof ForgeRecentMergedResult>;
+
+export const ForgeBranchProtection = z
+	.object({
+		version: z.literal(1),
+		provider: ProviderId,
+		branch: BranchName,
+		accessible: z.boolean(),
+		protected: z.boolean(),
+		directPushRestricted: z.boolean().nullable(),
+		forcePushBlocked: z.boolean().nullable(),
+		requiresReview: z.boolean().nullable(),
+		requiresChecks: z.boolean().nullable(),
+		note: z.string().trim().min(1).optional(),
+	})
+	.strict();
+export type ForgeBranchProtection = z.infer<typeof ForgeBranchProtection>;
 
 const EvidenceIdentity = {
 	version: z.literal(1),
@@ -453,6 +470,15 @@ export type RecentMergedForgeChangesInput = z.input<
 	typeof RecentMergedForgeChangesInput
 >;
 
+export const BranchProtectionForgeInput = z
+	.object({
+		branch: BranchName.optional(),
+	})
+	.strict();
+export type BranchProtectionForgeInput = z.input<
+	typeof BranchProtectionForgeInput
+>;
+
 export const ReadForgeChangeInput = z
 	.object({
 		ref: ChangeRef,
@@ -626,6 +652,7 @@ export type ForgeDryRun = z.infer<typeof ForgeDryRun>;
 export type ForgeOperationResult =
 	| ForgeFindResult
 	| ForgeRecentMergedResult
+	| ForgeBranchProtection
 	| ForgeChange
 	| ForgePipeline
 	| ForgeFiles
@@ -701,6 +728,8 @@ function operationSchema(operation: ForgeOperation): z.ZodType {
 			return RetryForgePipelineInput;
 		case "recent-merged":
 			return RecentMergedForgeChangesInput;
+		case "branch-protection":
+			return BranchProtectionForgeInput;
 	}
 }
 
@@ -710,6 +739,8 @@ function resultSchema(operation: ForgeOperation): z.ZodType {
 			return ForgeFindResult;
 		case "recent-merged":
 			return ForgeRecentMergedResult;
+		case "branch-protection":
+			return ForgeBranchProtection;
 		case "read":
 			return ForgeChange;
 		case "pipeline":
@@ -745,7 +776,8 @@ function requestedRef(
 	if (
 		operation === "find" ||
 		operation === "create" ||
-		operation === "recent-merged"
+		operation === "recent-merged" ||
+		operation === "branch-protection"
 	) {
 		return undefined;
 	}

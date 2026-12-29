@@ -29,11 +29,13 @@ import {
 	isMountedStoreRoot,
 	storeHookBootstrapCommand,
 } from "./cursor-store-hook";
+import type { ForgeBranchProtection } from "./forge-provider";
+import { governanceDoctorChecks } from "./governance-check";
 import { probeHostUsageStore } from "./host-usage-reader";
 import { hygieneDoctorChecks } from "./hygiene-audit";
 import { resolveStateRoot } from "./improvement-state";
 
-export { hygieneDoctorChecks };
+export { governanceDoctorChecks, hygieneDoctorChecks };
 import {
 	loadMcpInventory,
 	mcpInventoryRelativePath,
@@ -818,6 +820,7 @@ export async function runDoctor(options: {
 	bunVersion?: string;
 	isExecutable?: (path: string) => boolean;
 	versionOf?: (path: string) => string | null;
+	branchProtection?: ForgeBranchProtection | null;
 }): Promise<DoctorReport> {
 	const env = options.env ?? process.env;
 	const which = options.which ?? ((name) => Bun.which(name));
@@ -1069,6 +1072,17 @@ export async function runDoctor(options: {
 			home,
 			runtime,
 			inGit,
+		})),
+	);
+	checks.push(
+		...(await governanceDoctorChecks({
+			cwd: options.cwd,
+			runtime,
+			env,
+			which,
+			lookup: { factoryRoot: options.factoryRoot },
+			inGit,
+			branchProtection: options.branchProtection,
 		})),
 	);
 

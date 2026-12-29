@@ -1202,3 +1202,103 @@ test("runDoctor reports advisory hygiene gaps for broad allow rules, disabled na
 		await rm(box.root, { recursive: true, force: true });
 	}
 });
+
+test("runDoctor reports advisory CODEOWNERS coverage and default-branch protection without blocking readiness", async () => {
+	const box = await doctorSandbox("bun@1.4.2");
+	try {
+		// Missing CODEOWNERS and scope-restricted branch protection stay advisory.
+		const advisory = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: { HOME: box.home, PATH: "/usr/bin:/bin" },
+			home: box.home,
+			interactive: true,
+			which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+			runningBunPath: "/usr/bin/bun",
+			bunVersion: "1.4.2",
+			branchProtection: {
+				version: 1,
+				provider: "gitlab",
+				branch: "main",
+				accessible: false,
+				protected: false,
+				directPushRestricted: null,
+				forcePushBlocked: null,
+				requiresReview: null,
+				requiresChecks: null,
+				note: "GitLab token scope lacks permission to read protected branch rules (HTTP 403).",
+			},
+		});
+		expect(advisory.readOnlyReady).toBe(true);
+		expect(advisory.fullLifecycleReady).toBe(true);
+		expect(
+			advisory.checks.find((c) => c.name === "CODEOWNERS coverage"),
+		).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		const bpAdvisory = advisory.checks.find(
+			(c) => c.name === "Default-branch protection",
+		);
+		expect(bpAdvisory).toMatchObject({
+			category: "Needs setup",
+			required: false,
+			ok: false,
+		});
+		expect(bpAdvisory?.detail).toContain("HTTP 403");
+
+		// Complete CODEOWNERS and fully protected default branch report Ready now.
+		await mkdir(join(box.repo, ".github"), { recursive: true });
+		await writeFile(
+			join(box.repo, ".github", "CODEOWNERS"),
+			[
+				"/.delivery/ @platform",
+				"/.github/workflows/ @platform",
+				"/.gitlab-ci.yml @platform",
+				"/.claude/ @platform",
+				"/.cursor/ @platform",
+				"/.codex/ @platform",
+				"/REVIEW.md @platform",
+				"/scripts/ @platform",
+			].join("\n"),
+		);
+		const healthy = await runDoctor({
+			factoryRoot: box.factory,
+			cwd: box.repo,
+			env: { HOME: box.home, PATH: "/usr/bin:/bin" },
+			home: box.home,
+			interactive: true,
+			which: (name) => (name === "bun" ? "/usr/bin/bun" : null),
+			runningBunPath: "/usr/bin/bun",
+			bunVersion: "1.4.2",
+			branchProtection: {
+				version: 1,
+				provider: "github",
+				branch: "main",
+				accessible: true,
+				protected: true,
+				directPushRestricted: true,
+				forcePushBlocked: true,
+				requiresReview: true,
+				requiresChecks: true,
+			},
+		});
+		expect(
+			healthy.checks.find((c) => c.name === "CODEOWNERS coverage"),
+		).toMatchObject({
+			category: "Ready now",
+			required: false,
+			ok: true,
+		});
+		expect(
+			healthy.checks.find((c) => c.name === "Default-branch protection"),
+		).toMatchObject({
+			category: "Ready now",
+			required: false,
+			ok: true,
+		});
+	} finally {
+		await rm(box.root, { recursive: true, force: true });
+	}
+});

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import {
 	type GitHubDeps,
+	GitHubHttpError,
 	type GitHubTarget,
 	PROTOCOL_VERSION,
 	PROVIDER_ID,
@@ -9,6 +10,7 @@ import {
 	asString,
 	authorName,
 	defaultGitHubDeps,
+	envelopeInput,
 	fail,
 	githubCall,
 	githubGet,
@@ -19,6 +21,8 @@ import {
 	repoUrl,
 	requireApproved,
 	requireText,
+	resolveGitHubTarget,
+	resolveGitHubToken,
 	withGitHubContext,
 	withQuery,
 } from "./github-client";
@@ -48,6 +52,7 @@ export const GITHUB_FORGE_OPERATIONS = [
 	"reply",
 	"land",
 	"recent-merged",
+	"branch-protection",
 ] as const;
 export type GitHubForgeOperation = (typeof GITHUB_FORGE_OPERATIONS)[number];
 
@@ -1193,6 +1198,253 @@ async function handleRecentMerged(
 	};
 }
 
+function inaccessibleGitHubProtection(
+	branch: string,
+	note: string,
+): Record<string, unknown> {
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		branch,
+		accessible: false,
+		protected: false,
+		directPushRestricted: null,
+		forcePushBlocked: null,
+		requiresReview: null,
+		requiresChecks: null,
+		note,
+	};
+}
+
+function githubErrorStatus(error: unknown): number | undefined {
+	if (error instanceof GitHubHttpError) return error.status;
+	if (error instanceof Error) {
+		const match = error.message.match(/\bHTTP\s+(\d{3})\b/i);
+		if (match?.[1]) return Number(match[1]);
+		if (/authentication failed|forbidden/i.test(error.message)) return 403;
+		if (/not found|not protected/i.test(error.message)) return 404;
+	}
+	return undefined;
+}
+
+function normalizeGitHubClassicProtection(
+	branch: string,
+	raw: Record<string, unknown>,
+): Record<string, unknown> {
+	const reviews = isRecord(raw.required_pull_request_reviews)
+		? raw.required_pull_request_reviews
+		: undefined;
+	const reviewCount = asNumber(reviews?.required_approving_review_count);
+	const requiresReview = Boolean(
+		reviews &&
+			(reviewCount === undefined ||
+				reviewCount > 0 ||
+				asBoolean(reviews.require_code_owner_reviews) === true),
+	);
+	const checks = isRecord(raw.required_status_checks)
+		? raw.required_status_checks
+		: undefined;
+	const contexts = Array.isArray(checks?.contexts) ? checks.contexts : [];
+	const checkList = Array.isArray(checks?.checks) ? checks.checks : [];
+	const requiresChecks = contexts.length > 0 || checkList.length > 0;
+	const allowForce = isRecord(raw.allow_force_pushes)
+		? asBoolean(raw.allow_force_pushes.enabled)
+		: asBoolean(raw.allow_force_pushes);
+	const forcePushBlocked = allowForce !== true;
+	const lockBranch = isRecord(raw.lock_branch)
+		? asBoolean(raw.lock_branch.enabled) === true
+		: false;
+	const directPushRestricted =
+		lockBranch || Boolean(raw.restrictions) || requiresReview;
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		branch,
+		accessible: true,
+		protected: true,
+		directPushRestricted,
+		forcePushBlocked,
+		requiresReview,
+		requiresChecks,
+	};
+}
+
+function normalizeGitHubRulesetProtection(
+	branch: string,
+	rules: Record<string, unknown>[],
+): Record<string, unknown> {
+	let directPushRestricted = false;
+	let forcePushBlocked = false;
+	let requiresReview = false;
+	let requiresChecks = false;
+	for (const rule of rules) {
+		const type = asString(rule.type)?.trim();
+		const params = isRecord(rule.parameters) ? rule.parameters : undefined;
+		if (type === "non_fast_forward") {
+			forcePushBlocked = true;
+		} else if (type === "update") {
+			directPushRestricted = true;
+			forcePushBlocked = true;
+		} else if (type === "pull_request") {
+			directPushRestricted = true;
+			const count = asNumber(params?.required_approving_review_count);
+			const codeOwners = asBoolean(params?.require_code_owner_review) === true;
+			if (count === undefined || count > 0 || codeOwners) {
+				requiresReview = true;
+			}
+		} else if (type === "required_status_checks") {
+			const list = Array.isArray(params?.required_status_checks)
+				? params.required_status_checks
+				: [];
+			if (list.length > 0) requiresChecks = true;
+		} else if (type === "workflows" || type === "merge_queue") {
+			requiresChecks = true;
+		}
+	}
+	return {
+		version: PROTOCOL_VERSION,
+		provider: PROVIDER_ID,
+		branch,
+		accessible: true,
+		protected: true,
+		directPushRestricted,
+		forcePushBlocked,
+		requiresReview,
+		requiresChecks,
+	};
+}
+
+async function readGitHubRulesets(
+	deps: GitHubDeps,
+	token: string,
+	target: GitHubTarget,
+	branch: string,
+): Promise<{ ok: true; rules: Record<string, unknown>[] } | { ok: false }> {
+	try {
+		const raw = await githubGet(
+			deps,
+			token,
+			repoUrl(target, `/rules/branches/${encodeURIComponent(branch)}`),
+		);
+		if (!Array.isArray(raw)) return { ok: false };
+		return { ok: true, rules: raw.filter(isRecord) };
+	} catch {
+		return { ok: false };
+	}
+}
+
+async function handleBranchProtection(
+	envelope: unknown,
+	deps: GitHubDeps,
+): Promise<unknown> {
+	const parsed = envelopeInput(envelope);
+	const repositoryRoot =
+		parsed.repositoryRoot || (deps.cwd ? deps.cwd() : process.cwd());
+	const requestedBranch = asString(parsed.input.branch)?.trim();
+	const fallbackBranch = requestedBranch || "main";
+
+	let token: string;
+	let target: GitHubTarget;
+	try {
+		token = await resolveGitHubToken(deps);
+		target = await resolveGitHubTarget(repositoryRoot, deps);
+	} catch {
+		return inaccessibleGitHubProtection(
+			fallbackBranch,
+			"GitHub credentials or repository target are not configured; unable to query default-branch protection.",
+		);
+	}
+
+	let branch = requestedBranch;
+	if (!branch) {
+		try {
+			const repo = await githubGet(deps, token, repoUrl(target, ""));
+			if (isRecord(repo)) {
+				branch = asString(repo.default_branch)?.trim();
+			}
+		} catch (error) {
+			const status = githubErrorStatus(error);
+			return inaccessibleGitHubProtection(
+				fallbackBranch,
+				status === 401 || status === 403 || status === 404
+					? `GitHub token scope or plan cannot read repository metadata for '${fallbackBranch}' (HTTP ${status}).`
+					: `Unable to read GitHub repository metadata for '${fallbackBranch}'.`,
+			);
+		}
+		branch = branch || "main";
+	}
+
+	let branchProtectedFlag: boolean | undefined;
+	try {
+		const branchInfo = await githubGet(
+			deps,
+			token,
+			repoUrl(target, `/branches/${encodeURIComponent(branch)}`),
+		);
+		if (isRecord(branchInfo)) {
+			branchProtectedFlag = asBoolean(branchInfo.protected);
+		}
+	} catch (error) {
+		const status = githubErrorStatus(error);
+		return inaccessibleGitHubProtection(
+			branch,
+			status === 401 || status === 403 || status === 404
+				? `GitHub token scope or plan cannot read branch '${branch}' (HTTP ${status}).`
+				: `Unable to read GitHub branch '${branch}'.`,
+		);
+	}
+
+	if (branchProtectedFlag === false) {
+		const rulesets = await readGitHubRulesets(deps, token, target, branch);
+		if (rulesets.ok && rulesets.rules.length > 0) {
+			return normalizeGitHubRulesetProtection(branch, rulesets.rules);
+		}
+		return {
+			version: PROTOCOL_VERSION,
+			provider: PROVIDER_ID,
+			branch,
+			accessible: true,
+			protected: false,
+			directPushRestricted: false,
+			forcePushBlocked: false,
+			requiresReview: false,
+			requiresChecks: false,
+		};
+	}
+
+	try {
+		const protection = await githubGet(
+			deps,
+			token,
+			repoUrl(target, `/branches/${encodeURIComponent(branch)}/protection`),
+		);
+		if (isRecord(protection)) {
+			return normalizeGitHubClassicProtection(branch, protection);
+		}
+	} catch (error) {
+		const status = githubErrorStatus(error);
+		if (status === 403 || status === 404 || status === 401) {
+			const rulesets = await readGitHubRulesets(deps, token, target, branch);
+			if (rulesets.ok && rulesets.rules.length > 0) {
+				return normalizeGitHubRulesetProtection(branch, rulesets.rules);
+			}
+			return inaccessibleGitHubProtection(
+				branch,
+				`GitHub token scope or repository plan cannot read branch protection settings for '${branch}' (HTTP ${status}).`,
+			);
+		}
+		return inaccessibleGitHubProtection(
+			branch,
+			`Unable to query GitHub branch protection for '${branch}'.`,
+		);
+	}
+
+	return inaccessibleGitHubProtection(
+		branch,
+		`GitHub returned an unrecognized branch protection response for '${branch}'.`,
+	);
+}
+
 export async function runGitHubForge(
 	operation: string,
 	envelope: unknown,
@@ -1237,6 +1489,8 @@ export async function runGitHubForge(
 			return handleReply(envelope, deps);
 		case "recent-merged":
 			return handleRecentMerged(envelope, deps);
+		case "branch-protection":
+			return handleBranchProtection(envelope, deps);
 	}
 }
 

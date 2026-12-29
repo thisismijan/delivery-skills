@@ -1,0 +1,12 @@
+## 1. Tests
+
+- [x] 1.1 Write tests in `factory/scripts/forge-provider.test.ts`, `factory/scripts/mcp-normalize.test.ts`, `factory/scripts/github-forge.test.ts`, and `factory/scripts/gitlab-forge.test.ts` covering the read-only `branch-protection` schema, GitHub classic protection + rulesets + unprotected + 403/404 scope fallback, GitLab protected branch + Maintainer push + unprotected + 403/404 scope fallback, strictly GET-only requests, and MCP normalization parity.
+- [x] 1.2 Write unit and fixture tests in `factory/scripts/governance-check.test.ts` covering `CODEOWNERS` discovery across root, `.github/`, `.gitlab/`, and `docs/`, rule parsing (comments, GitLab `[Section]` headers, last-match semantics, wildcard `*` vs explicit rules), coverage of all 5 sensitive governance categories, `scaffoldCodeowners` forge path selection, explicit confirmation, overwrite refusal without `--force`, symlink/path-traversal fail-closed behavior, and `evaluateBranchProtection` advisory output.
+- [x] 1.3 Write integration tests in `factory/scripts/doctor.test.ts`, `factory/scripts/delivery-init.test.ts`, and `skills/delivery/checks/governance-specs.test.ts` verifying advisory `CODEOWNERS` and default-branch protection checks in `runDoctor`, fast no-network fallback, opt-in `--scaffold-codeowners` in `delivery-init.ts`, and generic-boundary / ceiling compliance in `setup.md` and `RUNTIME.md`.
+
+## 2. Implementation
+
+- [x] 2.1 Add read-only `branch-protection` operation to `factory/scripts/forge-provider.ts`, `factory/scripts/mcp-normalize.ts`, `providers/github/github-client.ts`, `providers/github/github-forge.ts`, `providers/gitlab/gitlab-host.ts`, and `providers/gitlab/gitlab-forge.ts`.
+- [x] 2.2 Implement `factory/scripts/governance-check.ts` with `CODEOWNERS` discovery/auditing, opt-in forge-appropriate scaffolding, default-branch protection evaluation/querying, `governanceDoctorChecks`, and CLI (`audit`, `scaffold`, `--help`).
+- [x] 2.3 Wire `governanceDoctorChecks` into `factory/scripts/doctor.ts`, wire read-only `CODEOWNERS` detection and opt-in `--scaffold-codeowners` into `factory/scripts/delivery-init.ts`, and update `skills/delivery/workflows/setup.md`, `factory/RUNTIME.md`, and `docs/reference.md`.
+- [x] 2.4 Run full local verification (`bun run check`, targeted `bun test` suites, `test:skills`, `skill-size.ts check`, `skill-quality.ts check`, `verify-change.ts`, `plan-drift.ts` against `6d842a88`), complete self-review, push `ig/local-16-forge-governance-checks-63e4`, and open the MR.

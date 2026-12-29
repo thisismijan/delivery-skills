@@ -1,6 +1,13 @@
 import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type DoctorReport, formatDoctorReport, runDoctor } from "./doctor";
+import {
+	type CodeownersAuditResult,
+	auditCodeowners,
+	detectForgeForCodeowners,
+	resolveCodeownersScaffoldPath,
+	scaffoldCodeowners,
+} from "./governance-check";
 import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { routeMcpInventory, trackerProvidersFromMcp } from "./mcp-route";
 import { loadRuntimeManifest } from "./runtime-manifest";
@@ -74,6 +81,12 @@ export async function initializeTargetRepository(
 	options?: {
 		persistToolchain?: boolean;
 		scaffoldVerify?: boolean | { appKind?: AppKind; force?: boolean };
+		scaffoldCodeowners?: {
+			confirmed: boolean;
+			forge?: string;
+			owners?: string[];
+			force?: boolean;
+		};
 	},
 ): Promise<string> {
 	const root = await repositoryRoot(cwd);
@@ -112,6 +125,9 @@ export async function initializeTargetRepository(
 		const scaffoldOpts =
 			typeof options.scaffoldVerify === "object" ? options.scaffoldVerify : {};
 		await scaffoldVerifyContract(root, scaffoldOpts);
+	}
+	if (options?.scaffoldCodeowners) {
+		await scaffoldCodeowners(root, options.scaffoldCodeowners);
 	}
 	return root;
 }
@@ -181,6 +197,11 @@ export function formatInitHandoff(options: {
 	remoteHint?: OriginRemoteHint | null;
 	toolchain?: { profile: ToolchainProfile; persisted: boolean };
 	verify?: { discovery: VerifyDiscoveryResult; scaffolded?: boolean };
+	codeowners?: {
+		audit: CodeownersAuditResult;
+		recommendedPath: string;
+		scaffoldedPath?: string;
+	};
 }): string {
 	const unresolved = formatDoctorReport(options.doctor, {
 		onlyUnresolved: true,
@@ -207,6 +228,15 @@ export function formatInitHandoff(options: {
 					: `Runtime verification: ${options.verify.discovery.path} (detected host-local recipe; run with --scaffold-verify [cli|web|api|service] to create host-neutral .delivery/verify.md)`
 				: "Runtime verification: none detected (optional: run with --scaffold-verify [cli|web|api|service] to create .delivery/verify.md)"
 		: undefined;
+	const codeownersLine = options.codeowners
+		? options.codeowners.scaffoldedPath
+			? `Governance CODEOWNERS: ${options.codeowners.scaffoldedPath} (scaffolded; init never modifies remote branch protection)`
+			: options.codeowners.audit.found
+				? options.codeowners.audit.missingCategories.length === 0
+					? `Governance CODEOWNERS: ${options.codeowners.audit.path} (detected; all governance categories covered)`
+					: `Governance CODEOWNERS: ${options.codeowners.audit.path} (detected; missing coverage for ${options.codeowners.audit.missingCategories.join(", ")})`
+				: `Governance CODEOWNERS: none detected (optional: run with --scaffold-codeowners <@owner> to create ${options.codeowners.recommendedPath}; never modifies remote branch protection)`
+		: undefined;
 	return [
 		unresolved,
 		"",
@@ -216,6 +246,7 @@ export function formatInitHandoff(options: {
 			: "Work-item provider confirmation required:",
 		...(toolchainLine ? [toolchainLine] : []),
 		...(verifyLine ? [verifyLine] : []),
+		...(codeownersLine ? [codeownersLine] : []),
 		...(options.selection.state === "ready"
 			? options.quick
 				? [
@@ -275,6 +306,48 @@ export async function runDeliveryInitCli(
 				force: args.includes("--force-verify"),
 			};
 		}
+		const scaffoldCodeownersIndex = args.indexOf("--scaffold-codeowners");
+		let scaffoldCodeownersOpt:
+			| { confirmed: boolean; owners: string[]; force: boolean }
+			| undefined;
+		if (scaffoldCodeownersIndex >= 0) {
+			const owners: string[] = [];
+			const inlineArg = args[scaffoldCodeownersIndex + 1];
+			if (inlineArg && !inlineArg.startsWith("-")) {
+				owners.push(
+					...inlineArg
+						.split(",")
+						.map((item) => item.trim())
+						.filter(Boolean),
+				);
+			}
+			for (let i = 0; i < args.length; i += 1) {
+				if (args[i] === "--codeowners-owner") {
+					const ownerArg = args[i + 1];
+					if (!ownerArg || ownerArg.startsWith("-")) {
+						throw new Error("--codeowners-owner requires an owner handle");
+					}
+					owners.push(
+						...ownerArg
+							.split(",")
+							.map((item) => item.trim())
+							.filter(Boolean),
+					);
+				}
+			}
+			const confirmed =
+				owners.length > 0 || args.includes("--confirm-codeowners");
+			if (!confirmed) {
+				throw new Error(
+					"--scaffold-codeowners requires explicit operator confirmation: pass owner handle(s) (for example --scaffold-codeowners @team) or --confirm-codeowners to scaffold with the @owner placeholder",
+				);
+			}
+			scaffoldCodeownersOpt = {
+				confirmed: true,
+				owners,
+				force: args.includes("--force-codeowners"),
+			};
+		}
 		const providerIndex = args.indexOf("--work-items");
 		const providerId = providerIndex >= 0 ? args[providerIndex + 1] : undefined;
 		if (providerIndex >= 0 && !providerId) {
@@ -293,13 +366,21 @@ export async function runDeliveryInitCli(
 		const currentSelection = await workItemSelectionStatus(repoRoot, runtime, {
 			factoryRoot,
 		});
-		const remoteHint = quick ? await detectOriginRemoteHint(repoRoot) : null;
+		const remoteHint = await detectOriginRemoteHint(repoRoot);
+		const forgeForCodeowners = detectForgeForCodeowners({
+			runtime,
+			remoteProviderId: remoteHint?.providerId ?? null,
+		});
+		const recommendedCodeownersPath =
+			resolveCodeownersScaffoldPath(forgeForCodeowners);
 		const previewOnly =
 			quick && !providerId && currentSelection.state !== "ready";
 		const shouldPersistToolchain =
 			!previewOnly && (quick || detectToolchainFlag);
 		const shouldScaffoldVerify =
 			!previewOnly && scaffoldVerifyOpt !== undefined;
+		const shouldScaffoldCodeowners =
+			!previewOnly && scaffoldCodeownersOpt !== undefined;
 		const root = previewOnly
 			? repoRoot
 			: await initializeTargetRepository(
@@ -317,6 +398,14 @@ export async function runDeliveryInitCli(
 						...(shouldScaffoldVerify
 							? { scaffoldVerify: scaffoldVerifyOpt }
 							: {}),
+						...(shouldScaffoldCodeowners && scaffoldCodeownersOpt
+							? {
+									scaffoldCodeowners: {
+										...scaffoldCodeownersOpt,
+										forge: forgeForCodeowners,
+									},
+								}
+							: {}),
 					},
 				);
 		const toolchainProfile =
@@ -324,6 +413,7 @@ export async function runDeliveryInitCli(
 				? await detectToolchain(root)
 				: undefined;
 		const verifyDiscovery = await discoverVerifyRecipe(root);
+		const codeownersAudit = await auditCodeowners(root);
 		const selection = await workItemSelectionStatus(root, runtime, {
 			factoryRoot,
 		});
@@ -343,7 +433,7 @@ export async function runDeliveryInitCli(
 				),
 			),
 			quick,
-			remoteHint,
+			remoteHint: quick ? remoteHint : null,
 			...(toolchainProfile
 				? {
 						toolchain: {
@@ -355,6 +445,13 @@ export async function runDeliveryInitCli(
 			verify: {
 				discovery: verifyDiscovery,
 				scaffolded: shouldScaffoldVerify,
+			},
+			codeowners: {
+				audit: codeownersAudit,
+				recommendedPath: recommendedCodeownersPath,
+				...(shouldScaffoldCodeowners
+					? { scaffoldedPath: recommendedCodeownersPath }
+					: {}),
 			},
 		})}\n`;
 		return {

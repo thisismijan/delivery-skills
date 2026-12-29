@@ -33,6 +33,15 @@ export interface GitLabHostDeps {
 
 export type GitLabForgeDeps = GitLabHostDeps;
 
+export class GitLabHttpError extends Error {
+	constructor(
+		message: string,
+		readonly status: number,
+	) {
+		super(message);
+	}
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -214,6 +223,9 @@ export async function gitlabCall(
 	try {
 		return await deps.gitlabRequest(request);
 	} catch (error) {
+		if (error instanceof GitLabHttpError) {
+			throw new GitLabHttpError(redact(error.message, token), error.status);
+		}
 		fail(
 			error instanceof Error ? error.message : "GitLab request failed.",
 			token,
@@ -324,12 +336,21 @@ export function defaultGitLabHostDeps(
 			const text = await response.text();
 			if (!response.ok && !request.allowedStatuses?.includes(response.status)) {
 				if (response.status === 401 || response.status === 403) {
-					fail("GitLab authentication failed.");
+					throw new GitLabHttpError(
+						"GitLab authentication failed.",
+						response.status,
+					);
 				}
 				if (response.status === 404) {
-					fail(gitlabNotFoundMessage(request.method, request.url, env));
+					throw new GitLabHttpError(
+						gitlabNotFoundMessage(request.method, request.url, env),
+						response.status,
+					);
 				}
-				fail(`GitLab request failed (HTTP ${response.status}).`);
+				throw new GitLabHttpError(
+					`GitLab request failed (HTTP ${response.status}).`,
+					response.status,
+				);
 			}
 			if (request.responseType === "text") return text;
 			if (!text.trim()) return null;
