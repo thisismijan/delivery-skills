@@ -946,3 +946,130 @@ test("changing CURSOR_API_KEY drops the previous key's sessions and backoff", as
 	expect(switched.mode).toBe("failed");
 	expect(switched.sessions).toEqual([]);
 });
+
+test("stopping an agent during a 429 backoff leaves it unkillable in cached replays", async () => {
+	let limited = false;
+	const { fetchFn } = mockFetch((url) => {
+		if (url.pathname.endsWith("/stop")) return jsonRes({});
+		if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+		return limited
+			? new Response("limited", { status: 429 })
+			: jsonRes({ agents: [running("s1"), running("s2")] });
+	});
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	await provider.listSessions(NOW);
+	limited = true;
+	await provider.listSessions(at(1_000));
+	expect((await provider.stopSession?.("cursor-cloud:s1"))?.ok).toBe(true);
+
+	const replay = await provider.listSessions(at(2_000));
+	expect(replay.mode).toBe("degraded");
+	expect(replay.sessions[0]).toMatchObject({
+		id: "cursor-cloud:s1",
+		status: "idle",
+		currentActivity: "Stop requested",
+		capabilities: { canKill: false, killReason: "Stop requested" },
+	});
+	expect(replay.sessions[1]?.capabilities.canKill).toBe(true);
+
+	// Fresh upstream data is authoritative again once the backoff expires.
+	limited = false;
+	const fresh = await provider.listSessions(at(61_000));
+	expect(fresh.sessions[0]?.capabilities.canKill).toBe(true);
+});
+
+test("a poll already in flight cannot restore a stopped agent as killable", async () => {
+	let listCalls = 0;
+	let release: () => void = () => {};
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const fetchFn = (async (input: unknown) => {
+		const url = new URL(String(input));
+		if (url.pathname.endsWith("/stop")) return jsonRes({});
+		if (url.pathname !== "/v0/agents") return jsonRes({}, 404);
+		listCalls += 1;
+		if (listCalls === 3) return new Response("limited", { status: 429 });
+		if (listCalls === 2) await gate;
+		return jsonRes({ agents: [running("s1")] });
+	}) as unknown as typeof fetch;
+	const provider = createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	});
+
+	await provider.listSessions(NOW);
+	const older = provider.listSessions(at(1_000));
+	await provider.stopSession?.("cursor-cloud:s1");
+	release();
+	expect((await older).sessions[0]?.capabilities.canKill).toBe(false);
+
+	const replay = await provider.listSessions(at(2_000));
+	expect(replay.mode).toBe("degraded");
+	expect(replay.sessions[0]?.capabilities.canKill).toBe(false);
+});
+
+test("a poll in flight across a CURSOR_API_KEY change leaves no state for the new key", async () => {
+	for (const stale of ["listed", "rate-limited"] as const) {
+		const mutableEnv = { CURSOR_API_KEY: "crsr_key_a" };
+		const authA = `Basic ${Buffer.from("crsr_key_a:").toString("base64")}`;
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let listCallsB = 0;
+		let usageCallsB = 0;
+		const fetchFn = (async (input: unknown, init?: RequestInit) => {
+			const url = new URL(String(input));
+			const isA =
+				(init?.headers as Record<string, string>).Authorization === authA;
+			if (url.pathname !== "/v0/agents") {
+				if (!isA) usageCallsB += 1;
+				return jsonRes({}, 404);
+			}
+			if (isA) {
+				await gate;
+				return stale === "listed"
+					? jsonRes({ agents: [running("from-a")] })
+					: new Response("limited", { status: 429 });
+			}
+			listCallsB += 1;
+			// Key B is limited first ("listed") or lists first ("rate-limited").
+			const limited = stale === "listed" ? listCallsB === 1 : listCallsB === 3;
+			return limited
+				? new Response("limited", { status: 429 })
+				: jsonRes({ agents: [running("from-b")] });
+		}) as unknown as typeof fetch;
+		const provider = createCursorCloudProvider({
+			env: mutableEnv,
+			fetchFn,
+			apiBaseUrl: BASE,
+		});
+
+		const older = provider.listSessions(NOW);
+		mutableEnv.CURSOR_API_KEY = "crsr_key_b";
+		await provider.listSessions(at(1_000));
+		release();
+		const late = await older;
+
+		if (stale === "listed") {
+			const next = await provider.listSessions(at(2_000));
+			expect(next.mode).toBe("failed");
+			expect(next.sessions).toEqual([]);
+			// Key A's all-404 usage result does not disable key B's lookups.
+			await provider.listSessions(at(61_000));
+			expect(usageCallsB).toBe(1);
+		} else {
+			expect(late.sessions).toEqual([]);
+			expect(provider.getBackoffUntilMs?.()).toBe(0);
+			await provider.listSessions(at(2_000));
+			expect(listCallsB).toBe(2);
+		}
+	}
+});

@@ -401,7 +401,7 @@ export function createCostTracker(
 				let sameActivityPolls = trackable ? 1 : 0;
 				let tokensAtSameActivityStart = currentTokens;
 
-				if (isStaleOutOfOrder) {
+				if (isStaleOutOfOrder && !degraded) {
 					sameActivitySinceMs = prev.sameActivitySinceMs;
 					sameActivityPolls = prev.sameActivityPolls;
 					tokensAtSameActivityStart = prev.tokensAtSameActivityStart;
@@ -420,7 +420,9 @@ export function createCostTracker(
 
 				if (degraded) {
 					// Keep the last reliable sample; recovery restarts the stall clock.
-					if (prev) history.set(session.id, { ...prev, lastTrackable: false });
+					if (prev && !isStaleOutOfOrder) {
+						history.set(session.id, { ...prev, lastTrackable: false });
+					}
 				} else if (!isStaleOutOfOrder) {
 					history.set(session.id, {
 						lastSeenAtMs: sampleMs,
@@ -436,9 +438,11 @@ export function createCostTracker(
 				}
 
 				const effectiveNowMs = isStaleOutOfOrder ? prev.lastSeenAtMs : sampleMs;
-				const effectiveTrackable = isStaleOutOfOrder
-					? prev.lastTrackable
-					: trackable;
+				const effectiveTrackable = degraded
+					? false
+					: isStaleOutOfOrder
+						? prev.lastTrackable
+						: trackable;
 				const effectiveTokens = isStaleOutOfOrder
 					? prev.lastTokens
 					: currentTokens;

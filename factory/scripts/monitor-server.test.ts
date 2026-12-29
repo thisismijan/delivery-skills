@@ -3124,23 +3124,27 @@ test("cached cursor-cloud replays do not distort burn rates while local provider
 	expect(await rate()).toBe(12_000);
 });
 
-test("guardrail auto-stop ignores degraded cursor-cloud data and restarts the stall clock on recovery", async () => {
+async function stalledCloudGuardrails() {
 	let clock = NOW.getTime();
-	let limited = false;
-	const stopCalls: string[] = [];
+	const state = {
+		retryAfter: undefined as string | undefined,
+		polls: 0,
+		stopCalls: [] as string[],
+	};
 	const cloud = createCursorCloudProvider({
 		env: { CURSOR_API_KEY: "crsr_test_key_999" },
 		apiBaseUrl: "https://api.example.test",
 		fetchFn: (async (input: unknown) => {
 			const url = new URL(String(input));
 			if (url.pathname.endsWith("/stop")) {
-				stopCalls.push(url.pathname);
+				state.stopCalls.push(url.pathname);
 				return new Response("{}", { status: 200 });
 			}
-			if (limited) {
+			state.polls += 1;
+			if (state.retryAfter !== undefined) {
 				return new Response("limited", {
 					status: 429,
-					headers: { "Retry-After": "90" },
+					headers: { "Retry-After": state.retryAfter },
 				});
 			}
 			return new Response(
@@ -3179,21 +3183,81 @@ test("guardrail auto-stop ignores degraded cursor-cloud data and restarts the st
 		clock = NOW.getTime() + seconds * 1000;
 		return handle.enforceGuardrailsNow();
 	};
+	return { handle, state, sweepAt };
+}
+
+const BC_HEALTHY_STOP = "/v0/agents/bc-healthy/stop";
+
+test("guardrail auto-stop ignores degraded cursor-cloud data past the stall threshold", async () => {
+	const { state, sweepAt } = await stalledCloudGuardrails();
+
+	for (const seconds of [0, 60, 110]) await sweepAt(seconds);
+	state.retryAfter = "90";
+	const degraded = await sweepAt(140);
+	expect(state.polls).toBe(4);
+	expect(degraded.alerts).toEqual([]);
+	expect(state.stopCalls).toEqual([]);
+});
+
+test("guardrail stall clock restarts when cursor-cloud recovers from a 429 backoff", async () => {
+	const { state, sweepAt } = await stalledCloudGuardrails();
 
 	await sweepAt(0);
-	limited = true;
-	for (const seconds of [30, 90]) await sweepAt(seconds);
-	expect(stopCalls).toEqual([]);
-	// Still inside the backoff window, past the 2 minute stall limit.
-	const degraded = await sweepAt(119);
-	expect(degraded.alerts).toEqual([]);
-	expect(stopCalls).toEqual([]);
+	await sweepAt(60);
+	state.retryAfter = "20";
+	await sweepAt(90);
+	state.retryAfter = undefined;
+	// Recovery inside the 2 minute polling gap, so only degradation can reset.
+	await sweepAt(115);
+	expect(state.polls).toBe(4);
+	// 145 s after the first sample, but only 30 s after recovery.
+	await sweepAt(145);
+	await sweepAt(175);
+	expect(state.stopCalls).toEqual([]);
+	await sweepAt(235);
+	expect(state.stopCalls).toEqual([BC_HEALTHY_STOP]);
+});
 
-	limited = false;
-	await sweepAt(150);
-	expect(stopCalls).toEqual([]);
-	await sweepAt(210);
-	expect(stopCalls).toEqual([]);
-	await sweepAt(270);
-	expect(stopCalls).toEqual(["/v0/agents/bc-healthy/stop"]);
+test("a guardrail auto-stop evicts the provider cache at the same clock time", async () => {
+	const { handle, state, sweepAt } = await stalledCloudGuardrails();
+
+	for (const seconds of [0, 60, 120]) await sweepAt(seconds);
+	expect(state.stopCalls).toEqual([BC_HEALTHY_STOP]);
+	const polls = state.polls;
+	await sessionIds(handle);
+	expect(state.polls).toBe(polls + 1);
+});
+
+test("POST /api/emergency-stop reports degraded and failed providers as skipped", async () => {
+	const degraded: SessionProvider = {
+		id: "limited",
+		listSessions: async () => ({ mode: "degraded", sessions: [] }),
+	};
+	const handle = start([
+		degraded,
+		fakeProvider("broken", [], "failed", "boom"),
+		fakeProvider("missing", [], "absent"),
+		fakeProvider("healthy", []),
+	]);
+
+	const res = await post(handle, "/api/emergency-stop", {
+		sessions: true,
+		workers: false,
+		claudeDesktop: false,
+		cursorIde: false,
+	});
+	const body = await res.json();
+	expect(body.skipped).toBe(2);
+	expect(body.results).toEqual(
+		["limited:degraded", "broken:failed"].map((entry) => {
+			const [id, mode] = entry.split(":");
+			return {
+				id,
+				category: "session",
+				ok: false,
+				status: "skipped",
+				message: `Provider ${id} is ${mode}; session discovery may be incomplete`,
+			};
+		}),
+	);
 });

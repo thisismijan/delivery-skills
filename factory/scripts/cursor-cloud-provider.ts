@@ -228,13 +228,32 @@ export function createCursorCloudProvider(
 	let backoffUntilMs = 0;
 	let pollSeq = 0;
 	let lastGoodSeq = 0;
+	// Bumped on every key change, so a poll begun under an old key writes nothing.
+	let keyEpoch = 0;
+	// Session id -> last poll begun before its stop; such polls still list it live.
+	const stoppedSessionIds = new Map<string, number>();
+
+	const asStopped = (session: AgentSession): AgentSession => {
+		const { attention: _attention, ...rest } = session;
+		return {
+			...rest,
+			status: "idle",
+			currentActivity: "Stop requested",
+			capabilities: {
+				...session.capabilities,
+				canKill: false,
+				killReason: "Stop requested",
+			},
+		};
+	};
 
 	function rateLimitResult(
 		scrub: (raw: string) => string,
 		remainingMs: number,
+		epoch: number,
 	) {
 		const retrySeconds = Math.max(1, Math.ceil(remainingMs / 1000));
-		if (lastGoodSessions !== null) {
+		if (epoch === keyEpoch && lastGoodSessions !== null) {
 			return {
 				mode: "degraded" as const,
 				message: scrub(
@@ -315,23 +334,28 @@ export function createCursorCloudProvider(
 		async listSessions(now) {
 			const key = readKey();
 			if (key === "") {
+				keyEpoch += 1;
 				lastKey = "";
 				usageRouteNotFound = false;
 				lastGoodSessions = null;
+				stoppedSessionIds.clear();
 				backoffUntilMs = 0;
 				return { mode: "absent", message: NO_KEY_MESSAGE, sessions: [] };
 			}
 			if (key !== lastKey) {
+				keyEpoch += 1;
 				lastKey = key;
 				usageRouteNotFound = false;
 				lastGoodSessions = null;
+				stoppedSessionIds.clear();
 				backoffUntilMs = 0;
 			}
+			const epoch = keyEpoch;
 			const scrub = makeScrubber(key);
 			const seq = ++pollSeq;
 			const nowMs = now.getTime();
 			if (backoffUntilMs > 0 && nowMs < backoffUntilMs) {
-				return rateLimitResult(scrub, backoffUntilMs - nowMs);
+				return rateLimitResult(scrub, backoffUntilMs - nowMs, epoch);
 			}
 			if (backoffUntilMs > 0 && nowMs >= backoffUntilMs) {
 				backoffUntilMs = 0;
@@ -352,8 +376,10 @@ export function createCursorCloudProvider(
 							res.headers.get("retry-after"),
 							nowMs,
 						);
-						backoffUntilMs = Math.max(backoffUntilMs, nowMs + backoffMs);
-						return rateLimitResult(scrub, backoffMs);
+						if (epoch === keyEpoch) {
+							backoffUntilMs = Math.max(backoffUntilMs, nowMs + backoffMs);
+						}
+						return rateLimitResult(scrub, backoffMs, epoch);
 					}
 					if (!res.ok) {
 						if (page > 0) {
@@ -438,7 +464,7 @@ export function createCursorCloudProvider(
 						lookups.forEach((row, i) => {
 							row.tokens = results[i]?.tokens;
 						});
-						if (results.every((r) => r.notFound)) {
+						if (epoch === keyEpoch && results.every((r) => r.notFound)) {
 							usageRouteNotFound = true;
 						}
 					} finally {
@@ -446,7 +472,7 @@ export function createCursorCloudProvider(
 					}
 				}
 
-				const sessions: AgentSession[] = rows.map((row) => {
+				const listed: AgentSession[] = rows.map((row) => {
 					const { entry, id, rawStatus, status } = row;
 					const tokens: SessionTokenUsage = row.tokens ?? {
 						available: false,
@@ -486,17 +512,29 @@ export function createCursorCloudProvider(
 						},
 					};
 				});
+				const sessions = listed.map((session) =>
+					epoch === keyEpoch && seq <= (stoppedSessionIds.get(session.id) ?? 0)
+						? asStopped(session)
+						: session,
+				);
 				// A partial list never replaces a full one; nor does an older poll.
 				const complete = warning === undefined;
 				const keep =
+					epoch === keyEpoch &&
 					seq > lastGoodSeq &&
 					(complete || (usageBackoffMs > 0 && lastGoodSessions === null));
 				if (keep) {
 					lastGoodSessions = sessions;
 					lastGoodSeq = seq;
+					// This poll began after those stops, so upstream is authoritative.
+					for (const [id, stopSeq] of stoppedSessionIds) {
+						if (seq > stopSeq) stoppedSessionIds.delete(id);
+					}
 				}
 				if (usageBackoffMs > 0) {
-					backoffUntilMs = Math.max(backoffUntilMs, nowMs + usageBackoffMs);
+					if (epoch === keyEpoch) {
+						backoffUntilMs = Math.max(backoffUntilMs, nowMs + usageBackoffMs);
+					}
 					return {
 						mode: "degraded",
 						message: scrub(
@@ -532,12 +570,20 @@ export function createCursorCloudProvider(
 				};
 			}
 			const scrub = makeScrubber(key);
+			const epoch = keyEpoch;
 			try {
 				const res = await request(
 					key,
 					`/v0/agents/${encodeURIComponent(agentId)}/stop`,
 					"POST",
 				);
+				if (res.ok && key === lastKey && epoch === keyEpoch) {
+					stoppedSessionIds.set(sessionId, pollSeq);
+					lastGoodSessions =
+						lastGoodSessions?.map((s) =>
+							s.id === sessionId ? asStopped(s) : s,
+						) ?? null;
+				}
 				return res.ok
 					? { ok: true, message: `Stop requested for ${scrub(agentId)}` }
 					: {

@@ -23,6 +23,11 @@ The monitor server SHALL cache each registered provider's `listSessions` result 
 - **WHEN** an operator calls a stop route within the provider TTL
 - **THEN** the provider is polled again, the new session can be stopped, and later reads do not reuse data from before the stop
 
+#### Scenario: Emergency Stop reports partial discovery
+- **GIVEN** a provider is `degraded` or `failed`
+- **WHEN** an operator calls Emergency Stop with sessions selected
+- **THEN** the results include a `skipped` item naming that provider, because session discovery may be incomplete
+
 ### Requirement: Cached and degraded data never drives burn rates or auto-stop
 The monitor SHALL sample cost telemetry only at the time provider data was fetched, and SHALL NOT mark a session of a `degraded` provider as stalled or spinning.
 
@@ -36,6 +41,11 @@ The monitor SHALL sample cost telemetry only at the time provider data was fetch
 - **WHEN** a guardrail sweep runs after the stall limit
 - **THEN** no cloud session is stopped, and its stall clock restarts when fresh data returns
 
+#### Scenario: A late degraded evaluation is ignored by history
+- **GIVEN** the tracker holds a newer healthy sample for a session
+- **WHEN** an older `degraded` evaluation of that session arrives
+- **THEN** it reports the session as neither stalled nor spinning and leaves the newer history unchanged
+
 ### Requirement: Cursor Cloud HTTP 429 backoff and stale-while-revalidate
 When the Cursor Cloud API returns HTTP `429` from the agent list or a usage lookup, the `cursor-cloud` provider SHALL parse the `Retry-After` header (integer seconds or HTTP-date, clamped to `15s..300s`, defaulting to `60s` when absent or invalid), enter a backoff window until `now + backoffMs`, skip upstream fetches until backoff expires, retain the last known good session list, and return `mode: "degraded"` with a credential-scrubbed single-line rate-limit notice. When no prior successful snapshot exists, it SHALL return `mode: "failed"` with a scrubbed single-line notice.
 
@@ -48,6 +58,16 @@ When the Cursor Cloud API returns HTTP `429` from the agent list or a usage look
 - **GIVEN** `cursor-cloud` receives HTTP `429` without a `Retry-After` header (or with an out-of-range/invalid value) and has no prior successful snapshot
 - **WHEN** `listSessions` runs
 - **THEN** backoff defaults to 60s (or clamps valid values to `15s..300s`), no credential material leaks into the notice, and the provider returns `mode: "failed"` with an empty session list while skipping upstream fetches until backoff expires
+
+#### Scenario: A session stopped during backoff is not offered for stop again
+- **GIVEN** `cursor-cloud` is serving cached sessions during backoff, or a poll is already in flight
+- **WHEN** a stop for one of those sessions succeeds
+- **THEN** replays and that older poll report it `idle` with `canKill: false` until a newer fetch from upstream replaces them
+
+#### Scenario: A poll begun under a previous API key leaves no state behind
+- **GIVEN** a poll is in flight when `CURSOR_API_KEY` changes
+- **WHEN** that poll resolves
+- **THEN** the new key sees none of its sessions, backoff or usage-route state
 
 ### Requirement: Visibility-aware 10s dashboard auto-refresh and manual force-refresh
 The dashboard UI SHALL default auto-refresh cadence to `10` seconds (`10000` ms) with label `Auto-refresh 10s`, cancel and skip background polls while `document.hidden === true`, trigger an immediate refresh and resume the 10-second schedule on `visibilitychange` when returning to visible with auto-refresh active, and append `refresh=1` when the operator clicks the manual `Refresh` button, using `textContent`-only DOM updates.

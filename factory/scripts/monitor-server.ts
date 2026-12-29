@@ -723,6 +723,16 @@ export function startMonitorServer(options: {
 							);
 							results.push({ ...outcome, category: "session" });
 						}
+						for (const { provider, mode } of snapshot.providers) {
+							if (mode !== "degraded" && mode !== "failed") continue;
+							results.push({
+								id: provider,
+								category: "session",
+								ok: false,
+								status: "skipped",
+								message: `Provider ${provider} is ${mode}; session discovery may be incomplete`,
+							});
+						}
 					}
 					const systemResults = await emergencyStop.stopSystemTargets(opts);
 					if (systemResults.some((r) => r.status === "stopped")) {
