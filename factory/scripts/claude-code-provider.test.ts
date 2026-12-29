@@ -614,3 +614,32 @@ test("default killer refuses pid 1, the monitor, and the monitor's ancestor", as
 	expect(ancestor.ok).toBe(false);
 	if (process.ppid > 1) expect(ancestor.message).toContain("monitor");
 });
+
+test("sessions carry workspacePath only for an absolute session cwd", async () => {
+	const { claudeDir } = fixture();
+	writeSession(claudeDir, "1", {
+		pid: 1,
+		sessionId: "abs",
+		cwd: "/work/project-a",
+	});
+	writeSession(claudeDir, "2", {
+		pid: 2,
+		sessionId: "rel",
+		cwd: "project-a",
+	});
+	writeSession(claudeDir, "3", { pid: 3, sessionId: "none" });
+
+	const { sessions } = await createClaudeCodeProvider({
+		claudeDir,
+		isPidAlive: alive([1, 2, 3]),
+	}).listSessions(NOW);
+
+	const paths = Object.fromEntries(
+		sessions.map((s) => [s.id, s.workspacePath]),
+	);
+	expect(paths).toEqual({
+		"claude-code:abs": "/work/project-a",
+		"claude-code:rel": undefined,
+		"claude-code:none": undefined,
+	});
+});

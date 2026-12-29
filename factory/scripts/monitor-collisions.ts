@@ -1,5 +1,5 @@
-import { lstatSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import { type AgentSession, sanitizeMessage } from "./monitor-types";
 import { type GitRun, safeGitArgv } from "./safe-git";
@@ -52,10 +52,19 @@ export type CollisionGitRunner = (
 	timeoutMs: number,
 ) => Promise<GitRun> | GitRun;
 
+export type CollisionCandidateSession = AgentSession & {
+	cwd?: string;
+};
+
+export interface WorktreeParticipant {
+	session: CollisionSession;
+	isActive: boolean;
+}
+
 export interface DetectCollisionsOptions {
 	repoRoot?: string;
 	repoRoots?: readonly string[];
-	sessions?: readonly AgentSession[];
+	sessions?: readonly CollisionCandidateSession[];
 	sessionHints?: Readonly<Record<string, SessionWorktreeHint>>;
 	gitRunner?: CollisionGitRunner;
 	timeoutMs?: number;
@@ -233,9 +242,51 @@ export function parseGitDiffNameOnly(output: string): string[] {
 	return [...files].sort();
 }
 
-interface Participant {
-	session: CollisionSession;
-	isActive: boolean;
+export function isCollisionEligibleSession(
+	session: CollisionCandidateSession,
+): boolean {
+	return session.runtime !== "cloud" && session.status !== "finished";
+}
+
+function resolveLocalWorktreePath(rawPath: string | undefined): string | null {
+	if (typeof rawPath !== "string") return null;
+	const trimmed = rawPath.trim();
+	if (!trimmed || !isAbsolute(trimmed)) return null;
+	const normalized = resolve(trimmed);
+	try {
+		const stat = lstatSync(normalized);
+		if (stat.isSymbolicLink() || !stat.isDirectory()) {
+			return null;
+		}
+		return realpathSync(normalized);
+	} catch (error) {
+		const code =
+			error && typeof error === "object" && "code" in error
+				? String((error as { code?: unknown }).code)
+				: "";
+		if (code === "ENOENT") {
+			return normalized;
+		}
+		return null;
+	}
+}
+
+function containsPath(root: string, path: string): boolean {
+	const rel = relative(root, path);
+	return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function innermostRoot(
+	path: string,
+	roots: readonly string[],
+): string | undefined {
+	let innermost: string | undefined;
+	for (const root of roots) {
+		if (containsPath(root, path) && root.length > (innermost?.length ?? 0)) {
+			innermost = root;
+		}
+	}
+	return innermost;
 }
 
 function isWordChar(ch: string | undefined): boolean {
@@ -263,21 +314,43 @@ function containsToken(haystack: string, needle: string): boolean {
 	return false;
 }
 
-function matchSessionsToWorktree(
+export function matchSessionsToWorktree(
 	worktree: GitWorktreeInfo,
-	sessions: readonly AgentSession[],
-	sessionHints: Readonly<Record<string, SessionWorktreeHint>> | undefined,
-): Participant[] {
-	const resolvedWt = resolve(worktree.path);
-	const wtBase = basename(resolvedWt);
-	const matched: Participant[] = [];
+	sessions: readonly CollisionCandidateSession[],
+	sessionHints?: Readonly<Record<string, SessionWorktreeHint>>,
+	allWorktrees?: readonly GitWorktreeInfo[],
+): WorktreeParticipant[] {
+	const resolvedWt = resolveLocalWorktreePath(worktree.path);
+	if (resolvedWt === null) return [];
+
+	// Without the known worktrees a subdirectory could belong to a nested one,
+	// so only an exact root match is safe.
+	const knownRoots = allWorktrees
+		?.map((known) => resolveLocalWorktreePath(known.path))
+		.filter((root): root is string => root !== null);
+
+	const matched: WorktreeParticipant[] = [];
 	const seen = new Set<string>();
 
 	for (const session of sessions) {
+		if (!isCollisionEligibleSession(session)) continue;
+
 		const hint = sessionHints?.[session.id];
+		const explicitPath =
+			hint?.worktree !== undefined
+				? hint.worktree
+				: session.workspacePath !== undefined
+					? session.workspacePath
+					: session.cwd;
+
 		let isMatch = false;
-		if (hint?.worktree && resolve(hint.worktree) === resolvedWt) {
-			isMatch = true;
+		if (explicitPath !== undefined) {
+			const resolvedSessionPath = resolveLocalWorktreePath(explicitPath);
+			isMatch =
+				resolvedSessionPath !== null &&
+				(resolvedSessionPath === resolvedWt ||
+					(knownRoots !== undefined &&
+						innermostRoot(resolvedSessionPath, knownRoots) === resolvedWt));
 		} else if (
 			hint?.branch &&
 			worktree.branch &&
@@ -287,16 +360,6 @@ function matchSessionsToWorktree(
 		} else if (session.delivery?.key) {
 			const wtHaystack = `${resolvedWt} ${worktree.branch ?? ""}`;
 			if (containsToken(wtHaystack, session.delivery.key)) {
-				isMatch = true;
-			}
-		} else {
-			const sessionHaystack = `${session.task} ${session.currentActivity}`;
-			if (worktree.branch && containsToken(sessionHaystack, worktree.branch)) {
-				isMatch = true;
-			} else if (
-				wtBase.toLowerCase() !== session.provider.toLowerCase() &&
-				containsToken(sessionHaystack, wtBase)
-			) {
 				isMatch = true;
 			}
 		}
@@ -316,28 +379,32 @@ function matchSessionsToWorktree(
 		}
 	}
 
-	if (matched.length > 0) return matched;
+	return matched;
+}
 
+function syntheticWorktreeParticipant(
+	worktree: GitWorktreeInfo,
+): WorktreeParticipant {
+	const resolvedWt = resolve(worktree.path);
+	const wtBase = basename(resolvedWt);
 	const label = worktree.branch ?? (wtBase || worktree.path);
-	return [
-		{
-			session: {
-				id: `worktree:${label}`,
-				provider: "git-worktree",
-				task: worktree.branch ? `worktree (${worktree.branch})` : wtBase,
-				...(worktree.branch === undefined ? {} : { branch: worktree.branch }),
-				worktree: worktree.path,
-			},
-			isActive: true,
+	return {
+		session: {
+			id: `worktree:${label}`,
+			provider: "git-worktree",
+			task: worktree.branch ? `worktree (${worktree.branch})` : wtBase,
+			...(worktree.branch === undefined ? {} : { branch: worktree.branch }),
+			worktree: worktree.path,
 		},
-	];
+		isActive: true,
+	};
 }
 
 function addParticipant(
-	buckets: Map<string, Map<string, Participant>>,
+	buckets: Map<string, Map<string, WorktreeParticipant>>,
 	repo: string,
 	filePath: string,
-	participant: Participant,
+	participant: WorktreeParticipant,
 ): void {
 	const key = `${repo}\0${filePath}`;
 	let participants = buckets.get(key);
@@ -358,8 +425,9 @@ export async function detectFileCollisions(
 	const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
 	const gitRunner = options.gitRunner ?? runReadOnlyGit;
 	const sessions = options.sessions ?? [];
+	const eligibleSessions = sessions.filter(isCollisionEligibleSession);
 	const warnings: string[] = [];
-	const buckets = new Map<string, Map<string, Participant>>();
+	const buckets = new Map<string, Map<string, WorktreeParticipant>>();
 
 	const repoSet = new Set<string>();
 	if (options.repoRoot) repoSet.add(resolve(options.repoRoot));
@@ -367,7 +435,10 @@ export async function detectFileCollisions(
 		if (root) repoSet.add(resolve(root));
 	}
 	if (options.sessionHints) {
-		for (const hint of Object.values(options.sessionHints)) {
+		const allSessionsById = new Map(sessions.map((s) => [s.id, s]));
+		for (const [sessionId, hint] of Object.entries(options.sessionHints)) {
+			const session = allSessionsById.get(sessionId);
+			if (session && !isCollisionEligibleSession(session)) continue;
 			if (hint.repo && !hint.files) repoSet.add(resolve(hint.repo));
 		}
 	}
@@ -397,9 +468,8 @@ export async function detectFileCollisions(
 			continue;
 		}
 
-		const worktrees = parseWorktreeListPorcelain(wtResult.stdout).filter(
-			(wt) => !wt.bare && !wt.prunable,
-		);
+		const knownWorktrees = parseWorktreeListPorcelain(wtResult.stdout);
+		const worktrees = knownWorktrees.filter((wt) => !wt.bare && !wt.prunable);
 		const repoLabel = basename(repoRoot) || repoRoot;
 
 		for (const wt of worktrees) {
@@ -436,12 +506,16 @@ export async function detectFileCollisions(
 				...(diffRun.code === 0 ? parseGitDiffNameOnly(diffRun.stdout) : []),
 			]);
 			if (dirtyFiles.size === 0) continue;
+			if (resolveLocalWorktreePath(wt.path) === null) continue;
 
-			const participants = matchSessionsToWorktree(
+			const matched = matchSessionsToWorktree(
 				wt,
-				sessions,
+				eligibleSessions,
 				options.sessionHints,
+				knownWorktrees,
 			);
+			const participants =
+				matched.length > 0 ? matched : [syntheticWorktreeParticipant(wt)];
 			for (const filePath of dirtyFiles) {
 				for (const participant of participants) {
 					addParticipant(buckets, repoLabel, filePath, participant);
@@ -451,17 +525,23 @@ export async function detectFileCollisions(
 	}
 
 	if (options.sessionHints) {
-		const sessionById = new Map(sessions.map((s) => [s.id, s]));
+		const sessionById = new Map(eligibleSessions.map((s) => [s.id, s]));
 		for (const [sessionId, hint] of Object.entries(options.sessionHints)) {
 			if (!hint.files || hint.files.length === 0) continue;
 			const session = sessionById.get(sessionId);
 			if (!session) continue;
+			if (
+				hint.worktree !== undefined &&
+				resolveLocalWorktreePath(hint.worktree) === null
+			) {
+				continue;
+			}
 			const repoLabel = hint.repo
 				? basename(resolve(hint.repo)) || hint.repo
 				: options.repoRoot
 					? basename(resolve(options.repoRoot)) || options.repoRoot
 					: "unknown";
-			const participant: Participant = {
+			const participant: WorktreeParticipant = {
 				session: {
 					id: session.id,
 					provider: session.provider,

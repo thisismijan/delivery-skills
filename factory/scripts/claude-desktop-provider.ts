@@ -1,6 +1,6 @@
 import { type Dirent, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import {
 	type AgentSession,
 	type SessionProvider,
@@ -599,6 +599,7 @@ export function createClaudeDesktopProvider(
 										task: sanitizeMessage(title),
 										currentActivity: sanitizeMessage(activityParts.join(" - ")),
 										...(repo === undefined ? {} : { repo }),
+										...(cwd && isAbsolute(cwd) ? { workspacePath: cwd } : {}),
 										...(attention === undefined ? {} : { attention }),
 										tokens,
 										capabilities: {

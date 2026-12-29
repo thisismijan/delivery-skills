@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { DEFAULT_WORKER_IDLE_MINUTES } from "./config";
 import { parseKeysTable } from "./delivery-worker-provider";
 import { resolveStateRoot } from "./improvement-state";
@@ -610,6 +610,7 @@ export function createClaudeCodeProvider(
 									: "Waiting for assistant activity"
 								: "Waiting for transcript",
 						...(repo === undefined ? {} : { repo }),
+						...(isAbsolute(file.cwd) ? { workspacePath: file.cwd } : {}),
 						...(attention === undefined ? {} : { attention }),
 						tokens,
 						capabilities: {

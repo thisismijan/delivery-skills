@@ -165,3 +165,36 @@ test("reports absent when Claude Desktop directory does not exist", async () => 
 	}).listSessions(NOW);
 	expect(res).toEqual({ mode: "absent", sessions: [] });
 });
+
+test("sessions carry workspacePath only for an absolute session cwd", async () => {
+	const desktopRoot = tempDir("claude-desktop-");
+	const acct = join(desktopRoot, "claude-code-sessions", "org-1", "acct-1");
+	mkdirSync(acct, { recursive: true });
+	for (const [sessionId, cwd] of [
+		["local_abs", "/Users/me/code/delivery"],
+		["local_rel", "code/delivery"],
+	]) {
+		writeFileSync(
+			join(acct, `${sessionId}.json`),
+			JSON.stringify({
+				sessionId,
+				cwd,
+				lastActivityAt: NOW.getTime() - 60_000,
+			}),
+		);
+	}
+
+	const { sessions } = await createClaudeDesktopProvider({
+		storageRoot: desktopRoot,
+		claudeDir: tempDir("claude-cfg-"),
+		env: {},
+	}).listSessions(NOW);
+
+	const paths = Object.fromEntries(
+		sessions.map((s) => [s.id, s.workspacePath]),
+	);
+	expect(paths).toEqual({
+		"claude-desktop:local_abs": "/Users/me/code/delivery",
+		"claude-desktop:local_rel": undefined,
+	});
+});

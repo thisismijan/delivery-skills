@@ -63,6 +63,7 @@ export const AgentSession = z.object({
 	task: z.string(),
 	currentActivity: z.string(),
 	repo: z.string().optional(),
+	workspacePath: z.string().min(1).optional(),
 	attention: SessionAttention.optional(),
 	tokens: SessionTokenUsage,
 	capabilities: SessionCapabilities,
