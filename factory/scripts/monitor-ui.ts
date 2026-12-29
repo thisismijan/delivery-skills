@@ -234,11 +234,12 @@ label.toggle input{
   color:var(--slate);
   cursor:pointer;
 }
-.provider-chip:hover{
+.provider-chip:hover:not(:disabled){
   border-color:var(--line-strong);
   color:var(--ink);
 }
-.provider-chip.selected{
+button.provider-chip.active,
+button.provider-chip.active:hover:not(:disabled){
   background:var(--ink);
   border-color:var(--ink);
   color:#FFFFFF;
@@ -590,15 +591,6 @@ label.toggle input{
   gap:6px;
   margin-top:2px;
 }
-.cap{
-  font:11px var(--mono);
-  color:var(--muted);
-  padding:1px 6px;
-  border-radius:4px;
-  background:var(--paper);
-}
-.cap.on{color:var(--signal-live);background:var(--signal-live-bg)}
-.cap.off{opacity:.65}
 .card-right{
   display:flex;
   align-items:center;
@@ -2075,6 +2067,39 @@ function renderNotices(providers, guardrails) {
   }
 }
 
+function formatProviderTooltip(p) {
+  var mode = p && p.mode === "available" ? "ok" : String((p && p.mode) || "unknown");
+  var count = p && typeof p.sessionCount === "number" ? p.sessionCount : 0;
+  var summary = p.provider + " — " + mode + " (" + count + (count === 1 ? " session" : " sessions") + ")";
+  if (p && p.message) {
+    summary += ": " + p.message;
+  }
+  return summary;
+}
+
+function setProviderFilter(provider) {
+  var select = $("filter-provider");
+  if (!select) return;
+  var next = select.value === provider ? "" : provider;
+  if (next) {
+    var kids = select.children || [];
+    var hasOpt = false;
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].value === next) {
+        hasOpt = true;
+        break;
+      }
+    }
+    if (!hasOpt) {
+      var opt = el("option", "", next);
+      opt.value = next;
+      select.appendChild(opt);
+    }
+  }
+  select.value = next;
+  onFilterChange();
+}
+
 function renderProviderStrip(providers) {
   var strip = $("provider-strip");
   if (!strip) return;
@@ -2082,16 +2107,21 @@ function renderProviderStrip(providers) {
   var activeProvider = $("filter-provider").value;
   providers.forEach(function (p) {
     var selected = activeProvider === p.provider;
-    var btn = el("button", "provider-chip " + p.mode + (selected ? " selected" : ""));
+    var modeClass = (p.mode === "available" || p.mode === "degraded" || p.mode === "failed" || p.mode === "absent")
+      ? p.mode
+      : "absent";
+    var btn = el("button", "provider-chip " + modeClass + (selected ? " active" : ""));
     btn.type = "button";
-    if (p.message) btn.title = p.message;
+    if (typeof btn.setAttribute === "function") {
+      btn.setAttribute("type", "button");
+      btn.setAttribute("aria-pressed", selected ? "true" : "false");
+    }
+    setNodeTitle(btn, formatProviderTooltip(p));
     btn.appendChild(el("span", "p-dot"));
     btn.appendChild(el("span", "", p.provider));
     btn.appendChild(el("span", "p-count", String(p.sessionCount)));
     btn.addEventListener("click", function () {
-      var select = $("filter-provider");
-      select.value = select.value === p.provider ? "" : p.provider;
-      refresh();
+      setProviderFilter(p.provider);
     });
     strip.appendChild(btn);
   });
@@ -2146,21 +2176,14 @@ function renderCard(s) {
 
   main.appendChild(el("div", "activity", s.currentActivity));
 
-  var sub = el("div", "card-sub");
   if (s.delivery) {
+    var sub = el("div", "card-sub");
     var d = s.delivery;
     var label = d.runId + " / " + d.key + (d.mr ? " " + d.mr : "");
     if (d.runTokens !== undefined) label += " (run " + formatTokens(d.runTokens) + ")";
     sub.appendChild(tag(label, "mono", ".delivery/ run / key"));
+    main.appendChild(sub);
   }
-  ["canKill", "hasTokens", "hasLiveActivity"].forEach(function (name) {
-    var on = s.capabilities[name];
-    var title = name === "canKill" && s.capabilities.killReason ? s.capabilities.killReason : "";
-    var capNode = el("span", "cap " + (on ? "on" : "off"), name);
-    if (title) capNode.title = title;
-    sub.appendChild(capNode);
-  });
-  main.appendChild(sub);
 
   if (canReply(s)) {
     var replyRow = el("div", "followup-row");
@@ -3315,6 +3338,9 @@ function setAutoRefresh(on) {
 
 function onFilterChange() {
   state.prevStatuses = null;
+  if (state.snapshot && state.snapshot.providers) {
+    renderProviderStrip(state.snapshot.providers);
+  }
   refresh();
 }
 
@@ -3499,10 +3525,6 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <span class="live-stamp"><span class="pulse"></span>Updated <span id="kpi-updated">-</span></span>
 </div>
 <div class="controls">
-<div class="view-toggle" role="tablist" aria-label="Dashboard view">
-<button id="view-cards" class="toggle-btn active" type="button">Cards</button>
-<button id="view-timeline" class="toggle-btn" type="button">Timeline</button>
-</div>
 <label class="toggle"><input id="auto-refresh" type="checkbox" checked> Auto-refresh 10s</label>
 <label class="toggle"><input id="alerts-toggle" type="checkbox"> Alerts</label>
 <label class="toggle"><input id="chime-toggle" type="checkbox"> Chime</label>
@@ -3559,6 +3581,10 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <input id="filter-runId" class="runid-input" type="search" placeholder="Delivery runId" aria-label="Delivery runId filter">
 </div>
 <div class="toolbar-row">
+<div class="view-toggle" role="tablist" aria-label="Sessions view">
+<button id="view-cards" class="toggle-btn active" type="button">Cards</button>
+<button id="view-timeline" class="toggle-btn" type="button">Timeline</button>
+</div>
 <label class="field-inline">Group by
 <select id="group-by" aria-label="Group sessions by">
 <option value="session">Session / run</option>
