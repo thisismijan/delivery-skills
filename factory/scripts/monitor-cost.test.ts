@@ -708,7 +708,7 @@ test("out-of-order evaluate calls (dtMs < 0) preserve newer tracker state instea
 	expect(at180.sessionCosts["s-ooo"]?.tokensPerMinute).toBe(10_000);
 });
 
-test("rolling burn-rate window prunes samples older than 5 minutes, clamps negative deltas, and handles gaps and high-frequency polls", () => {
+test("rolling burn-rate window prunes samples older than 5 minutes, ignores negative steps, and handles gaps and high-frequency polls", () => {
 	const tracker = createCostTracker();
 	const base = Date.parse("2026-10-29T12:00:00.000Z");
 
@@ -749,7 +749,8 @@ test("rolling burn-rate window prunes samples older than 5 minutes, clamps negat
 	// Window [1m..6m]: (41k - 16k) / 5m = 5000 tok/min
 	expect(sameTs.sessionCosts.rolling?.tokensPerMinute).toBe(5000);
 
-	// Negative token delta (e.g. counter reset) clamps non-negatively to 0
+	// A counter reset adds nothing, but earlier rises in the window still count:
+	// window [2m..7m] = (6k + 6k + 6k + 1k) / 5m = 3800 tok/min
 	const resetDelta = tracker.evaluate(
 		[
 			session({
@@ -760,7 +761,7 @@ test("rolling burn-rate window prunes samples older than 5 minutes, clamps negat
 		],
 		new Date(base + 7 * 60_000),
 	);
-	expect(resetDelta.sessionCosts.rolling?.tokensPerMinute).toBe(0);
+	expect(resetDelta.sessionCosts.rolling?.tokensPerMinute).toBe(3800);
 
 	// Polling gap > 5 minutes prunes all old samples and waits for 30s of fresh history
 	const afterGap = tracker.evaluate(
@@ -929,6 +930,118 @@ test("idle and finished sessions always report tokensPerMinute: null even with t
 		new Date(base + 210_000), // 30s after resuming
 	);
 	expect(r4.sessionCosts.act?.tokensPerMinute).toBe(6000);
+});
+
+const POLL_BASE = Date.parse("2026-10-29T12:00:00.000Z");
+
+/** Polls one active session and returns its burn rate at `offsetMs`. */
+function pollRate(
+	tracker: ReturnType<typeof createCostTracker>,
+	offsetMs: number,
+	totalTokens: number | null,
+): number | null | undefined {
+	const result = tracker.evaluate(
+		[
+			session({
+				id: "p",
+				tokens:
+					totalTokens === null
+						? { available: false, reason: "gap" }
+						: { available: true, totalTokens },
+			}),
+		],
+		new Date(POLL_BASE + offsetMs),
+	);
+	return result.sessionCosts.p?.tokensPerMinute;
+}
+
+test("burn rate keeps accumulating after a token-count drop such as context compaction", () => {
+	const tracker = createCostTracker();
+	const totals = [100_000, 110_000, 120_000, 20_000, 30_000, 40_000];
+
+	const rates = totals.map((total, i) => pollRate(tracker, i * 30_000, total));
+
+	expect(rates).toEqual([null, 20_000, 20_000, 13_333.3, 15_000, 16_000]);
+});
+
+test("rises on both sides of a drop survive collapsing samples into one time bucket", () => {
+	const tracker = createCostTracker();
+	pollRate(tracker, 0, 100_000);
+	pollRate(tracker, 30_000, 110_000);
+	pollRate(tracker, 30_100, 120_000);
+	pollRate(tracker, 30_200, 20_000);
+	pollRate(tracker, 30_300, 30_000);
+
+	// +10k +10k (drop) +10k +10k = 40k over 30.4s
+	expect(pollRate(tracker, 30_400, 40_000)).toBe(78_947.4);
+});
+
+test("a 10ms polling burst does not erase older samples or collapse the retained span", () => {
+	const tracker = createCostTracker();
+	// 100 tok/s until 270s, then 500 tok/s
+	const totalAt = (ms: number): number =>
+		ms <= 270_000 ? ms / 10 : 27_000 + (ms - 270_000) / 2;
+
+	for (let ms = 0; ms <= 270_000; ms += 3_000) {
+		pollRate(tracker, ms, totalAt(ms));
+	}
+	for (let ms = 270_010; ms <= 300_000; ms += 10) {
+		pollRate(tracker, ms, totalAt(ms));
+	}
+
+	// t=0 expires, so the window is [3s..301s]: (42_500 - 300) / 298s
+	expect(pollRate(tracker, 301_000, totalAt(301_000))).toBe(8496.6);
+});
+
+test("exceeding the sample cap keeps the oldest part of the window", () => {
+	const tracker = createCostTracker();
+	// All growth happens in the first minute, so losing old samples lowers the rate
+	const totalAt = (ms: number): number => Math.min(ms, 60_000) / 10;
+
+	// Paired polls 1ms apart defeat time-bucket collapsing and overflow the cap
+	for (let ms = 0; ms < 300_000; ms += 588) {
+		pollRate(tracker, ms, totalAt(ms));
+		pollRate(tracker, ms + 1, totalAt(ms + 1));
+	}
+	const rate = pollRate(tracker, 301_000, totalAt(301_000));
+
+	// Oldest retained sample lies within [1s, 2.5s]
+	expect(rate).toBeGreaterThanOrEqual(1155);
+	expect(rate).toBeLessThanOrEqual(1180);
+});
+
+test("unavailable tokens on an active session restart the 30s warmup", () => {
+	const tracker = createCostTracker();
+	pollRate(tracker, 0, 10_000);
+
+	expect(pollRate(tracker, 20_000, null)).toBeNull();
+	expect(pollRate(tracker, 40_000, 20_000)).toBeNull();
+	expect(pollRate(tracker, 69_999, 22_000)).toBeNull();
+	// Fresh span [40s..70s]: 3k / 30s
+	expect(pollRate(tracker, 70_000, 23_000)).toBe(6000);
+});
+
+test("a short custom burnRateWindowMs drops samples older than that window", () => {
+	const tracker = createCostTracker({ burnRateWindowMs: 60_000 });
+	pollRate(tracker, 0, 0);
+	pollRate(tracker, 30_000, 30_000);
+	pollRate(tracker, 60_000, 33_000);
+
+	// t=0 is outside [30s..90s]: (36k - 30k) / 60s
+	expect(pollRate(tracker, 90_000, 36_000)).toBe(6000);
+});
+
+test("burnRateWindowMs floors at minBurnRateWindowMs so long warmups still emit", () => {
+	const tracker = createCostTracker({
+		minBurnRateWindowMs: 360_000,
+		burnRateWindowMs: 60_000,
+	});
+	for (let m = 0; m < 6; m++) {
+		expect(pollRate(tracker, m * 60_000, m * 1_000)).toBeNull();
+	}
+
+	expect(pollRate(tracker, 360_000, 6_000)).toBe(1000);
+	expect(pollRate(tracker, 420_000, 7_000)).toBe(1000);
 });
 
 test("cursor-ide pricingNote describes default baseline accurately without claiming token counts are unavailable", () => {

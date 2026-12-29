@@ -287,6 +287,11 @@ function isTrackableForSpinOrStall(session: AgentSession): boolean {
 interface BurnRateSample {
 	atMs: number;
 	totalTokens: number;
+	/**
+	 * Running sum of positive token steps up to this sample. The difference
+	 * between two samples stays exact when samples between them are collapsed.
+	 */
+	risenTokens: number;
 }
 
 function updateRollingSamples(
@@ -307,23 +312,52 @@ function updateRollingSamples(
 		}
 	}
 	const last = next[next.length - 1];
-	if (last !== undefined && last.atMs === nowMs) {
-		next[next.length - 1] = { atMs: nowMs, totalTokens };
+	const sample: BurnRateSample = {
+		atMs: nowMs,
+		totalTokens,
+		risenTokens:
+			last === undefined
+				? 0
+				: last.risenTokens + Math.max(0, totalTokens - last.totalTokens),
+	};
+	// The bucket width leaves the oldest and newest samples outside the count.
+	const bucketMs = Math.max(
+		1,
+		Math.floor(windowMs / (MAX_BURN_RATE_SAMPLES - 2)),
+	);
+	const beforeLast = next[next.length - 2];
+	const sharesBucket =
+		beforeLast !== undefined && nowMs - beforeLast.atMs < bucketMs;
+	if (sharesBucket || last?.atMs === nowMs) {
+		next[next.length - 1] = sample;
 	} else {
-		next.push({ atMs: nowMs, totalTokens });
+		next.push(sample);
 	}
+	// Uneven poll spacing can still overflow the cap.
 	if (next.length > MAX_BURN_RATE_SAMPLES) {
-		const thinned: BurnRateSample[] = [];
-		const lastIdx = next.length - 1;
-		for (let i = 0; i < next.length; i++) {
-			if (i === 0 || i === lastIdx || i % 2 === 0) {
-				const sample = next[i];
-				if (sample !== undefined) thinned.push(sample);
-			}
-		}
-		return thinned;
+		dropMostRedundantSample(next);
 	}
 	return next;
+}
+
+/**
+ * Removes the interior sample whose neighbours are closest in time, preferring
+ * the newer one on ties. Both endpoints of the window are kept.
+ */
+function dropMostRedundantSample(samples: BurnRateSample[]): void {
+	let dropIndex = 1;
+	let narrowestMs = Number.POSITIVE_INFINITY;
+	for (let i = 1; i < samples.length - 1; i++) {
+		const before = samples[i - 1];
+		const after = samples[i + 1];
+		if (before === undefined || after === undefined) continue;
+		const gapMs = after.atMs - before.atMs;
+		if (gapMs <= narrowestMs) {
+			narrowestMs = gapMs;
+			dropIndex = i;
+		}
+	}
+	samples.splice(dropIndex, 1);
 }
 
 function computeRollingRate(
@@ -336,8 +370,9 @@ function computeRollingRate(
 	if (oldest === undefined || newest === undefined) return null;
 	const spanMs = newest.atMs - oldest.atMs;
 	if (spanMs < minWindowMs || spanMs <= 0) return null;
-	const deltaTokens = newest.totalTokens - oldest.totalTokens;
-	return deltaTokens > 0 ? roundRate((deltaTokens / spanMs) * 60_000) : 0;
+	// Only rises count, so a drop (e.g. context compaction) cannot stall the rate.
+	const deltaTokens = newest.risenTokens - oldest.risenTokens;
+	return roundRate((deltaTokens / spanMs) * 60_000);
 }
 
 interface SessionPollState {

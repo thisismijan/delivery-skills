@@ -8,12 +8,26 @@
 
 ### 1. Bounded rolling sample window in `SessionPollState`
 
-Add a `samples: BurnRateSample[]` (`{ atMs: number; totalTokens: number }`) array to `SessionPollState` and two optional fields on `CostTrackerOptions`:
+Add a `samples: BurnRateSample[]` (`{ atMs: number; totalTokens: number; risenTokens: number }`) array to `SessionPollState` and two optional fields on `CostTrackerOptions`:
 
 - `minBurnRateWindowMs` (default `30_000` ms): minimum elapsed span between oldest retained sample and latest sample before returning a numeric `tokensPerMinute`.
 - `burnRateWindowMs` (default `300_000` ms, floored at `minBurnRateWindowMs`): rolling retention horizon; samples with `atMs < nowMs - burnRateWindowMs` are pruned on each forward poll.
 
-To guarantee bounded memory even under high-frequency polling without truncating the time span, keep a cap (`MAX_BURN_RATE_SAMPLES = 512`) and thin every other interior sample (preserving the oldest and newest endpoints) if the cap is exceeded.
+To bound memory under high-frequency polling without truncating the time span, cap the samples at `MAX_BURN_RATE_SAMPLES = 512` by time density, not by index:
+
+- `bucketMs = max(1, floor(burnRateWindowMs / (MAX_BURN_RATE_SAMPLES - 2)))`.
+- When at least two samples are retained and `nowMs - samples[length - 2].atMs < bucketMs`, overwrite the newest sample instead of appending. The oldest sample is never overwritten by this rule.
+- Uneven spacing (for example pairs of polls 1ms apart, once per bucket) can still exceed the cap. In that case remove the one interior sample whose two neighbours are closest in time, preferring the newer one on ties. Both endpoints stay, and sparse samples near the oldest one are not erased.
+
+Index halving was rejected: repeated halving erases older samples during a burst, so the retained span can collapse below `minBurnRateWindowMs` when the oldest sample expires.
+
+### Positive-step accumulation
+
+`totalTokens` is not monotonic. Cursor IDE context compaction lowers `contextTokensUsed`, for example. The rate therefore counts only positive steps between consecutive observations.
+
+Each sample stores `risenTokens`, the running sum of those positive steps: `previous.risenTokens + max(0, totalTokens - previous.totalTokens)`. The rolling delta is `newest.risenTokens - oldest.risenTokens`, which is the sum of positive adjacent steps across the retained window.
+
+A running sum is used instead of re-adding `totalTokens` differences between retained samples because capping removes intermediate samples. With `100k -> 120k -> 20k` collapsed into one bucket, differences between retained samples would lose the rise to `120k`.
 
 ### 2. Rate computation and inactive-session suppression
 
@@ -24,10 +38,10 @@ To guarantee bounded memory even under high-frequency polling without truncating
 - If `session.status === "active"`:
   - If `isStaleOutOfOrder` (`dtMs < 0`): preserve `history` untouched (never corrupt `samples` or stuck-activity tracking) and return `prev.tokensPerMinute`.
   - If `currentTokens === null`: clear `samples = []` and return `tokensPerMinute: null`.
-  - Otherwise, prune samples older than `nowMs - burnRateWindowMs`; if the last sample has `atMs === nowMs`, update its `totalTokens` in place, else append `{ atMs: nowMs, totalTokens: currentTokens }` (thinning interior samples if over `MAX_BURN_RATE_SAMPLES`).
+  - Otherwise, prune samples older than `nowMs - burnRateWindowMs`; add the new observation, overwriting the newest sample when it has `atMs === nowMs` or falls in the same time bucket (see Decision 1), else appending.
   - Let `oldest = samples[0]`, `newest = samples[samples.length - 1]`, `spanMs = newest.atMs - oldest.atMs`.
   - If `spanMs < minBurnRateWindowMs`, emit `tokensPerMinute: null`.
-  - Otherwise, emit `roundRate((Math.max(0, newest.totalTokens - oldest.totalTokens) / spanMs) * 60_000)`.
+  - Otherwise, emit `roundRate(((newest.risenTokens - oldest.risenTokens) / spanMs) * 60_000)`.
 
 ### 3. Spinning/stalled thresholds preserved
 
