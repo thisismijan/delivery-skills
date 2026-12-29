@@ -2247,8 +2247,14 @@ function postJson(url, body) {
     headers: headers,
     body: JSON.stringify(body)
   }).then(function (res) {
-    return res.json().then(function (data) {
-      if (!res.ok) throw new Error(data && data.error ? data.error : "HTTP " + res.status);
+    return res.json().catch(function () { return null; }).then(function (data) {
+      if (!res.ok) {
+        var msg = data && data.error ? data.error : "HTTP " + res.status;
+        if (res.status === 403 && !/reload/i.test(msg)) {
+          msg += " — reload the page to refresh the session CSRF token if the monitor server restarted";
+        }
+        throw new Error(msg);
+      }
       return data;
     });
   });

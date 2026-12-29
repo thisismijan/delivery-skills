@@ -1128,10 +1128,34 @@ test("default monitor-server peek and open wiring uses stateRoot/provider overri
 	);
 
 	const claudeDir = tempRepo();
+	const cursorHome = tempRepo();
+	const cursorTxDir = join(
+		cursorHome,
+		"projects",
+		"Users-dev-repo",
+		"agent-transcripts",
+	);
+	mkdirSync(cursorTxDir, { recursive: true });
+	writeFileSync(
+		join(cursorTxDir, "ide-wired-1.jsonl"),
+		`${[
+			JSON.stringify({ role: "user", content: "Check server peek" }),
+			JSON.stringify({
+				role: "assistant",
+				message: {
+					content: [
+						{ type: "tool_use", name: "Read" },
+						{ type: "text", text: "Server peek ready" },
+					],
+				},
+			}),
+		].join("\n")}\n`,
+	);
 	const defaultHandle = startMonitorServer({
 		repoRoot,
 		stateRoot,
 		claudeDir,
+		cursorHome,
 		providers: [
 			fakeProvider("delivery", [
 				session("delivery:run1:WORK-7", {
@@ -1144,6 +1168,12 @@ test("default monitor-server peek and open wiring uses stateRoot/provider overri
 				session("claude-code:unknown-session", {
 					provider: "claude-code",
 					runtime: "local",
+				}),
+			]),
+			fakeProvider("cursor-ide", [
+				session("cursor-ide:ide-wired-1", {
+					provider: "cursor-ide",
+					runtime: "ide",
 				}),
 			]),
 		],
@@ -1161,6 +1191,18 @@ test("default monitor-server peek and open wiring uses stateRoot/provider overri
 	expect(peekBody.events.map((e) => e.text)).toEqual([
 		"Wired default peek",
 		"Verified worktree discovery",
+	]);
+
+	// Default peekSession wires cursorHome into readSessionPeek for cursor-ide transcripts
+	const idePeekRes = await fetch(
+		`${defaultHandle.url}/api/sessions/${encodeURIComponent("cursor-ide:ide-wired-1")}/peek`,
+	);
+	expect(idePeekRes.status).toBe(200);
+	const idePeekBody = SessionPeek.parse(await idePeekRes.json());
+	expect(idePeekBody.events.map((e) => [e.kind, e.text])).toEqual([
+		["user", "Check server peek"],
+		["tool", "Tool: Read"],
+		["assistant", "Server peek ready"],
 	]);
 
 	// Default openSession on an unknown non-delivery local session refuses instead of opening repoRoot

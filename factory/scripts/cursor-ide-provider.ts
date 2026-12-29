@@ -11,7 +11,8 @@ import {
 	rmSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
 	type AgentSession,
 	type SessionProvider,
@@ -115,6 +116,8 @@ interface RawComposer {
 	activity?: string;
 	contextTokensUsed?: number;
 	repo?: string;
+	workspacePath?: string;
+	parentComposerId?: string;
 	subagentComposerIds?: string[];
 }
 
@@ -363,6 +366,71 @@ function parsePositiveTokenCount(value: unknown): number | undefined {
 	return Math.floor(value);
 }
 
+function extractLocalWorkspacePath(raw: unknown): string | undefined {
+	if (typeof raw !== "string") return undefined;
+	let candidate = raw.trim();
+	if (candidate === "") return undefined;
+	if (candidate.startsWith("file://")) {
+		try {
+			candidate = fileURLToPath(candidate);
+		} catch {
+			return undefined;
+		}
+	} else if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+		return undefined;
+	}
+	if (
+		!isAbsolute(candidate) ||
+		candidate.startsWith("-") ||
+		candidate.includes("\0")
+	) {
+		return undefined;
+	}
+	for (let i = 0; i < candidate.length; i++) {
+		const code = candidate.charCodeAt(i);
+		if (code < 32 || code === 127) return undefined;
+	}
+	const resolved = resolve(candidate);
+	if (!isAbsolute(resolved) || resolved.startsWith("-")) return undefined;
+	return resolved.endsWith(".code-workspace") ? dirname(resolved) : resolved;
+}
+
+function extractComposerWorkspacePath(
+	obj: Record<string, unknown>,
+): string | undefined {
+	if (Array.isArray(obj.trackedGitRepos)) {
+		for (const item of obj.trackedGitRepos) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+			const found = extractLocalWorkspacePath(
+				(item as Record<string, unknown>).repoPath,
+			);
+			if (found) return found;
+		}
+	}
+	if (
+		obj.workspaceIdentifier &&
+		typeof obj.workspaceIdentifier === "object" &&
+		!Array.isArray(obj.workspaceIdentifier)
+	) {
+		const ws = obj.workspaceIdentifier as Record<string, unknown>;
+		const uri =
+			ws.uri && typeof ws.uri === "object" && !Array.isArray(ws.uri)
+				? (ws.uri as Record<string, unknown>)
+				: undefined;
+		for (const candidate of [uri?.fsPath, uri?.path, uri?.external]) {
+			const found = extractLocalWorkspacePath(candidate);
+			if (found) return found;
+		}
+	}
+	if (Array.isArray(obj.workspaceUris)) {
+		for (const item of obj.workspaceUris) {
+			const found = extractLocalWorkspacePath(item);
+			if (found) return found;
+		}
+	}
+	return undefined;
+}
+
 function extractComposerRepo(obj: Record<string, unknown>): string | undefined {
 	if (Array.isArray(obj.trackedGitRepos)) {
 		for (const item of obj.trackedGitRepos) {
@@ -442,6 +510,24 @@ function parseComposerObject(
 		parsePositiveTokenCount(obj.contextTokensUsed) ??
 		parsePositiveTokenCount(breakdown?.totalUsedTokens);
 	const repo = extractComposerRepo(obj);
+	const workspacePath = extractComposerWorkspacePath(obj);
+	const subagentInfo =
+		obj.subagentInfo &&
+		typeof obj.subagentInfo === "object" &&
+		!Array.isArray(obj.subagentInfo)
+			? (obj.subagentInfo as Record<string, unknown>)
+			: undefined;
+	const parentComposerId =
+		typeof obj.parentComposerId === "string" &&
+		obj.parentComposerId.trim() !== ""
+			? obj.parentComposerId.trim()
+			: typeof subagentInfo?.parentComposerId === "string" &&
+					subagentInfo.parentComposerId.trim() !== ""
+				? subagentInfo.parentComposerId.trim()
+				: typeof subagentInfo?.rootParentConversationId === "string" &&
+						subagentInfo.rootParentConversationId.trim() !== ""
+					? subagentInfo.rootParentConversationId.trim()
+					: undefined;
 	const lastReadAtMs =
 		parseTimestampMs(obj.lastReadAtMs) ?? parseTimestampMs(obj.lastViewedAtMs);
 	const hasUnreadMessages =
@@ -483,6 +569,8 @@ function parseComposerObject(
 		...(activity === undefined ? {} : { activity }),
 		...(contextTokensUsed === undefined ? {} : { contextTokensUsed }),
 		...(repo === undefined ? {} : { repo }),
+		...(workspacePath === undefined ? {} : { workspacePath }),
+		...(parentComposerId === undefined ? {} : { parentComposerId }),
 		...(subagentComposerIds && subagentComposerIds.length > 0
 			? { subagentComposerIds }
 			: {}),
@@ -681,9 +769,12 @@ function readComposersFromFile(
 	}
 }
 
-function readWorkspaceRepo(dbPath: string): string | undefined {
+function readWorkspaceMetadata(dbPath: string): {
+	repo?: string;
+	workspacePath?: string;
+} {
 	const wsFile = join(dirname(dbPath), "workspace.json");
-	if (statRegularNonSymlink(wsFile) === null) return undefined;
+	if (statRegularNonSymlink(wsFile) === null) return {};
 	try {
 		const parsed = JSON.parse(readFileSync(wsFile, "utf8")) as {
 			folder?: unknown;
@@ -695,9 +786,14 @@ function readWorkspaceRepo(dbPath: string): string | undefined {
 				: typeof parsed?.workspace === "string"
 					? parsed.workspace
 					: undefined;
-		return normalizeRepoName(raw);
+		const repo = normalizeRepoName(raw);
+		const workspacePath = extractLocalWorkspacePath(raw);
+		return {
+			...(repo === undefined ? {} : { repo }),
+			...(workspacePath === undefined ? {} : { workspacePath }),
+		};
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -724,6 +820,9 @@ function mergeComposer(
 	const contextTokensUsed =
 		primary.contextTokensUsed ?? secondary.contextTokensUsed;
 	const repo = primary.repo ?? secondary.repo;
+	const workspacePath = primary.workspacePath ?? secondary.workspacePath;
+	const parentComposerId =
+		primary.parentComposerId ?? secondary.parentComposerId;
 	const lastReadCandidates = [
 		existing.lastReadAtMs,
 		incoming.lastReadAtMs,
@@ -756,6 +855,8 @@ function mergeComposer(
 			: { activity: primary.activity ?? secondary.activity }),
 		...(contextTokensUsed === undefined ? {} : { contextTokensUsed }),
 		...(repo === undefined ? {} : { repo }),
+		...(workspacePath === undefined ? {} : { workspacePath }),
+		...(parentComposerId === undefined ? {} : { parentComposerId }),
 		...(subagentComposerIds === undefined ? {} : { subagentComposerIds }),
 	};
 }
@@ -906,12 +1007,18 @@ export function createCursorIdeProvider(
 					);
 				}
 
-				const wsRepo = readWorkspaceRepo(dbPath);
+				const wsMeta = readWorkspaceMetadata(dbPath);
 				for (const item of composers) {
-					const enriched =
-						wsRepo && item.repo === undefined
-							? { ...item, repo: wsRepo }
-							: item;
+					const enriched: RawComposer = {
+						...item,
+						...(item.repo === undefined && wsMeta.repo !== undefined
+							? { repo: wsMeta.repo }
+							: {}),
+						...(item.workspacePath === undefined &&
+						wsMeta.workspacePath !== undefined
+							? { workspacePath: wsMeta.workspacePath }
+							: {}),
+					};
 					const existing = merged.get(enriched.composerId);
 					merged.set(
 						enriched.composerId,
@@ -932,14 +1039,51 @@ export function createCursorIdeProvider(
 				};
 			}
 
-			// Propagate parent composer's repo down to any child subagent composers lacking one.
+			// Propagate parent composer's repo and workspacePath down to child subagent composers.
 			for (const composer of merged.values()) {
-				if (!composer.repo || !composer.subagentComposerIds) continue;
+				if (
+					(!composer.repo && !composer.workspacePath) ||
+					!composer.subagentComposerIds
+				) {
+					continue;
+				}
 				for (const subId of composer.subagentComposerIds) {
 					const child = merged.get(subId);
-					if (child && !child.repo) {
-						merged.set(subId, { ...child, repo: composer.repo });
+					if (!child) continue;
+					const nextRepo = child.repo ?? composer.repo;
+					const nextWorkspace = child.workspacePath ?? composer.workspacePath;
+					if (
+						nextRepo !== child.repo ||
+						nextWorkspace !== child.workspacePath
+					) {
+						merged.set(subId, {
+							...child,
+							...(nextRepo === undefined ? {} : { repo: nextRepo }),
+							...(nextWorkspace === undefined
+								? {}
+								: { workspacePath: nextWorkspace }),
+						});
 					}
+				}
+			}
+			for (const composer of merged.values()) {
+				if (!composer.parentComposerId) continue;
+				if (composer.repo && composer.workspacePath) continue;
+				const parent = merged.get(composer.parentComposerId);
+				if (!parent) continue;
+				const nextRepo = composer.repo ?? parent.repo;
+				const nextWorkspace = composer.workspacePath ?? parent.workspacePath;
+				if (
+					nextRepo !== composer.repo ||
+					nextWorkspace !== composer.workspacePath
+				) {
+					merged.set(composer.composerId, {
+						...composer,
+						...(nextRepo === undefined ? {} : { repo: nextRepo }),
+						...(nextWorkspace === undefined
+							? {}
+							: { workspacePath: nextWorkspace }),
+					});
 				}
 			}
 
@@ -1009,6 +1153,9 @@ export function createCursorIdeProvider(
 						task,
 						currentActivity,
 						...(composer.repo === undefined ? {} : { repo: composer.repo }),
+						...(composer.workspacePath === undefined
+							? {}
+							: { workspacePath: composer.workspacePath }),
 						...(attention === undefined ? {} : { attention }),
 						tokens,
 						capabilities: {

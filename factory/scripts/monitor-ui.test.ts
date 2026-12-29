@@ -2505,3 +2505,73 @@ test("clicking manual Refresh sends refresh=1 while preserving filters and keepi
 		expect(ui.script).not.toContain(forbidden);
 	}
 });
+
+test("HTTP 403 from Open or another POST action displays a plain-text reload instruction without HTML injection", async () => {
+	const ideSession: AgentSession = {
+		id: "cursor-ide:comp-403",
+		provider: "cursor-ide",
+		runtime: "ide",
+		status: "active",
+		startedAt: "2026-10-29T11:30:00.000Z",
+		durationSeconds: 300,
+		task: "Cursor IDE chat",
+		currentActivity: "Editing",
+		tokens: { available: false, reason: "none" },
+		capabilities: {
+			canKill: false,
+			killReason: "Cursor IDE sessions are read-only",
+			hasTokens: false,
+			hasLiveActivity: true,
+		},
+	};
+	const killable = session("delivery:r1:W-403", true);
+
+	// 1. Open returns HTTP 403 with CSRF error payload
+	const openCsrf = bootMissionControl({
+		sessions: [ideSession],
+		onPost: () => ({
+			ok: false,
+			status: 403,
+			body: { error: "Missing or invalid CSRF token" },
+		}),
+	});
+	await settle();
+	openCsrf.node("cards").byClass("open-btn")[0]?.click();
+	await settle();
+	expect(openCsrf.posts).toHaveLength(1);
+	expect(openCsrf.posts[0]?.url).toBe(
+		`/api/sessions/${encodeURIComponent("cursor-ide:comp-403")}/open`,
+	);
+	expect(openCsrf.node("result-banner").hidden).toBe(false);
+	expect(openCsrf.node("result-banner").textContent).toMatch(/reload/i);
+	expect(openCsrf.node("result-banner").textContent).toContain(
+		"Missing or invalid CSRF token",
+	);
+
+	// 2. Another POST action (Kill) returns HTTP 403 with generic Forbidden message (no literal "csrf") and hostile markup
+	const hostile = '<img src=x onerror="alert(1)">';
+	const generic403 = bootMissionControl({
+		sessions: [killable],
+		onPost: () => ({
+			ok: false,
+			status: 403,
+			body: { error: `Forbidden ${hostile}` },
+		}),
+	});
+	await settle();
+	generic403.node("cards").byClass("kill-btn")[0]?.click();
+	generic403.node("confirm-dialog").byClass("confirm-yes")[0]?.click();
+	await settle();
+	expect(generic403.posts).toHaveLength(1);
+	expect(generic403.node("result-banner").hidden).toBe(false);
+	expect(generic403.node("result-banner").textContent).toMatch(/reload/i);
+	expect(generic403.node("result-banner").textContent).toContain(hostile);
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(generic403.script).not.toContain(forbidden);
+	}
+});

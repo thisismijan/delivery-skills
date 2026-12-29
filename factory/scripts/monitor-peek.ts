@@ -67,6 +67,7 @@ export type SessionPeek = z.infer<typeof SessionPeek>;
 
 export const OpenTargetKind = z.enum([
 	"cursor-workspace",
+	"cursor-app",
 	"url",
 	"claude-desktop",
 	"terminal",
@@ -636,6 +637,197 @@ async function readDeliveryPeek(
 	return { events, ...(cwd ? { cwd } : {}) };
 }
 
+function unwrapUserQueryText(raw: string): string {
+	const match = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/i.exec(raw);
+	const inner = match?.[1]?.trim();
+	return inner ? inner : raw;
+}
+
+function parseCursorTranscriptText(text: string): {
+	events: PeekEvent[];
+	cwd?: string;
+} {
+	const events: PeekEvent[] = [];
+	let cwd: string | undefined;
+	for (const line of text.split("\n")) {
+		const row = parseJsonLine(line.trim());
+		if (!row) continue;
+		cwd ??= str(row.cwd) ?? str(row.workspacePath);
+		const timestamp = str(row.timestamp) ?? str(row.createdAt);
+		const role = str(row.role)?.toLowerCase();
+		const type = str(row.type)?.toLowerCase();
+		const messageObj = isRecord(row.message) ? row.message : undefined;
+		const rawContent = messageObj
+			? messageObj.content
+			: (row.content ?? row.text ?? row.message);
+
+		if (role === "user" || type === "user") {
+			if (row.isMeta === true || row.isSidechain === true) continue;
+			if (Array.isArray(rawContent)) {
+				for (const block of rawContent) {
+					if (typeof block === "string") {
+						const t = str(block);
+						if (t) pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+					} else if (isRecord(block)) {
+						const blockType = str(block.type)?.toLowerCase();
+						if (blockType === "tool_result") {
+							const tool =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								tool ? `Tool: ${tool}` : extractTextContent(block.content),
+								timestamp,
+							);
+						} else if (blockType === "text" || blockType === undefined) {
+							const t = str(block.text) ?? str(block.content);
+							if (t) {
+								pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+							}
+						}
+					}
+				}
+			} else {
+				const t = extractTextContent(rawContent);
+				if (t) pushEvent(events, "user", unwrapUserQueryText(t), timestamp);
+			}
+		} else if (
+			role === "tool" ||
+			type === "tool" ||
+			type === "tool_use" ||
+			type === "tool_call" ||
+			type === "tool_result"
+		) {
+			const tool = str(row.tool_name) ?? str(row.toolName) ?? str(row.name);
+			pushEvent(
+				events,
+				"tool",
+				tool ? `Tool: ${tool}` : extractTextContent(rawContent),
+				timestamp,
+			);
+		} else if (role === "assistant" || type === "assistant") {
+			if (Array.isArray(rawContent)) {
+				for (const block of rawContent) {
+					if (typeof block === "string") {
+						pushEvent(events, "assistant", str(block), timestamp);
+					} else if (isRecord(block)) {
+						const blockType = str(block.type)?.toLowerCase();
+						if (blockType === "tool_use" || blockType === "tool_call") {
+							const name =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								name ? `Tool: ${name}` : "Tool call",
+								timestamp,
+							);
+						} else if (blockType === "tool_result") {
+							const name =
+								str(block.name) ?? str(block.tool_name) ?? str(block.toolName);
+							pushEvent(
+								events,
+								"tool",
+								name ? `Tool: ${name}` : extractTextContent(block.content),
+								timestamp,
+							);
+						} else if (blockType === "text" || blockType === undefined) {
+							pushEvent(
+								events,
+								"assistant",
+								str(block.text) ?? str(block.content),
+								timestamp,
+							);
+						}
+					}
+				}
+			} else {
+				pushEvent(
+					events,
+					"assistant",
+					extractTextContent(rawContent),
+					timestamp,
+				);
+			}
+		}
+	}
+	return { events, ...(cwd ? { cwd } : {}) };
+}
+
+async function readCursorIdePeek(
+	sessionId: string,
+	cursorHome: string,
+): Promise<{ events: PeekEvent[]; cwd?: string }> {
+	if (!sessionId.startsWith("cursor-ide:")) {
+		return { events: [] };
+	}
+	const composerId = sessionId.slice("cursor-ide:".length);
+	if (!isSafeId(composerId) || !existsSync(cursorHome)) {
+		return { events: [] };
+	}
+
+	const projectsRoot = join(cursorHome, "projects");
+	if (!(await verifyPathWithinRoot(cursorHome, projectsRoot, "dir"))) {
+		return { events: [] };
+	}
+
+	const txDirs: string[] = [];
+	try {
+		const projects = await readdir(projectsRoot, { withFileTypes: true });
+		for (const proj of projects) {
+			if (proj.isSymbolicLink() || !proj.isDirectory()) continue;
+			const txDir = join(projectsRoot, proj.name, "agent-transcripts");
+			if (!(await verifyPathWithinRoot(cursorHome, txDir, "dir"))) continue;
+			txDirs.push(txDir);
+		}
+	} catch {
+		return { events: [] };
+	}
+
+	const directCandidates: string[] = [];
+	for (const txDir of txDirs) {
+		directCandidates.push(
+			join(txDir, `${composerId}.jsonl`),
+			join(txDir, composerId, `${composerId}.jsonl`),
+			join(txDir, composerId, "transcript.jsonl"),
+		);
+	}
+
+	for (const candidate of directCandidates) {
+		const text = await readTailBounded(candidate, cursorHome);
+		if (!text) continue;
+		const parsed = parseCursorTranscriptText(text);
+		if (parsed.events.length > 0 || parsed.cwd) {
+			return parsed;
+		}
+	}
+
+	for (const txDir of txDirs) {
+		let entries: Dirent[];
+		try {
+			entries = await readdir(txDir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+			const subPath = join(
+				txDir,
+				entry.name,
+				"subagents",
+				`${composerId}.jsonl`,
+			);
+			const text = await readTailBounded(subPath, cursorHome);
+			if (!text) continue;
+			const parsed = parseCursorTranscriptText(text);
+			if (parsed.events.length > 0 || parsed.cwd) {
+				return parsed;
+			}
+		}
+	}
+
+	return { events: [] };
+}
+
 async function readCursorCliPeek(
 	sessionId: string,
 	cursorHome: string,
@@ -657,6 +849,7 @@ async function readCursorCliPeek(
 				if (!(await verifyPathWithinRoot(cursorHome, txDir, "dir"))) continue;
 				candidates.push(
 					join(txDir, `${chatId}.jsonl`),
+					join(txDir, chatId, `${chatId}.jsonl`),
 					join(txDir, chatId, "transcript.jsonl"),
 				);
 			}
@@ -680,29 +873,9 @@ async function readCursorCliPeek(
 	for (const candidate of candidates) {
 		const text = await readTailBounded(candidate, cursorHome);
 		if (!text) continue;
-		const events: PeekEvent[] = [];
-		let cwd: string | undefined;
-		for (const line of text.split("\n")) {
-			const row = parseJsonLine(line.trim());
-			if (!row) continue;
-			cwd ??= str(row.cwd) ?? str(row.workspacePath);
-			const timestamp = str(row.timestamp) ?? str(row.createdAt);
-			const role = str(row.role)?.toLowerCase();
-			const type = str(row.type)?.toLowerCase();
-			const content = extractTextContent(
-				row.content ?? row.text ?? row.message,
-			);
-			if (role === "user" || type === "user") {
-				pushEvent(events, "user", content, timestamp);
-			} else if (role === "tool" || type === "tool_result") {
-				const tool = str(row.tool_name) ?? str(row.toolName);
-				pushEvent(events, "tool", tool ? `Tool: ${tool}` : content, timestamp);
-			} else if (role === "assistant" || type === "assistant") {
-				pushEvent(events, "assistant", content, timestamp);
-			}
-		}
-		if (events.length > 0 || cwd) {
-			return { events, ...(cwd ? { cwd } : {}) };
+		const parsed = parseCursorTranscriptText(text);
+		if (parsed.events.length > 0 || parsed.cwd) {
+			return parsed;
 		}
 	}
 	return { events: [] };
@@ -914,6 +1087,10 @@ export async function readSessionPeek(
 		const res = await readCursorCliPeek(session.id, cursorHome);
 		events = res.events;
 		discoveredCwd = res.cwd;
+	} else if (session.provider === "cursor-ide") {
+		const res = await readCursorIdePeek(session.id, cursorHome);
+		events = res.events;
+		discoveredCwd = res.cwd;
 	}
 
 	if (events.length === 0 && str(session.currentActivity)) {
@@ -1070,6 +1247,16 @@ function resolveOpenTarget(
 				targetKind: "url",
 				target: safeUrl,
 				argv: urlOpenArgv(platform, safeUrl),
+			};
+		}
+		if (session.provider === "cursor-ide" && candidateWorkspace === undefined) {
+			const argv =
+				platform === "darwin" ? ["open", "-a", "Cursor"] : ["cursor"];
+			return {
+				ok: true,
+				targetKind: "cursor-app",
+				target: "Cursor",
+				argv,
 			};
 		}
 		return {

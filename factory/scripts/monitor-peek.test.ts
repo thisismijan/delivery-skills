@@ -683,17 +683,18 @@ test("openSessionTarget discovers workspace for plain AgentSession objects witho
 			runtime: "ide",
 		}),
 	);
-	const refusedIde = await openSessionTarget(unknownIde, {
+	const focusedIde = await openSessionTarget(unknownIde, {
 		repoRoot: monitorRepo,
 		platform: "darwin",
 		launcher,
 	});
-	expect(refusedIde.ok).toBe(false);
-	expect(refusedIde.targetKind).toBe("cursor-workspace");
-	expect(refusedIde.message).toBe(
-		"Workspace path unavailable for this session",
-	);
-	expect(calls).toHaveLength(4);
+	expect(focusedIde.ok).toBe(true);
+	expect(focusedIde.targetKind).toBe("cursor-app");
+	expect(focusedIde.target).toBe("Cursor");
+	expect(calls).toHaveLength(5);
+	expect(calls[4]).toEqual(["open", "-a", "Cursor"]);
+	// Never falls back to monitorRepo
+	expect(calls[4]).not.toContain(monitorRepo);
 });
 
 test("readSessionPeek blocks symlinked parent directories and decoy traversal files across providers", async () => {
@@ -1118,4 +1119,364 @@ test("validateLocalDirectory and openSessionTarget reject relative and dash-pref
 		expect(res.ok).toBe(false);
 	}
 	expect(calls).toEqual([]);
+});
+
+test("readSessionPeek extracts last 5 user, assistant, and tool events from Cursor IDE transcripts (flat, nested, subagent, and >256KB tail)", async () => {
+	const cursorHome = tempDir("cursor-ide-home-");
+	const workspace = tempDir("cursor-ide-ws-");
+	const txDir = join(
+		cursorHome,
+		"projects",
+		"Users-dev-repo",
+		"agent-transcripts",
+	);
+	mkdirSync(txDir, { recursive: true });
+
+	// 1. Flat <composerId>.jsonl with >5 events across real Cursor IDE message.content & flat rows
+	const flatId = "comp-flat-01";
+	const flatLines = [
+		JSON.stringify({
+			role: "user",
+			timestamp: "2026-10-29T11:00:00.000Z",
+			message: {
+				content: [
+					{
+						type: "text",
+						text: "<timestamp>Tue</timestamp>\n<user_query>\nInspect monitor peek\n</user_query>",
+					},
+				],
+			},
+		}),
+		JSON.stringify({
+			role: "assistant",
+			timestamp: "2026-10-29T11:01:00.000Z",
+			message: {
+				content: [
+					{ type: "thinking", thinking: "internal reasoning skipped" },
+					{ type: "text", text: "Checking provider code" },
+					{
+						type: "tool_use",
+						name: "Read",
+						input: { path: "monitor-peek.ts" },
+					},
+				],
+			},
+		}),
+		JSON.stringify({
+			role: "tool",
+			timestamp: "2026-10-29T11:02:00.000Z",
+			tool_name: "Grep",
+			content: "matched 4 lines",
+		}),
+		JSON.stringify({
+			role: "user",
+			timestamp: "2026-10-29T11:03:00.000Z",
+			content: "Add tests too\n\u0007please",
+		}),
+		JSON.stringify({
+			role: "assistant",
+			timestamp: "2026-10-29T11:04:00.000Z",
+			message: {
+				content: [
+					{ type: "tool_use", name: "StrReplace", input: {} },
+					{ type: "text", text: "Updated tests and handler" },
+				],
+			},
+		}),
+	];
+	writeFileSync(join(txDir, `${flatId}.jsonl`), `${flatLines.join("\n")}\n`);
+
+	const flatPeek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${flatId}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+			workspacePath: workspace,
+		}),
+		{
+			cursorHome,
+			runGit: (_dir, args) =>
+				args[0] === "diff"
+					? {
+							code: 0,
+							stdout: " 2 files changed, 14 insertions(+), 3 deletions(-)\n",
+							stderr: "",
+						}
+					: { code: 0, stdout: "feat/mux-6\n", stderr: "" },
+		},
+	);
+	expect(SessionPeek.safeParse(flatPeek).success).toBe(true);
+	expect(flatPeek.events).toHaveLength(5);
+	expect(flatPeek.events.map((e) => [e.kind, e.text])).toEqual([
+		["tool", "Tool: Read"],
+		["tool", "Tool: Grep"],
+		["user", "Add tests too please"],
+		["tool", "Tool: StrReplace"],
+		["assistant", "Updated tests and handler"],
+	]);
+	expect(flatPeek.cwd).toBe(workspace);
+	expect(flatPeek.branch).toBe("feat/mux-6");
+	expect(flatPeek.diffStat?.summary).toBe("+14 / -3 across 2 files");
+
+	// maxEvents respects explicit smaller cap
+	const cappedPeek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${flatId}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+		{
+			cursorHome,
+			maxEvents: 2,
+			runGit: () => ({ code: 1, stdout: "", stderr: "" }),
+		},
+	);
+	expect(cappedPeek.events.map((e) => [e.kind, e.text])).toEqual([
+		["tool", "Tool: StrReplace"],
+		["assistant", "Updated tests and handler"],
+	]);
+
+	// 2. Nested <composerId>/<composerId>.jsonl layout
+	const nestedId = "48aea331-7139-4862-8ba0-fcfe6c3c474b";
+	mkdirSync(join(txDir, nestedId), { recursive: true });
+	writeFileSync(
+		join(txDir, nestedId, `${nestedId}.jsonl`),
+		[
+			JSON.stringify({
+				role: "user",
+				message: {
+					content: [
+						{ type: "text", text: "<user_query>\nNested turn\n</user_query>" },
+					],
+				},
+			}),
+			JSON.stringify({
+				role: "assistant",
+				message: {
+					content: [
+						{ type: "tool_use", name: "Shell" },
+						{ type: "text", text: "Nested reply" },
+					],
+				},
+			}),
+		].join("\n"),
+	);
+
+	const nestedPeek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${nestedId}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+		{
+			cursorHome,
+			runGit: () => ({ code: 1, stdout: "", stderr: "" }),
+		},
+	);
+	expect(nestedPeek.events.map((e) => [e.kind, e.text])).toEqual([
+		["user", "Nested turn"],
+		["tool", "Tool: Shell"],
+		["assistant", "Nested reply"],
+	]);
+
+	// 3. Subagent <parentId>/subagents/<subagentId>.jsonl layout
+	const subId = "619e815a-819d-4f2f-965a-8318ac0bd84c";
+	mkdirSync(join(txDir, nestedId, "subagents"), { recursive: true });
+	writeFileSync(
+		join(txDir, nestedId, "subagents", `${subId}.jsonl`),
+		[
+			JSON.stringify({ role: "user", content: "Subagent prompt" }),
+			JSON.stringify({ role: "assistant", content: "Subagent result" }),
+		].join("\n"),
+	);
+	const subPeek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${subId}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+		{
+			cursorHome,
+			runGit: () => ({ code: 1, stdout: "", stderr: "" }),
+		},
+	);
+	expect(subPeek.events.map((e) => [e.kind, e.text])).toEqual([
+		["user", "Subagent prompt"],
+		["assistant", "Subagent result"],
+	]);
+
+	// 4. Bounded >256KB tail read returns last events without reading full file
+	const bigId = "comp-large-tail";
+	const pad = "z".repeat(4000);
+	const bigLines: string[] = [];
+	for (let i = 0; i < 85; i++) {
+		bigLines.push(
+			JSON.stringify({ role: "assistant", content: `chunk-${i}-${pad}` }),
+		);
+	}
+	bigLines.push(
+		JSON.stringify({ role: "user", content: "Tail user prompt" }),
+		JSON.stringify({ role: "assistant", content: "Tail final answer" }),
+	);
+	writeFileSync(join(txDir, `${bigId}.jsonl`), `${bigLines.join("\n")}\n`);
+
+	const bigPeek = await readSessionPeek(
+		makeSession({
+			id: `cursor-ide:${bigId}`,
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+		{
+			cursorHome,
+			runGit: () => ({ code: 1, stdout: "", stderr: "" }),
+		},
+	);
+	expect(bigPeek.events).toHaveLength(5);
+	expect(bigPeek.events.slice(-2).map((e) => [e.kind, e.text])).toEqual([
+		["user", "Tail user prompt"],
+		["assistant", "Tail final answer"],
+	]);
+});
+
+test("readSessionPeek refuses symlinks, paths outside cursorHome, and traversal IDs for Cursor IDE sessions", async () => {
+	const outsideDir = tempDir("cursor-ide-outside-");
+	mkdirSync(join(outsideDir, "agent-transcripts"), { recursive: true });
+	writeFileSync(
+		join(outsideDir, "agent-transcripts", "sym-proj.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_SYM_PROJ" })}\n`,
+	);
+	writeFileSync(
+		join(outsideDir, "sym-tx.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_SYM_TX" })}\n`,
+	);
+	writeFileSync(
+		join(outsideDir, "sym-file.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_SYM_FILE" })}\n`,
+	);
+	writeFileSync(
+		join(outsideDir, "sym-nested.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_SYM_NESTED" })}\n`,
+	);
+	writeFileSync(
+		join(outsideDir, "escape.jsonl"),
+		`${JSON.stringify({ role: "user", content: "SECRET_TRAVERSAL" })}\n`,
+	);
+
+	const cursorHome = tempDir("cursor-ide-sec-");
+	mkdirSync(join(cursorHome, "projects", "real-proj", "agent-transcripts"), {
+		recursive: true,
+	});
+	mkdirSync(join(cursorHome, "projects", "sym-tx-proj"), { recursive: true });
+
+	// Symlinked project directory
+	symlinkSync(outsideDir, join(cursorHome, "projects", "evil-proj"));
+	// Symlinked agent-transcripts directory
+	symlinkSync(
+		outsideDir,
+		join(cursorHome, "projects", "sym-tx-proj", "agent-transcripts"),
+	);
+	// Symlinked transcript file directly inside valid agent-transcripts
+	symlinkSync(
+		join(outsideDir, "sym-file.jsonl"),
+		join(
+			cursorHome,
+			"projects",
+			"real-proj",
+			"agent-transcripts",
+			"sym-file.jsonl",
+		),
+	);
+	// Symlinked composer subdirectory inside valid agent-transcripts
+	symlinkSync(
+		outsideDir,
+		join(
+			cursorHome,
+			"projects",
+			"real-proj",
+			"agent-transcripts",
+			"sym-nested",
+		),
+	);
+
+	for (const [id, secret] of [
+		["cursor-ide:sym-proj", "SECRET_SYM_PROJ"],
+		["cursor-ide:sym-tx", "SECRET_SYM_TX"],
+		["cursor-ide:sym-file", "SECRET_SYM_FILE"],
+		["cursor-ide:sym-nested", "SECRET_SYM_NESTED"],
+		["cursor-ide:../../escape", "SECRET_TRAVERSAL"],
+		["cursor-ide:../escape", "SECRET_TRAVERSAL"],
+		["cursor-ide:a/b", "SECRET_TRAVERSAL"],
+		["cursor-ide:a\\b", "SECRET_TRAVERSAL"],
+		["cursor-ide:a..b", "SECRET_TRAVERSAL"],
+		["cursor-ide:bad\0id", "SECRET_TRAVERSAL"],
+	] as const) {
+		const peek = await readSessionPeek(
+			makeSession({
+				id,
+				provider: "cursor-ide",
+				runtime: "ide",
+				currentActivity: "Idle fallback",
+			}),
+			{ cursorHome },
+		);
+		expect(peek.events.map((e) => e.text)).not.toContain(secret);
+		expect(peek.events).toEqual([{ kind: "activity", text: "Idle fallback" }]);
+	}
+});
+
+test("openSessionTarget opens cursor-workspace for Cursor IDE workspace sessions and focuses cursor-app for workspace-less task-* subagents without falling back to repoRoot", async () => {
+	const monitorRepo = tempDir("monitor-repo-root-");
+	const sessionWorkspace = tempDir("ide-session-ws-");
+	const calls: string[][] = [];
+	const launcher = (argv: readonly string[]) => {
+		calls.push([...argv]);
+		return { ok: true };
+	};
+
+	const withWorkspace = AgentSession.parse(
+		makeSession({
+			id: "cursor-ide:parent-chat-1",
+			provider: "cursor-ide",
+			runtime: "ide",
+			workspacePath: sessionWorkspace,
+		}),
+	);
+	const wsRes = await openSessionTarget(withWorkspace, {
+		repoRoot: monitorRepo,
+		platform: "darwin",
+		launcher,
+	});
+	expect(wsRes.ok).toBe(true);
+	expect(wsRes.targetKind).toBe("cursor-workspace");
+	expect(wsRes.target).toBe(sessionWorkspace);
+	expect(calls[0]).toEqual(["cursor", sessionWorkspace]);
+
+	const taskSubagent = AgentSession.parse(
+		makeSession({
+			id: "cursor-ide:task-0_tool_batch1234",
+			provider: "cursor-ide",
+			runtime: "ide",
+		}),
+	);
+	const darwinRes = await openSessionTarget(taskSubagent, {
+		repoRoot: monitorRepo,
+		platform: "darwin",
+		launcher,
+	});
+	expect(darwinRes.ok).toBe(true);
+	expect(darwinRes.targetKind).toBe("cursor-app");
+	expect(darwinRes.target).toBe("Cursor");
+	expect(calls[1]).toEqual(["open", "-a", "Cursor"]);
+	expect(calls[1]).not.toContain(monitorRepo);
+
+	const linuxRes = await openSessionTarget(taskSubagent, {
+		repoRoot: monitorRepo,
+		platform: "linux",
+		launcher,
+	});
+	expect(linuxRes.ok).toBe(true);
+	expect(linuxRes.targetKind).toBe("cursor-app");
+	expect(linuxRes.target).toBe("Cursor");
+	expect(calls[2]).toEqual(["cursor"]);
+	expect(calls[2]).not.toContain(monitorRepo);
 });
