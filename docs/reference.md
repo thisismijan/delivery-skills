@@ -1386,6 +1386,9 @@ providers/                 # optional forge, work-item, review, and spec tools
 | `.delivery/candidates/`, `.delivery/versions/` | Skill improvement |
 | `.review/` | Gates, diffs, verdicts, draft notes, and held-out samples |
 
+Version-controlled target-repo policy files (not gitignored) live at `REVIEW.md`,
+`.delivery/zones`, and `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`.
+
 ## Doctor
 
 `bun "$FACTORY_ROOT/scripts/doctor.ts"` exits 0 when **read-only lifecycle**
@@ -1428,13 +1431,13 @@ brief shows the placeholder, and an allowed stage ignores resume arguments.
 Target repositories can carry three portable, version-controlled skills under
 `.agents/skills/`:
 
-- `.agents/skills/design-principles/SKILL.md` — Priority ladder, non-negotiable
+- `.agents/skills/design-principles/SKILL.md`: Priority ladder, non-negotiable
   invariants, explicit anti-patterns, reversible vs. irreversible autonomous
   decision gate, and a 30-day calibration loop.
-- `.agents/skills/project-goals/SKILL.md` — North-star metric, explicit
+- `.agents/skills/project-goals/SKILL.md`: North-star metric, explicit
   non-goals, subsystem scorecards (`Subsystem | Target Metric | Pass Bar | Eval Command`),
   observable-done contract, zero-regression gate, and autonomy unlock threshold.
-- `.agents/skills/empirical-research/SKILL.md` — Pre-commitment proof loop
+- `.agents/skills/empirical-research/SKILL.md`: Pre-commitment proof loop
   against standing skills using live primary sources, scratch-directory spikes,
   `[UNVERIFIED]` tagging, max-6-line `SHIP` / `REJECT` / `SPIKE MORE` decision
   memos, and 1-line patch proposals back to `/design-principles` or

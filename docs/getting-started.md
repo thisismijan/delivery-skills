@@ -69,6 +69,11 @@ its file exists:
   get a characterization pass before a change touches them.
 - `.delivery/sandbox.json`: a container engine and image `/delivery init` saves
   only on your approval, so parallel workers each run in their own container.
+- `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`:
+  portable, version-controlled target-repo skills scaffolded only on explicit
+  confirmation (`--scaffold-project-skills --confirm-project-skills`) and
+  calibrated to your repository's invariants, subsystem scorecards, and
+  pre-commitment research loop.
 
 ## 2. Reload and diagnose
 
@@ -148,12 +153,25 @@ Init also adds `.delivery/` and `.review/` to `.gitignore` once. After
 configuration it reprints only unresolved doctor checks, not the full ready
 and human-owned lists.
 
+To opt in to the three target-repo project skills during init and verify
+calibration afterwards:
+
+```bash
+bun "$FACTORY_ROOT/scripts/delivery-init.ts" --work-items local-files \
+  --scaffold-project-skills --confirm-project-skills
+bun "$FACTORY_ROOT/scripts/project-skills.ts" check .
+```
+
+`project-skills.ts check` exits `3` while template `[...]` placeholders remain
+and exits `0` once all three skills are calibrated.
+
 ## 4. Run delivery
 
 ```text
 /delivery help
 /delivery doctor
 /delivery status
+/delivery research <idea>
 /delivery monitor [--port <port>]
 /delivery <idea or PRD path>
 /delivery auto max <idea, PRD path, or key>

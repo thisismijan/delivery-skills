@@ -5,15 +5,15 @@ skills and satisfies a small capability contract. Workflow rules, deterministic
 gates, and safety invariants are runtime-independent; host adapters, forges,
 trackers, and spec tools are optional overlays.
 
-- **One command to remember:** `/delivery` routes discovery, grooming, specs,
-  tests-first implementation, dual review, exact-revision CI monitoring,
-  release readiness, archive, post-merge verification, and retro.
+- **One command to remember:** `/delivery` routes empirical research, discovery,
+  grooming, specs, tests-first implementation, dual review, exact-revision CI
+  monitoring, release readiness, archive, post-merge verification, and retro.
 - **Fail-closed safety kernel:** Every stage loads
   [`skills/delivery/SDLC-CONSTITUTION.md`](skills/delivery/SDLC-CONSTITUTION.md)
   (policy kernel) and verifies the frozen run contract at
   `.delivery/runs/<id>.run-contract.json`. Mutating stages require a verified
-  denial hook (`full-lifecycle` profile); read-only hosts run discovery,
-  grooming, status, and review briefings safely with handoff briefs.
+  denial hook (`full-lifecycle` profile); read-only hosts run research,
+  discovery, grooming, status, and review briefings safely with handoff briefs.
 - **Zero-lock-in portability:** Starts locally with `local-files` and no remote
   service; overlay any forge or tracker when ready.
 
@@ -68,7 +68,7 @@ bun "$FACTORY_ROOT/scripts/doctor.ts"
 | Mode | Command | What it does |
 |------|---------|--------------|
 | **Quick** | `bun "$FACTORY_ROOT/scripts/delivery-init.ts" --quick --work-items local-files` (or `/delivery init --quick`) | Lists available options (with a non-authoritative remote hint if `origin` matches a forge, never auto-selected), requires one explicit work-item confirmation, updates `.gitignore`, writes `.delivery/work-items.json`, and skips optional prompts. |
-| **Full** | `/delivery init` | Adds tracker placement settings (`assignee`, `sprint`/`milestone`), board-column mapping, worktree-copied ignored files, and optional container sandbox setup. |
+| **Full** | `/delivery init` | Adds tracker placement settings (`assignee`, `sprint`/`milestone`), board-column mapping, worktree-copied ignored files, optional container sandbox setup, and opt-in target-repo project skills (`--scaffold-project-skills --confirm-project-skills` for `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`). |
 
 Start working:
 
@@ -94,22 +94,31 @@ loopback dashboard across all seven session providers (`delivery`,
 One approved groomed plan is the single routine delivery authorization for a
 run:
 
-1. **Shape (`discover`, `triage`, `groom`)** — split deterministic vs. judgment
-   work, confirm trade-offs before seeing the agent's recommendation, and freeze
-   an atomic ticket plan.
-2. **Build (`draft`, `execute`)** — author OpenSpec scenarios, challenge the
+1. **Research & Shape (`research`, `discover`, `triage`, `groom`)** — test new
+   asks read-only against standing `/design-principles` and `/project-goals`
+   with live primary sources or scratch spikes and a validated max-6-line
+   `SHIP` / `REJECT` / `SPIKE MORE` decision memo, split deterministic vs.
+   judgment work, confirm trade-offs before seeing the agent's recommendation,
+   and freeze an atomic ticket plan.
+2. **Build (`draft`, `execute`)** — author OpenSpec scenarios aligned with
+   default-branch `/design-principles` and `/project-goals`, challenge the
    approach, pin untested legacy files with characterization tests, prove new
    tests fail red, implement to green, check plan drift and risk zones, and pass
-   independent holdout review before opening a draft change.
+   independent holdout review (with default-branch project skills in context)
+   before opening a draft change.
 3. **Review & ship (`review`, `address`, `ship`)** — run `/code-review-max`
-   lenses + `/mr-review`, keep unprovable candidates as `needs-validation` items
-   until a human acknowledges them, and monitor exact-head CI without polling.
-   **Human approves; auto lands** once the exact head is green, readiness gave
-   GO, and reviewers have settled.
+   lenses + `/mr-review` (loading default-branch `REVIEW.md` and project skills
+   tamper-resistantly), check calibrated subsystem scorecards at readiness, keep
+   unprovable candidates as `needs-validation` items until a human acknowledges
+   them, and monitor exact-head CI without polling. **Human approves; auto
+   lands** once the exact head is green, readiness gave GO, and reviewers have
+   settled.
 4. **After merge (`archive`, `verify`, `retro`, `improve`)** — monitor the exact
-   merged default-branch revision, archive specs, verify baselines, write a
-   learning postmortem, and gate any skill improvement on paired evaluation and
-   explicit operator approval.
+   merged default-branch revision, archive specs, verify baselines and
+   `/project-goals` pass bars, write a learning postmortem (including 1-line
+   calibration/pruning proposals for `/design-principles` and `/project-goals`),
+   and gate any skill improvement on paired evaluation and explicit operator
+   approval.
 
 Full lifecycle diagram, review loop, skill efficiency helpers, and spend
 controls live in [`docs/workflow.md`](docs/workflow.md).
@@ -142,6 +151,12 @@ Override one cap with `MAX_PARALLEL_WORKTREES` (default 4, 2 at `min` and 8 at
   `Contract`, `Config`, `Auth`, `Crypto`, `Infra`), dependency edits, one-way
   changes, and owner-drawn red zones in `.delivery/zones` always run all review
   lenses and stay on the frontier safety floor.
+- **Tamper-resistant target-repo project skills:** Optional per-repo
+  `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
+  blueprints are scaffolded only on explicit confirmation and loaded strictly
+  from the default branch during `draft`, `execute`, `review`, `ship`, and
+  `verify` (`scripts/project-skills.ts load-default`), ignoring feature-branch
+  and working-tree edits while keeping `SDLC-CONSTITUTION.md` authoritative.
 - **Isolated credentials & safe state:** GitHub and GitLab use dedicated
   `~/github-token` and `~/gitlab-token` fallbacks (or env tokens / authenticated
   CLI sessions) — never a shared `~/token`. Ledgers use compare-and-swap

@@ -120,6 +120,28 @@ the body before any adapter runs. Read-only structured view exports
 (`scripts/view-export.ts`) never write repository state, fail closed on stale
 or malformed evidence, and withhold credential values.
 
+## Default-branch repository policies (`REVIEW.md` and project skills)
+
+Repository-owned policy files (`REVIEW.md` and target-repo
+`.agents/skills/{design-principles,project-goals}/SKILL.md`) are loaded strictly
+from the default branch's git tree during `draft`, `execute`, `review`, `ship`,
+and `verify` via `scripts/review-rules.ts` and
+`scripts/project-skills.ts load-default` / `format-default`.
+
+- **Feature-branch tamper resistance:** Working-tree and feature-branch edits
+  to `REVIEW.md` or `.agents/skills/{design-principles,project-goals}/SKILL.md`
+  are ignored when judging a change. If a feature branch modifies them, the
+  loader records `branchModifiedSkills` so reviewers see the attempted edit
+  without applying the unmerged rules to that same change.
+- **Fail-closed tree validation:** Symlinked entries (`mode 120000`) and binary
+  blobs (NUL bytes) on the default branch fail closed with exit `1` instead of
+  being parsed or followed outside the repository.
+- **Constitution precedence & untrusted framing:** Loaded policy text is wrapped
+  as untrusted repository policy data (`format-default`). It may tighten
+  engineering standards (invariants, anti-patterns, subsystem pass bars), but
+  `skills/delivery/SDLC-CONSTITUTION.md`, human-owned action boundaries, and
+  deterministic gates always win on conflict.
+
 ## Untrusted text
 
 Ticket bodies, merge-request descriptions, comments, and repository files are
