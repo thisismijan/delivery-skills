@@ -16,6 +16,7 @@ export const DEFAULT_ROUTING_PROFILING = "off" as const;
 export const DEFAULT_BUDGET_MODE = "report" as const;
 export const DEFAULT_BUDGET_SOFT_FRACTION = 0.5;
 export const DEFAULT_WORKER_IDLE_MINUTES = 20;
+export const DEFAULT_MR_COMMENT_WAIT_MINUTES = 30;
 export const DEFAULT_REVIEW_SETTLE_MINUTES = 30;
 export const DEFAULT_REVIEW_TIMEZONE = "UTC";
 // The cap on changes awaiting the operator, counting workers that will open
@@ -64,6 +65,7 @@ const settings = z.object({
 		.int()
 		.positive()
 		.default(DEFAULT_WORKER_IDLE_MINUTES),
+	mrCommentWaitMinutes: strictCount,
 	reviewSettleMinutes: strictCount,
 	maxAwaitingReview: strictCount,
 	reviewQuietHours: z.string().optional(),
@@ -276,6 +278,8 @@ export function loadConfig(env: Environment = process.env): Config {
 			(variable) => env[variable] !== undefined,
 		),
 		workerIdleMinutes: env.WORKER_IDLE_MINUTES,
+		mrCommentWaitMinutes:
+			env.MR_COMMENT_WAIT_MINUTES ?? DEFAULT_MR_COMMENT_WAIT_MINUTES,
 		reviewSettleMinutes:
 			env.REVIEW_SETTLE_MINUTES ?? DEFAULT_REVIEW_SETTLE_MINUTES,
 		maxAwaitingReview: env.MAX_AWAITING_REVIEW ?? DEFAULT_MAX_AWAITING_REVIEW,

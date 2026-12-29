@@ -113,18 +113,16 @@ flowchart TD
   drafted --> execute
   execute --> resume["Reconcile MR, tests, gates, dirty tree"]
   resume --> red["Write tests, prove red"]
-  red --> green["Implement; green, lint, typecheck in parallel"]
-  green --> holdout["Independent holdout review"]
-  holdout -->|"approve"| mr["Open one draft MR"]
-  holdout -->|"fix twice on same premise"| premise["State premise, one observation"]
-  premise -->|"no third fix until then"| holdout
+  red --> green["Implement; green, lint, typecheck, bar-guard"]
+  green --> mr["Push and open one non-draft MR"]
 
-  mr --> review
-  review --> scope["Whole change, or only what changed since the last review"]
+  mr --> commentWait["Wait up to 30m for MR comments (or carry on early when comments arrive)"]
+  commentWait --> review
+  review --> scope["Whole change, or delta after fixes"]
   scope --> maxPass["correctness review pass"]
   maxPass -->|"pinned to change head"| mrReview["mr-review"]
-  mrReview -->|"ready"| ship
-  mrReview -->|"blocked"| address
+  mrReview -->|"ready and no unanswered MR comments"| ship
+  mrReview -->|"findings or MR comments"| address["address-comments (all comments in one batch)"]
   address -->|"cumulative gates, no review"| review
   address -->|"same assumption again"| reexamine["Re-examine the approach"]
   reexamine -->|"new approach"| review
@@ -159,18 +157,23 @@ flowchart TD
    this check.
 2. **Build.** Commits characterization tests for planned existing files no test
    references, then writes failing tests, implements, and runs tests, lint, and
-   typecheck. Plan drift and red zones are checked before one independent
-   holdout review approves opening a draft change request.
-3. **First review.** `/code-review-max` runs up to four lenses over the whole
-   change, then `/mr-review` judges the approach. Findings are posted as
+   typecheck. Plan drift, red zones, and `bar-guard.ts` pass before pushing and
+   opening a non-draft change request.
+3. **Wait for MR comments, then first review.** `scripts/mr-comment-wait.ts`
+   waits up to `MR_COMMENT_WAIT_MINUTES` (default 30) for external MR comments
+   (carrying on early once comments arrive). Then `/code-review-max` runs up to
+   four lenses over the whole change and `/mr-review` judges the approach
+   (deduplicating against existing MR discussions). Findings are posted as
    comments; unprovable candidates become needs-validation items.
-4. **Address comments.** Each comment is classified. A bug gets a failing test
-   commit and a fix commit. The round runs tests, lint, and typecheck across
-   the whole branch, and no review of its own. A repeated broken assumption
-   triggers a premise re-examination; breaking it again stops the run.
-5. **Later reviews.** Reads only what changed since the last review when safe;
-   otherwise runs a full review again, repeating until ready up to the level's
-   review-round limit.
+4. **Address all comments in one batch.** Every open comment on the MR (both
+   external MR comments and published `/mr-review` findings) is classified
+   together. A bug gets a failing test commit and a fix commit. The round runs
+   tests, lint, and typecheck across the whole branch, and no review of its own.
+   A repeated broken assumption triggers a premise re-examination; breaking it
+   again stops the run.
+5. **Delta review.** Reads only what changed since the last review when safe
+   (`review-scope.ts` delta mode); otherwise runs a full review again, repeating
+   until ready up to the level's review-round limit.
 6. **Readiness and landing.** Release readiness reads the whole change and
    gives GO or NO-GO with a rollback plan. Once a person approves on the forge
    and the exact-head pipeline passes, auto squash-merges it.
@@ -189,7 +192,7 @@ ever letting a feature branch weaken its own standards:
 | `discover` | Grounds the one-pager and trade-offs against calibrated `/design-principles` and `/project-goals` (including non-goals). |
 | `groom` | Uses `/design-principles` and `/project-goals` to calibrate ticket boundaries, priorities, and measurable acceptance criteria. |
 | `draft` | Loads default-branch skills via `project-skills.ts load-default` to check anti-patterns, invariants, non-goals, and observable done contracts; passes `format-default` into `approach-challenger`. |
-| `execute` | Writes default-branch skills to `<reviewDir>/project-skills.md` and passes it into `holdout-packet.ts --context` so `holdout-reviewer` rejects violations of default-branch invariants, anti-patterns, or observable done contracts. |
+| `execute` / `quick` | Writes default-branch skills to `<reviewDir>/project-skills.md` and passes it via `review-packet.ts --context` into `implementer` (in `/execute`) and `holdout-reviewer` (in `/delivery quick`) so implementation and holdout review enforce default-branch invariants, anti-patterns, and observable done contracts. |
 | `review` | `/code-review-max` and `/mr-review` ingest default-branch skills alongside `REVIEW.md`, enforcing repo invariants and flagging `branchModifiedSkills` when a feature branch attempts to relax project skills. |
 | `ship` | `release-readiness` checks default-branch `/project-goals` Subsystem Scorecards and Observable Done Contract alongside exact-head CI before issuing `GO`. |
 | `verify` | `post-merge-verify` validates default-branch `/project-goals` pass bars and zero-regression gates against the merged revision. |
@@ -231,10 +234,10 @@ A failed gate is never dressed up as an option.
 | Step | What happens | Review |
 |------|--------------|--------|
 | Draft | Spec and test seams, then a read-only frontier reviewer tries to break the approach. Gaps become scenarios; an approach that cannot be made complete is revised once, then stops for you | Approach challenge, skipped for low complexity |
-| Build | Characterization tests for planned files no test references, failing tests, implementation, tests, lint, and typecheck, then plan drift and red-zone checks | One holdout before the merge request opens |
-| First review | `/code-review-max` lenses, then `/mr-review` | The whole change |
-| Address comments | A test commit and a fix commit per bug, then tests, lint, and typecheck across the branch | None of its own |
-| Later reviews | `/code-review-max` and `/mr-review` again | Only what changed since the last review, when it is small and stays in reviewed files with nothing sensitive; otherwise the whole change |
+| Build | Characterization tests for planned files no test references, failing tests, implementation, tests, lint, and typecheck, then plan drift, red-zone, and `bar-guard.ts` checks | Push and open a non-draft MR; wait up to 30m (`mr-comment-wait.ts`) for MR comments |
+| First review | `/code-review-max` lenses, then `/mr-review` (deduplicating against existing MR discussions) | The whole change |
+| Address comments | A test commit and a fix commit per bug across all open MR comments and `/mr-review` findings in one batch, then tests, lint, and typecheck across the branch | None of its own |
+| Delta review | `/code-review-max` and `/mr-review` again | Only what changed since the last review, when it is small and stays in reviewed files with nothing sensitive; otherwise the whole change |
 | Readiness | GO or NO-GO with a rollback plan, operational owner with unilateral rollback authority, in-flight cutover handling for stateful or one-way changes, and discovery baselines carried into the watch list | The whole change |
 
 Address comments and later reviews repeat until the review says ready, up to

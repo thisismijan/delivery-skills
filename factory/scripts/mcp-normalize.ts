@@ -156,6 +156,9 @@ function forgeChange(provider: string, raw: unknown): Record<string, unknown> {
 			asString(value.html_url) ||
 			asString(value.url) ||
 			`change://${provider}/${iid}`,
+		...(asString(value.created_at) || asString(value.createdAt)
+			? { createdAt: asString(value.created_at) ?? asString(value.createdAt) }
+			: {}),
 		pipeline:
 			pipelineRaw && asString(pipelineRaw.status)
 				? {

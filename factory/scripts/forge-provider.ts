@@ -136,6 +136,7 @@ export const ForgeChange = z
 		description: z.string(),
 		author: z.string().trim().min(1),
 		url: z.string().trim().min(1),
+		createdAt: z.string().datetime({ offset: true }).optional(),
 		pipeline: z.discriminatedUnion("available", [
 			z.object({ available: z.literal(false) }).strict(),
 			z
@@ -502,7 +503,7 @@ export const ReadForgePipelineInput = z
 export type ReadForgePipelineInput = z.infer<typeof ReadForgePipelineInput>;
 
 export const CreateForgeChangeInput = approvedMutation({
-	draft: z.literal(true),
+	draft: z.boolean(),
 	title: z.string().trim().min(1),
 	sourceBranch: BranchName,
 	targetBranch: BranchName,

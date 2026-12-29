@@ -35,6 +35,13 @@ will run.
 
 ## Steps
 
+### 0. Wait for MR comments (initial pass)
+
+On the first pass after `/execute` opens a non-draft MR (skip after
+`/address-comments` or single-step `/delivery review`), run
+`scripts/mr-comment-wait.ts` (`MR_COMMENT_WAIT_MINUTES`, default 30): exit `0`
+proceeds, exit `3` sets `[waiting: <what>]` and ends the turn, exit `1` stops.
+
 ### 1. Correctness pass
 
 Skip this step when a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md`
@@ -45,13 +52,7 @@ or stale.
 /code-review-max !<iid>
 ```
 
-Or run a host's native `/code-review max !<iid>` when available. Example: `/code-review-max !740`.
-
-Persist findings at `.review/mr-<iid>/<full-head-sha>/max.md`. Do not skip ahead
-to `/mr-review` unless this exact iid and head has a validated max artifact.
-
-If the command refuses (closed MR, ineligible, etc.), stop and report that.
-Do not invent a replacement correctness review.
+Or run a host's native `/code-review max !<iid>` when available (e.g. `/code-review-max !740`). Persist to `.review/mr-<iid>/<full-head-sha>/max.md`. Never skip to `/mr-review` without a validated max artifact; on refusal, stop without inventing a replacement.
 
 ### 2. Approach pass
 
@@ -59,11 +60,8 @@ Do not invent a replacement correctness review.
 /mr-review <iid>
 ```
 
-Follow the installed `mr-review` skill's SKILL.md exactly. Highlights this
-workflow must not weaken:
-
-- Stop if max-pass findings for this change and current head are missing from both
-  the conversation and the pinned artifact
+Follow `mr-review` SKILL.md exactly:
+- Stop if max-pass findings for this change and head are missing from both this conversation and `.review/mr-<iid>/<full-head-sha>/max.md`
 - Stop if `forge-provider.ts` `diff` is refused as incomplete or overflowed
 - Derive approaches **before** reading the diff
 - Write drafts under `.review/mr-<iid>/<full-head-sha>/` with `<!-- mr-review:<head-sha> -->`
@@ -71,33 +69,16 @@ workflow must not weaken:
 
 ### 3. Checkpoint — publish review notes (push right)
 
-`/mr-review` already offers: post everything, summary only, or nothing. That
-**is** this checkpoint. Brief content is the printed note bodies + dry-run
-result; do not add a second confirm layer.
-
-On "nothing": workflow may still continue to human merge decision, or stop if
-the operator only wanted a private review.
-
-Verify: the chosen publish option is recorded in the ledger.
-
-If notes for the same head SHA already exist on the MR, `/mr-review` posts
-nothing — treat as success for the publish step and continue.
+`/mr-review` offers: post everything, summary only, or nothing — that **is** this checkpoint (no second confirm layer). On "nothing", continue to human merge decision or stop. Verify: chosen publish option is recorded in the ledger. Existing notes for the same head SHA count as published.
 
 ### 4. Decide fix path
 
-After findings exist (posted or kept local), brief the operator:
+After findings exist, check unanswered MR comments and brief the operator:
+- Verdict line from mr-review; counts of `[bug]` / `[approach]` / `[nit]`, blockers, and unanswered MR comments
+- Use `SKILL.md`'s **Human decision brief** before asking when multiple safe paths remain
+- Choices: (a) `/address-comments <WORK-ITEM-KEY>` (factory-built MR), (b) manual fix, (c) merge as-is, (d) abandon / escalate
 
-- Verdict line from mr-review
-- Count of `[bug]` / `[approach]` / `[nit]`, how many blocking
-- When more than one safe next path remains, use `SKILL.md`'s **Human decision
-  brief** to explain the trade-offs before asking.
-- Choices: (a) run `/address-comments <WORK-ITEM-KEY>` when the MR was
-  factory-built and comments are on the forge, (b) author fixes manually, (c) merge
-  as-is, (d) abandon / escalate to humans
-
-Verify: the operator's chosen path is recorded before continuing.
-
-Do not merge. Do not resolve the forge threads.
+Verify: the operator's chosen path is recorded. Do not merge or resolve forge threads.
 
 ### 5. Optional — address comments
 
@@ -107,39 +88,33 @@ If (a) and work-item key present:
 /address-comments <WORK-ITEM-KEY>
 ```
 
-Factory: classify, then action, dispute, answer, or skip, reply once per
-thread, run the cumulative gates, and leave the MR draft under `[addressed !N]`
-or escalate. It runs no review of its own; the next Stage 3 pass checks the
-fixes, and `review-scope.ts` lets that pass read only what changed since the
-last one when the change is small and stays inside reviewed files. Never merges. Never undrafts. A new head still needs the dual
-Stage 3 pass before it may leave draft.
+Factory: classify every open MR comment (external comments and `/mr-review`
+findings) in one batch, reply once per thread, run cumulative gates, and leave
+MR draft under `[addressed !N]` or escalate. It runs no review of its own; Stage 3
+then runs one delta `/code-review-max` + `/mr-review` pass (`review-scope.ts`)
+before undrafting. Never merges or undrafts; a new head needs that delta pass.
 
-A later review of the same merge request does not re-investigate a rejection
-while the code it cited is unchanged and the claim is the same. The review
-lists what it dropped under `### Previously disproved`, so the operator can see
-it, and deleting `.review/mr-<iid>/rejected.json` forgets every rejection. The
-memory lives under the worktree-local `.review/`, so it is lost on a fresh
-clone or another runtime, and it does not track fixed findings.
+Later reviews of the same MR skip re-investigating a rejection while its cited
+code is unchanged and the claim is the same, listing dropped items under
+`### Previously disproved` (delete `.review/mr-<iid>/rejected.json` to forget;
+worktree-local `.review/` only, lost on a fresh clone or another runtime, never
+tracks fixed findings).
 
-If the branch moves (new head SHA) and the operator wants another review pass,
-restart from step 1 in this or a fresh conversation. Pinned artifacts make a
-fresh conversation valid; a new SHA always requires a new max pass.
+If the branch moves (new head SHA), restart from step 1 in this or a fresh
+conversation; a new SHA always requires a new max pass.
 
 ### 6. Done
 
-Workflow is done when the operator states they are ready to merge (or abandon).
-**Merge and `/openspec-archive` are human exits**, not steps this workflow runs:
-
-1. Human merges the MR in the forge
-2. Human runs `/openspec-archive <change-name>` in the target repo
-3. Human closes the ticket if their team process requires it; post-merge
-   verify moves it to the board's `done` column when the map names one
+Done when the operator states they are ready to merge (or abandon). **Merge and
+`/openspec-archive` are human exits**: (1) human merges in the forge, (2) human
+runs `/openspec-archive <change-name>`, (3) post-merge verify moves the ticket
+to `done` when mapped.
 
 ## Handoff
 
 | Artifact | Consumer |
 |----------|----------|
-| `.review/mr-<iid>/<full-head-sha>/` | Pinned review brief and audit trail |
+| `.review/mr-<iid>/<full-head-sha>/` | Pinned audit trail |
 | Posted review notes | Authors / `/address-comments` |
 | Operator "ready to merge" | Human merge + archive |
 
@@ -148,27 +123,23 @@ Workflow is done when the operator states they are ready to merge (or abandon).
 | Failure | Fix |
 |---------|-----|
 | Empty / non-numeric iid | Ask for iid; stop |
-| No current max-pass findings in this conversation or in a verified on-disk `.review/mr-<iid>/<full-head-sha>/max.md` for the live head | Tell operator to run `/code-review-max !<iid>` (or a host's native `/code-review max !<iid>` when available); stop |
+| No current max-pass findings in conversation or verified `.review/mr-<iid>/<full-head-sha>/max.md` for live head | Run `/code-review-max !<iid>` (or native `/code-review max !<iid>`); stop |
 | Only lightweight `/code-review` findings exist | Reject them: the lightweight command has no max fan-out or freshness stamp |
-| Correctness marker names another iid or head SHA | Treat it as stale and restart at step 1 |
+| Marker names another iid or head SHA | Stale; restart at step 1 |
 | `forge-provider.ts` `read`/`diff` failure or overflow | Report verbatim; stop |
 | address-comments: no open MR / escalate | Stop with factory reason; no fake ready |
-| Operator uses another review skill instead of a max pass | Invalid for this chain; `/mr-review` will refuse — redirect to step 1 |
+| Another review skill used instead of max pass | Invalid; redirect to step 1 |
 
 ## Papercut after one failed recovery
 
-Apply the recovery in the failure table above once. If the same failure remains, file a papercut before any second blind retry of that action, as described in [`../reference/papercut.md`](../reference/papercut.md). Then follow the table's escalation for address-comments; do not retry the same action again.
+Apply the recovery above once. If the same failure remains, file a papercut before any second blind retry per [`../reference/papercut.md`](../reference/papercut.md), then follow the table's escalation for address-comments.
 
 ## Out of scope
 
-- Creating the MR (see [`ticket-to-mr`](ticket-to-mr.md))
-- Auto-merge, auto-archive, tracker transitions
-- Substituting a lightweight review for the max correctness pass or `/mr-review`
+- Creating the MR ([`ticket-to-mr`](ticket-to-mr.md)); auto-merge, auto-archive, tracker transitions; substituting a lightweight review
 
 ## Implementer notes
 
-1. Enforce ordering: `/code-review-max` (or a host's native `/code-review max`) → `/mr-review`. `/mr-review` takes the max
-   findings from this conversation or from the verified on-disk
-   `.review/mr-<iid>/<full-head-sha>/max.md` matching the live iid and head SHA.
-2. Do not batch `forge-provider.ts` `note` to skip permission prompts; mr-review requires per-note prompts. Never merge, close, or resolve threads.
-3. Wire address-comments only when work-item key is known; otherwise stop after review with a brief that asks for the key or manual fix.
+1. Enforce `/code-review-max` (or native `/code-review max`) → `/mr-review`, taking findings from this conversation or verified `.review/mr-<iid>/<full-head-sha>/max.md`.
+2. Never batch `forge-provider.ts` `note` to skip per-note prompts; never merge, close, or resolve threads.
+3. Wire address-comments only when work-item key is known; else stop and ask for the key or manual fix.

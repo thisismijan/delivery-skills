@@ -17,6 +17,8 @@ export interface SettleInput {
 	now: Date;
 	windowMinutes: number;
 	quietHours?: QuietHours;
+	/** ISO timestamp when a change opened directly as non-draft (never marked draft). */
+	openedAt?: string;
 }
 
 export type SettleDecision =
@@ -79,7 +81,17 @@ export function decideSettle(input: SettleInput): SettleDecision {
 	const lastDraft = latest(
 		happened.filter((event) => event.kind === "draft").map((e) => time(e.at)),
 	);
-	if (lastReady === undefined || (lastDraft ?? 0) > lastReady) {
+	const openedAtMs =
+		input.openedAt !== undefined && Number.isFinite(time(input.openedAt))
+			? time(input.openedAt)
+			: undefined;
+	const openedNonDraft =
+		lastReady === undefined &&
+		lastDraft === undefined &&
+		openedAtMs !== undefined &&
+		openedAtMs <= now;
+	const readySince = openedNonDraft ? openedAtMs : lastReady;
+	if (readySince === undefined || (lastDraft ?? 0) > readySince) {
 		return {
 			decision: "ask",
 			reasons: [
@@ -152,15 +164,17 @@ export function decideSettle(input: SettleInput): SettleDecision {
 		happened.filter((event) => event.kind === "pushed").map((e) => time(e.at)),
 	);
 	const lastNote = latest(visible.map((note) => time(note.createdAt ?? "")));
-	const start = Math.max(lastReady, lastPush ?? 0, lastNote ?? 0);
+	const start = Math.max(readySince, lastPush ?? 0, lastNote ?? 0);
 	const until = settleTime(
 		new Date(start),
 		input.windowMinutes,
 		input.quietHours,
 	).getTime();
 	const because =
-		start === lastReady
-			? `the change left draft at ${stamp(start)}`
+		start === readySince
+			? openedNonDraft
+				? `the change opened at ${stamp(start)}`
+				: `the change left draft at ${stamp(start)}`
 			: start === lastPush
 				? `the last push was at ${stamp(start)}`
 				: `the last comment was at ${stamp(start)}`;
@@ -212,6 +226,9 @@ if (import.meta.main) {
 				config.reviewQuietHours,
 				config.reviewTimeZone,
 			),
+			...(!change.draft && change.createdAt
+				? { openedAt: change.createdAt }
+				: {}),
 		});
 		console.log(JSON.stringify(decision, null, 2));
 		process.exit(

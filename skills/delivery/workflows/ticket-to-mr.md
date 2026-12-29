@@ -84,32 +84,25 @@ On explicit approval:
 
 Factory behavior this workflow must not override:
 
-- Tests first → red gate → implement → green (+ lint/types) → Opus holdout, except a scripted mechanical-edit unit skips the test-writer, red gate, and implementer and still runs green, lint, typecheck, and holdout
-- Draft MR opened **only** on holdout `approve`; Stage 3 marks it ready
-- The draft MR opens on the **first** holdout `approve`, never held back for
-  extra local review rounds, because reviewers often comment only on a posted
-  change. Check back on it: comments others make are answered before the
-  change is reported ready (`release-readiness.md`)
-- On changes-requested: bounded fix loop, still no MR until approve
-- On reject / exhausted attempts: push branch, escalate, **no** MR
-- Never merge, never close a ticket; tickets move only through `board-status.ts sync`
+- Tests first → red gate → implement → green (+ lint/types) → `plan-drift.ts`, `risk-zones.ts`, and `bar-guard.ts` (a scripted mechanical-edit unit skips the test-writer, red gate, and implementer while keeping green, lint, typecheck, and `bar-guard.ts`)
+- Non-draft MR opens once local gates pass; never held back for pre-MR review loops. Stage 3 runs `scripts/mr-comment-wait.ts` (up to `MR_COMMENT_WAIT_MINUTES`, default 30, or earlier on comments), then `/code-review-max` + `/mr-review`, then one batched `/address-comments` round and one delta pass
+- On failed or exhausted gates: stop/escalate, **no** MR
+- Never merge, never close a ticket; tickets move only via `board-status.ts sync`
 
 ### 4. Done
 
-Verify the workflow is done: confirm either of these holds before reporting it.
+Verify before reporting:
 
-Workflow is done when either:
-
-- A draft MR exists for the change branch (record **MR iid** and URL), or
-- Execute escalated / stopped with no MR (record reason from factory output)
+- A non-draft MR exists for the branch (record **MR iid**, URL, opened time), or
+- Execute stopped with no MR (record reason)
 
 ## Handoff
 
 | Artifact | Consumer |
 |----------|----------|
-| Draft MR iid + URL | [`mr-review-to-ready`](mr-review-to-ready.md) |
+| Non-draft MR iid + URL | [`mr-review-to-ready`](mr-review-to-ready.md) |
 | work-item key | address-comments later if needed |
-| Change name / branch | `/openspec-archive` after human merge (outside this workflow) |
+| Change name / branch | `/openspec-archive` after human merge |
 
 ## Error recovery
 
@@ -118,8 +111,7 @@ Workflow is done when either:
 | `find-change` / `verify-change` fail | Factory escalates; stop; no MR |
 | Red gate: new tests did not load (`did-not-load`) | Test writer adds the interface scaffold once; gate re-runs; a second refusal escalates |
 | Red gate fails any other way (tests pass vacuously, wrong exit, no assertion) | Factory escalates; stop |
-| Green gate fails after exhausted fixes | Factory escalates; stop |
-| Holdout not approve | No MR (or no ready blessing); stop with factory reason |
+| Green gate, lint, typecheck, or `bar-guard.ts` fails after exhausted fixes | Factory escalates; stop; no MR |
 | Operator runs execute without reading the brief | Allowed if they choose; brief is the recommended path, not a hard lock in today's factory |
 
 ## Papercut after one failed recovery
@@ -137,4 +129,4 @@ Apply the recovery in the failure table above once. If the same failure remains,
 
 1. Wrap draft → brief → execute; pass through all factory terminal stops.
 2. Persist MR iid and head-keyed review artifact links in the ledger.
-3. Do not add a second holdout. Green, lint, and typecheck may run in parallel.
+3. Do not add pre-MR holdout loops. Green, lint, and typecheck may run in parallel.

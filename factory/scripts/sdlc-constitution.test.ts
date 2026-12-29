@@ -55,6 +55,7 @@ function sampleDraft(overrides: Record<string, unknown> = {}) {
 			"implementation",
 			"tests",
 			"gates",
+			"change-request",
 			"draft-change-request",
 			"review-artifacts",
 			"review-notes",

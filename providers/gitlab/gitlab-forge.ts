@@ -345,6 +345,9 @@ export function normalizeChange(
 		description: asString(raw.description) ?? "",
 		author: authorName(raw.author),
 		url: requiredString(raw, "web_url"),
+		...(asString(raw.created_at)
+			? { createdAt: asString(raw.created_at) }
+			: {}),
 		revisions,
 		pipeline: pipelineEvidence(raw),
 		mergeability: mergeabilityEvidence(raw),
@@ -1113,8 +1116,11 @@ async function handleCreate(
 		description: asString(input.description) ?? "",
 		squash: true,
 	};
-	if (input.draft !== true) fail("GitLab change creation must be draft.");
-	body.title = `Draft: ${body.title}`;
+	const draft = asBoolean(input.draft);
+	if (draft === undefined) {
+		fail("GitLab change creation requires a draft boolean.");
+	}
+	if (draft) body.title = `Draft: ${body.title}`;
 	const path = "/merge_requests";
 	const created = await gitlabCall(
 		deps,

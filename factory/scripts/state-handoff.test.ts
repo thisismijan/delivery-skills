@@ -64,6 +64,7 @@ function draft() {
 			"implementation",
 			"tests",
 			"gates",
+			"change-request",
 			"draft-change-request",
 			"tracker-comment",
 			"board-status",

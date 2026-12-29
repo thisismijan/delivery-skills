@@ -106,6 +106,7 @@ describe("target-repo project skills and empirical-research integration", () => 
 			join(SKILLS_ROOT, "execute", "SKILL.md"),
 			"utf8",
 		);
+		const quickDoc = workflow("quick.md");
 		const reviewRulesRef = readFileSync(
 			join(SKILLS_ROOT, "code-review-max", "reference", "review-rules.md"),
 			"utf8",
@@ -121,6 +122,8 @@ describe("target-repo project skills and empirical-research integration", () => 
 		expect(approachRef).toContain('project-skills.ts" format-default');
 		expect(executeDoc).toContain('project-skills.ts" format-default');
 		expect(executeDoc).toContain("project-skills.md");
+		expect(quickDoc).toContain('project-skills.ts" format-default');
+		expect(quickDoc).toContain("project-skills.md");
 		expect(reviewRulesRef).toContain('project-skills.ts" load-default');
 		expect(reviewRulesRef).toContain('project-skills.ts" format-default');
 		expect(reviewRulesRef).toMatch(/ignore merge-request branch/i);

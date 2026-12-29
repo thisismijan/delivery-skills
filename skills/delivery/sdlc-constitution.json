@@ -159,14 +159,14 @@
 				"implementation",
 				"tests",
 				"gates",
-				"draft-change-request",
+				"change-request",
 				"tracker-comment",
 				"board-status",
 				"routing-artifacts"
 			],
-			"outputs": ["draft-change-request"],
+			"outputs": ["change-request"],
 			"next": ["review"],
-			"stops": ["failed-gate", "holdout-rejected"],
+			"stops": ["failed-gate"],
 			"humanApprovals": []
 		},
 		"quick": {
@@ -194,7 +194,7 @@
 			"humanApprovals": []
 		},
 		"review": {
-			"inputs": ["draft-change-request", "run-contract"],
+			"inputs": ["change-request", "run-contract"],
 			"writes": ["review-artifacts", "review-notes"],
 			"outputs": ["review-verdict"],
 			"next": ["ship", "address-comments"],

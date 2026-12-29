@@ -68,7 +68,7 @@ Save the JSON output to `<reviewDir>/quick-gate.json`.
 
 ### 6. Independent frontier holdout review
 
-Capture `git diff <default-branch>...HEAD > "<reviewDir>/diff.patch"` and build `<reviewDir>/review-packet.md` with `scripts/review-packet.ts` containing only `.review/quick-<slug>/brief.md`, the diff, the test files, and persisted gate artifacts (`red-gate-*.json`, `green-gate-*.json`, lint, typecheck, `bar-guard.json`, `quick-gate.json`). Never pass implementer reasoning. Dispatch the read-only `holdout-reviewer` on the resolved frontier model from Step 1 and route its `ReviewVerdict` JSON with:
+Capture `git diff <default-branch>...HEAD > "<reviewDir>/diff.patch"` and build `<reviewDir>/review-packet.md` with `scripts/review-packet.ts` containing only `.review/quick-<slug>/brief.md`, the diff, the test files, and persisted gate artifacts (`red-gate-*.json`, `green-gate-*.json`, lint, typecheck, `bar-guard.json`, `quick-gate.json`). When default-branch `.agents/skills/{design-principles,project-goals}/SKILL.md` exist, write `bun "${FACTORY_ROOT}/scripts/project-skills.ts" format-default "<repoRoot>" --head HEAD > "<reviewDir>/project-skills.md"` and pass it via `--context`. Never pass implementer reasoning. Dispatch the read-only `holdout-reviewer` on the resolved frontier model from Step 1 and route its `ReviewVerdict` JSON with:
 
 ```
 bun "${FACTORY_ROOT}/scripts/review-route.ts" "<reviewDir>/holdout-verdict.json" <attempt> <maxAttempts>

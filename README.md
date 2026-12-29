@@ -103,9 +103,10 @@ run:
 2. **Build (`draft`, `execute`)** — author OpenSpec scenarios aligned with
    default-branch `/design-principles` and `/project-goals`, challenge the
    approach, pin untested legacy files with characterization tests, prove new
-   tests fail red, implement to green, check plan drift and risk zones, and pass
-   independent holdout review (with default-branch project skills in context)
-   before opening a draft change.
+   tests fail red, implement to green (with default-branch project skills in
+   context), pass plan drift, risk zones, and `bar-guard.ts`, and open a
+   non-draft change (`/delivery quick` still gates on independent holdout review
+   before opening a draft change).
 3. **Review & ship (`review`, `address`, `ship`)** — run `/code-review-max`
    lenses + `/mr-review` (loading default-branch `REVIEW.md` and project skills
    tamper-resistantly), check calibrated subsystem scorecards at readiness, keep

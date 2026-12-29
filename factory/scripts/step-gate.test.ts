@@ -77,6 +77,7 @@ function contractDraft(
 			"implementation",
 			"tests",
 			"gates",
+			"change-request",
 			"draft-change-request",
 			"review-artifacts",
 			"review-notes",

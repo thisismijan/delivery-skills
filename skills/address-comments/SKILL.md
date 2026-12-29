@@ -16,7 +16,7 @@ ledger records `continuous-delivery: yes`; otherwise omit it. Non-zero exit is
 a terminal stop; a missing work-item configuration stops with `/delivery init`.
 Do not add scope the frozen plan does not name.
 
-**/address-comments** runs for `<work-item-key>` from the skill arguments on the MR `/execute` **already opened** after holdout approval; this stage **never** opens one. Take steps in sequence; gate exit codes and script verdicts decide, never your own reading. `reference/` paths are relative to this skill's folder.
+**/address-comments** runs for `<work-item-key>` from the skill arguments on the MR `/execute` **already opened**; this stage **never** opens one. Take steps in sequence; gate exit codes and script verdicts decide, never your own reading. `reference/` paths are relative to this skill's folder.
 
 ## Hard rules for this stage
 
@@ -25,7 +25,7 @@ Do not add scope the frozen plan does not name.
 - **One fix commit per actioned comment**, referencing the comment; its thread's reply carries the SHA. A `bug` also has its test-only commit first, because the red gate is bound to it. Formatting and spec updates go in the fix commit, never in a commit of their own.
 - **No patching the same assumption twice.** Every round is recorded with `review-rounds.ts`; a bug breaking an assumption an earlier round broke gets a premise check before any fix (step 5).
 - **Every assessed thread gets exactly one reply** (actioned, answered, or disputed) carrying the `auditComment` prefix. **Resolving a thread is never done here**; people own resolution.
-- **One batched round.** Every open comment on the change, from people or automated reviewers, is handled in this one round with the same classification, test-first, and green discipline, never one round per thread.
+- **One batched round.** Every open comment on the change, from people or automated reviewers, is handled in this one round (plus `/mr-review` notes) with the same test-first and green discipline, never one round per thread.
 - **Replies come from the operator:** through `forge-provider.ts reply` with the normal forge credential, so each appears under the forge identity of the operator running this skill. Never post as another person or through a separate bot account.
 - **Replay safe.** A thread that already has an `address-comments` audit reply is complete and must not be classified, changed, or replied to again.
 - Reviewer rank, sunk cost, or a "nitpick" label never permits silently fixing, discarding, or skipping a comment; route it and reply as step 7 says.

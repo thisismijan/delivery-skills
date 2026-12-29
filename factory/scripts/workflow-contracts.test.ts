@@ -1063,9 +1063,7 @@ describe("bounded recovery and replay safety", () => {
 			/review-packet\.ts" --ticket <work-item-file> --spec <changeDir> --context <reviewDir>\/code-map\.md --out <reviewDir>\/test-packet\.md/,
 		);
 		expect(plain(testWriter)).toMatch(/packet , read it first/i);
-		expect(plain(execute)).toMatch(
-			/review-packet\.ts" --ticket <work-item-file> --spec .* --diff <reviewDir>\/diff\.patch --evidence <artifact>\.\.\. --out <reviewDir>\/review-packet\.md/,
-		);
+		expect(plain(execute)).toMatch(/draft: false/i);
 		expect(plain(holdoutReviewer)).toMatch(/review packet ?, read it first/i);
 		expect(plain(holdoutReviewer)).toMatch(
 			/open another file only to settle something the packet cannot/i,
@@ -1155,7 +1153,7 @@ describe("bounded recovery and replay safety", () => {
 			expect(contract).toMatch(/routingProfiling.*off.*skip/i);
 		}
 		expect(plain(executeFlow)).toMatch(
-			/regardless of this setting, dispatch the holdout-reviewer/i,
+			/profiling never changes the live model or weakens a quality gate/i,
 		);
 		expect(plain(addressCommentsFlow)).not.toMatch(/holdout-reviewer/i);
 		for (const document of [
@@ -2996,9 +2994,6 @@ test("execute names when to read each reference file it moved out", () => {
 	expect(flat).toMatch(
 		/Only when it is exactly `always`, follow \*\*Implementation\*\* in `\$FACTORY_ROOT\/reference\/routing-profiling\.md`/,
 	);
-	expect(flat).toMatch(
-		/When `routingProfiling` is exactly `always`, follow \*\*Holdout review\*\* in `\$FACTORY_ROOT\/reference\/routing-profiling\.md`/,
-	);
 	expect(flat).toContain(
 		"Do not dispatch a catalogue fast model unless it is live. Its promotion rules and safety floors are in `$FACTORY_ROOT/reference/fast-models.md`.",
 	);
@@ -3017,7 +3012,6 @@ test("execute names when to read each reference file it moved out", () => {
 		"do not dispatch the implementer for that test; read **A test that contradicts the spec** in `reference/execution-edge-cases.md`",
 		"read **Held-out samples** in `reference/execution-edge-cases.md` once the green gate passes",
 		"read **Lowered-bar guard failure** in `reference/execution-edge-cases.md`",
-		"**`fix`** or **`escalate`** → read **Verdict routes other than approve** in `reference/execution-edge-cases.md`",
 		"Non-zero → follow `reference/red-gate.md`",
 	]) {
 		expect(flat).toContain(pointer);

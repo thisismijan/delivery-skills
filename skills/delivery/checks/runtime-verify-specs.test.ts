@@ -32,14 +32,14 @@ describe("LOCAL-10 pre-MR runtime app verification", () => {
 		);
 	});
 
-	test("execute wires runtime verification between green gates and holdout review via reference/runtime-verify.md", () => {
+	test("execute wires runtime verification between local gates and MR creation via reference/runtime-verify.md", () => {
 		expect(executeSkill).toContain("reference/runtime-verify.md");
 		expect(executeSkill).toContain("runtime-verify.json");
 		expect(executeSkill.indexOf("reference/runtime-verify.md")).toBeGreaterThan(
 			executeSkill.indexOf("bar-guard.ts"),
 		);
 		expect(executeSkill.indexOf("reference/runtime-verify.md")).toBeLessThan(
-			executeSkill.indexOf("10. **Holdout review"),
+			executeSkill.indexOf('forge-provider.ts" create'),
 		);
 
 		const refDoc = executeRuntimeVerifyRef();

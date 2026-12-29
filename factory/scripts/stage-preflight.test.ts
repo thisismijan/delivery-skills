@@ -122,6 +122,7 @@ function contractDraft(ticketKey: string) {
 			"implementation",
 			"tests",
 			"gates",
+			"change-request",
 			"draft-change-request",
 			"review-artifacts",
 			"review-notes",

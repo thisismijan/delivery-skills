@@ -36,7 +36,7 @@ This applies at step 8 when the implementer's handoff lists a failing test under
 Do not dispatch the implementer for that test. Dispatch the `test-writer` once
 with the work item, the spec scenario, and that line, to correct only the named
 test to the spec's contract. It never removes or loosens any other assertion.
-Then re-run the green gate. The holdout review still checks every test against
+Then re-run the green gate. Stage 3 review still checks every test against
 the spec. A second contradiction on the same test stops and escalates.
 
 ## Held-out samples
@@ -48,8 +48,7 @@ Run them once. Dispatch the `test-writer` with only the samples under
 that runs the rule over them and changes no other test. A case the rule gets
 wrong is kept in that file as a recorded miss with its label, so the suite
 stays green and the miss stays visible. Re-run the green gate and persist it as
-`held-out-gate-<source-commit>.json` with the other evidence for the holdout
-review. Never send a miss to the implementer: a rule fixed against held-out
+`held-out-gate-<source-commit>.json` with the other gate artifacts. Never send a miss to the implementer: a rule fixed against held-out
 samples has made them samples it was written from. Name every miss under
 "What the checks do not prove" instead.
 
@@ -63,22 +62,7 @@ the `implementer` to restore the weakened tests or remove the suppression or
 stub. Never permit the implementer to add or edit `### Bar exemptions` in
 `design.md`. Re-run the green gates (step 8) and `bar-guard.ts` (step 9). When
 the repair budget is exhausted, or when a legitimate exemption needs operator
-approval in `design.md`, stop and escalate (NEEDS_HUMAN) before holdout review.
-
-## Verdict routes other than approve
-
-This applies at step 11 when `review-route.ts` prints an `action` other than `approve`.
-
-- **`fix`** → dispatch the `implementer` subagent to address the verdict
-  `findings`, format and update the spec in that fix commit as step 8 says,
-  re-run the **green gate** (step 8), increment `attempt`, and **go back to
-  step 10** (re-review runs fresh: it does not see the fixer's reasoning).
-  **No MR is created during the fix loop.** If two failed fixes share the same
-  assumption, apply the premise checkpoint from step 8 before any third fix.
-- **`escalate`** → push the branch (`git push -u origin <changeName>`) so a
-  human can inspect the work, post the `reason` (and any `findings`) as a
-  selected-provider note, and stop (NEEDS_HUMAN). **Do not open an MR**; the
-  review did not pass and the human decides what happens next.
+approval in `design.md`, stop and escalate (NEEDS_HUMAN) before opening the MR.
 
 ## Resuming an idle-stopped worktree
 
@@ -91,7 +75,7 @@ This applies when an operator approved recovery for a key stopped with reason
   preserved worktree. Keep that red-gate commit and artifact intact, skip
   re-running Steps 4–5, and start at Step 6 (implementation). Every downstream
   gate (green gate in Step 8, `bar-guard.ts` and `risk-zones.ts` in Step 9,
-  independent holdout review in Step 10–11) stays fully in force.
+  and Stage 3 dual review after opening the MR) stays fully in force.
 - **`resumeFrom: "red-gate"`** — test changes are saved in the preserved
   worktree without a satisfied red-gate artifact yet. Verify those tests match
   the approved spec scenarios, complete any missing test cases, and run Step 5

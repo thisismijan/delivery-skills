@@ -72,10 +72,8 @@ The single source of truth is `reference/next-step-table.md`; do not copy rows h
   reads the run ledger for this gate; the coordinator records the operator's
   words and never copies that phrase from a worker journal (see
   `reference/auto-stage-rules.md`).
-- **Review rounds:** after `maxReviewRounds` without `[ready !N]`, stop and ask.
-  Unanswered comments are answered in one `/address-comments` round, never one round per thread, and that round counts as one review round. For round limits,
-  `review-rounds.ts allow`, premise checks, and model escalation, read
-  `reference/auto-stage-rules.md`.
+- **MR comment wait:** before initial Stage 3 review on a new MR, run `scripts/mr-comment-wait.ts` (`reference/auto-stage-rules.md`): exit `3` sets `[waiting: <what>]`; exit `0` runs review.
+- **Review rounds:** after `maxReviewRounds` without `[ready !N]`, stop and ask. Unanswered comments are answered in one `/address-comments` round, never one round per thread, and that round counts as one review round (`reference/auto-stage-rules.md`).
 - **Archive:** resolve with `factory/scripts/find-change.ts` and run
   `/openspec-archive <change-name>` under continuous authorization (skip if
   already archived); read `reference/auto-stage-rules.md` for protected-branch
@@ -139,22 +137,15 @@ with `/delivery auto <EPIC>`.
 
 ## Ending a turn
 
-State: (1) what was done by key, (2) what the run waits on, (3) the single
-resume command.
+State: (1) done by key, (2) waiting on, (3) single resume command.
 
-When every key is done or stopped, run retro without another checkpoint. Accept
-evidence-backed delivery-skill proposals for investigation (others to backlog),
-immediately follow `improve.md` to prepare/evaluate candidates, show the
-installation checkpoint, and end the turn. `/delivery auto` never answers
-that checkpoint. Otherwise present the closing brief.
+When every key is done or stopped, run retro without another checkpoint. Accept evidence-backed delivery-skill proposals for investigation (others to backlog), follow `improve.md` to prepare/evaluate candidates, show the installation checkpoint, and end the turn. `/delivery auto` never answers that checkpoint. Otherwise present the closing brief.
 
 ## Ledger writes
 
-- Approvals: `continuous-delivery: yes`, merge confirmations, exact improvement
-  apply/rollback commands.
-- Decisions: `auto started`, `dispatched <KEY> to <worktree>`, land decisions,
-  automatic archive, retro dispositions, prepared candidates.
-- Keys: `[waiting: <what>]` while waiting, plus every stage's normal writes.
+- Approvals: `continuous-delivery: yes`, merge confirmations, exact improvement apply/rollback commands.
+- Decisions: `auto started`, `dispatched <KEY> to <worktree>`, land, archive, retro dispositions, prepared candidates.
+- Keys: `[waiting: <what>]`, plus normal stage writes.
 
 ## Terminal stops
 
@@ -173,11 +164,7 @@ then follow the table's escalation for a stage auto dispatched.
 
 ### After friction
 
-After filing a papercut or relaying a failed worker, ask once: what would have
-made that easier? Offer only environment fixes (interfaces, data sources,
-conventions). Do not use the heavy decision brief, and do not auto-apply an
-improve candidate. If a stage task plainly recurs and the harness supports
-scheduling, offer it in one skippable sentence.
+After a papercut or failed worker, ask once: what would have made that easier? Offer only environment fixes (interfaces, data sources, conventions). Do not use the heavy decision brief, and do not auto-apply an improve candidate. If a task plainly recurs and scheduling exists, offer it in one skippable sentence.
 
 ### Sampled failure retros
 

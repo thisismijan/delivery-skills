@@ -27,7 +27,7 @@ Re-run the gate. Do not reuse it.
   points at the current branch head, report that change ref and stop
   successfully. **Never open a duplicate MR.**
 - Reconcile publication before any create, on every host. At step 3a this only
-  records the answer: push nothing before step 11 `approve`. At step 11, run
+  records the answer: push nothing before step 10. At step 10, run
   the forge `find` again right after the push. Write
   `<reviewDir>/reconcile-input.json` with `sourceBranch`, that fresh `find`
   result, and `registered`, the change refs or URLs the host recorded for the
