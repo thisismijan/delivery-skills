@@ -120,6 +120,7 @@ export interface MonitorRun {
 	runId: string;
 	file: string;
 	title: string;
+	targetRepo: string | null;
 	created: string | null;
 	generation: number;
 	level: string | null;
@@ -243,17 +244,26 @@ function mrIidOf(mr: string | null): string | null {
 
 function parseHeader(markdown: string): {
 	title: string | null;
+	targetRepo: string | null;
 	created: string | null;
 	levelFromLedger: string | null;
 	continuousDelivery: boolean;
 } {
 	const lines = markdown.split(/\r?\n/);
 	let title: string | null = null;
+	let targetRepo: string | null = null;
 	let created: string | null = null;
 	for (const line of lines) {
 		if (/^## /.test(line)) break;
 		if (title === null && line.startsWith("# ")) {
 			title = line.slice(2).trim() || null;
+		}
+		if (targetRepo === null) {
+			const targetMatch = line.match(/^Target\s+repo:\s*(.+)$/i);
+			if (targetMatch?.[1]) {
+				const trimmed = targetMatch[1].trim();
+				if (trimmed) targetRepo = scrubCommandOutput(trimmed);
+			}
 		}
 		const createdMatch = line.match(/^Created:\s*(\S+)/);
 		if (createdMatch?.[1]) created = createdMatch[1];
@@ -261,7 +271,7 @@ function parseHeader(markdown: string): {
 	const levelMatch = markdown.match(/\blevel\s+(min|standard|max)\b/i);
 	const levelFromLedger = levelMatch?.[1] ? levelMatch[1].toLowerCase() : null;
 	const continuousDelivery = /\bcontinuous-delivery:\s*yes\b/i.test(markdown);
-	return { title, created, levelFromLedger, continuousDelivery };
+	return { title, targetRepo, created, levelFromLedger, continuousDelivery };
 }
 
 function readRunContract(
@@ -852,6 +862,7 @@ export async function aggregateRuns(options: {
 					runId,
 					file,
 					title: scrubCommandOutput(header.title ?? runId),
+					targetRepo: header.targetRepo,
 					created: header.created,
 					generation: ledgerGeneration(markdown),
 					level: contract.level ?? header.levelFromLedger,

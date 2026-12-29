@@ -3112,3 +3112,489 @@ test("recency-bounded unviewed completions include recent provider-flagged finis
 	);
 	expect(env.document.title).toBe("Delivery Mission Control");
 });
+
+test("Runs & Inbox renders multi-wave parallel tickets in a responsive grid without duplicates and preserves DAG, metadata, and fallback ungrouped tickets", async () => {
+	const runsSnapshot = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		stateRoot: "/tmp/.delivery",
+		runs: [
+			{
+				runId: "run-waves",
+				file: "run-waves.md",
+				title: "Parallel Waves",
+				targetRepo: "https://gitlab.com/Sheikh.Ahmed1/delivery",
+				created: "2026-10-29T10:00:00Z",
+				generation: 2,
+				level: "max",
+				continuousDelivery: false,
+				status: "active",
+				pauseReason: null,
+				tickets: [
+					{
+						key: "W-1",
+						title: "Wave 0 Alpha",
+						stage: "execute",
+						mr: "!101",
+						blockedBy: [],
+						status: "[merged]",
+						wave: 0,
+						change: "w-1-alpha",
+						holdoutVerdict: {
+							satisfied: "yes",
+							specFaithful: true,
+							testsMeaningful: true,
+							codeMatchesSpec: true,
+							readyForMain: true,
+							findings: [],
+							shouldEscalate: false,
+							summary: "All checks passed",
+						},
+						diffExcerpt: null,
+					},
+					{
+						key: "W-2",
+						title: "Wave 0 Beta",
+						stage: "review",
+						mr: "!102",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: "w-2-beta",
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+					{
+						key: "W-3",
+						title: "Wave 0 Gamma",
+						stage: "draft",
+						mr: null,
+						blockedBy: [],
+						status: "[pending]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+					{
+						key: "W-4",
+						title: "Wave 1 Dependent",
+						stage: "draft",
+						mr: null,
+						blockedBy: ["W-1", "W-2"],
+						status: "[pending]",
+						wave: 1,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+					{
+						key: "W-5",
+						title: "Fallback Ungrouped Ticket",
+						stage: "execute",
+						mr: "!105",
+						blockedBy: [],
+						status: "[active]",
+						wave: 2,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [
+					{ wave: 0, keys: ["W-1", "W-2", "W-3"], status: "active" },
+					{ wave: 1, keys: ["W-4"], status: "pending" },
+				],
+				budget: null,
+				inboxItems: [],
+			},
+		],
+		unreadable: [],
+		summary: {
+			totalRuns: 1,
+			activeRuns: 1,
+			waitingRuns: 0,
+			pausedRuns: 0,
+			completedRuns: 0,
+			pendingInboxCount: 0,
+		},
+	};
+
+	const { node, html } = bootMissionControl({ runsSnapshots: [runsSnapshot] });
+	await settle();
+	node("tab-runs").click();
+	await settle();
+
+	// Responsive multi-column grid CSS is present
+	expect(html).toContain(".wave-ticket-grid{");
+	expect(html).toContain("display:grid");
+	expect(html).toContain("grid-template-columns:repeat(auto-fill,minmax(");
+
+	const runsList = node("runs-list");
+	// DAG SVG remains intact
+	expect(runsList.byClass("dag-wrap")).toHaveLength(1);
+	expect(runsList.find((n) => n.tag === "svg")).toHaveLength(1);
+
+	// No redundant flat vertical ticket list
+	expect(runsList.byClass("ticket-list")).toHaveLength(0);
+	expect(runsList.byClass("ticket-row")).toHaveLength(0);
+
+	// Three wave sections: Wave 0, Wave 1, plus Wave 2 fallback for W-5
+	const waveSections = runsList.byClass("wave-section");
+	expect(waveSections).toHaveLength(3);
+	expect(waveSections[0]?.textContent).toContain("Wave 0");
+	expect(waveSections[0]?.byClass("wave-ticket-grid")).toHaveLength(1);
+	expect(waveSections[0]?.byClass("wave-ticket-card")).toHaveLength(3);
+
+	expect(waveSections[1]?.textContent).toContain("Wave 1");
+	expect(waveSections[1]?.byClass("wave-ticket-grid")).toHaveLength(1);
+	expect(waveSections[1]?.byClass("wave-ticket-card")).toHaveLength(1);
+
+	expect(waveSections[2]?.textContent).toContain("Wave 2");
+	expect(waveSections[2]?.byClass("wave-ticket-card")).toHaveLength(1);
+	expect(waveSections[2]?.textContent).toContain("W-5");
+
+	// Every ticket appears exactly ONCE in the wave ticket cards
+	const allCards = runsList.byClass("wave-ticket-card");
+	expect(allCards).toHaveLength(5);
+	const cardKeys = allCards.map(
+		(c) => c.byClass("wave-ticket-top")[0]?.children[0]?.textContent,
+	);
+	expect(cardKeys).toEqual(["W-1", "W-2", "W-3", "W-4", "W-5"]);
+
+	// Per-ticket metadata (key, title, stage, status, mr, blockedBy, inspect button) is preserved
+	const w1Card = allCards.find((c) => c.textContent.includes("W-1"));
+	expect(w1Card?.textContent).toContain("Wave 0 Alpha");
+	expect(w1Card?.textContent).toContain("execute");
+	expect(w1Card?.textContent).toContain("[merged]");
+	expect(w1Card?.textContent).toContain("!101");
+	const inspectBtn = w1Card?.byClass("inspect-btn")[0];
+	expect(inspectBtn).toBeDefined();
+	inspectBtn?.click();
+	expect(node("verdict-drawer").hidden).toBe(false);
+	expect(node("verdict-drawer").textContent).toContain("All checks passed");
+
+	const w4Card = allCards.find((c) => c.textContent.includes("W-4"));
+	expect(w4Card?.textContent).toContain("Wave 1 Dependent");
+	expect(w4Card?.textContent).toContain("blocked by: W-1, W-2");
+});
+
+test("Runs & Inbox renders validated HTTPS GitLab and GitHub MR/PR links on tickets and inbox items with target=_blank and rel=noopener noreferrer", async () => {
+	const runsSnapshot = {
+		generatedAt: "2026-10-29T12:00:00.000Z",
+		stateRoot: "/tmp/.delivery",
+		runs: [
+			{
+				runId: "run-gitlab",
+				file: "run-gitlab.md",
+				title: "GitLab Run",
+				targetRepo: "https://gitlab.com/Sheikh.Ahmed1/delivery.git/",
+				created: "2026-10-29T10:00:00Z",
+				generation: 1,
+				level: "standard",
+				continuousDelivery: false,
+				status: "waiting",
+				pauseReason: null,
+				tickets: [
+					{
+						key: "GL-1",
+						title: "GitLab MR",
+						stage: "review",
+						mr: "!123",
+						blockedBy: [],
+						status: "[waiting: needs-validation]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [{ wave: 0, keys: ["GL-1"], status: "waiting" }],
+				budget: null,
+				inboxItems: [
+					{
+						id: "needs-validation:NV-11112222",
+						kind: "needs-validation",
+						targetId: "NV-11112222",
+						mr: "123",
+						requiredPhrase: "acknowledged needs-validation NV-11112222",
+						summary: "Check GitLab MR",
+					},
+				],
+			},
+			{
+				runId: "run-gitlab-self",
+				file: "run-gitlab-self.md",
+				title: "Self-hosted GitLab Subgroup",
+				targetRepo: "https://gitlab.corp.internal/group/sub/service",
+				created: "2026-10-29T10:00:00Z",
+				generation: 1,
+				level: null,
+				continuousDelivery: false,
+				status: "active",
+				pauseReason: null,
+				tickets: [
+					{
+						key: "GLS-1",
+						title: "Subgroup MR",
+						stage: "review",
+						mr: "!7",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [{ wave: 0, keys: ["GLS-1"], status: "active" }],
+				budget: null,
+				inboxItems: [],
+			},
+			{
+				runId: "run-github",
+				file: "run-github.md",
+				title: "GitHub Run",
+				targetRepo: "https://github.com/acme/widget.git",
+				created: "2026-10-29T10:00:00Z",
+				generation: 1,
+				level: null,
+				continuousDelivery: false,
+				status: "waiting",
+				pauseReason: null,
+				tickets: [
+					{
+						key: "GH-1",
+						title: "GitHub Hash PR",
+						stage: "review",
+						mr: "#45",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+					{
+						key: "GH-2",
+						title: "GitHub Prefixed PR",
+						stage: "review",
+						mr: "PR #46",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [{ wave: 0, keys: ["GH-1", "GH-2"], status: "waiting" }],
+				budget: null,
+				inboxItems: [
+					{
+						id: "needs-validation:NV-33334444",
+						kind: "needs-validation",
+						targetId: "NV-33334444",
+						mr: "45",
+						requiredPhrase: "acknowledged needs-validation NV-33334444",
+						summary: "Check GitHub PR",
+					},
+				],
+			},
+			{
+				runId: "run-direct-urls",
+				file: "run-direct-urls.md",
+				title: "Direct HTTPS Forge URLs",
+				targetRepo: null,
+				created: "2026-10-29T10:00:00Z",
+				generation: 1,
+				level: null,
+				continuousDelivery: false,
+				status: "active",
+				pauseReason: null,
+				tickets: [
+					{
+						key: "DIR-1",
+						title: "Direct GitLab",
+						stage: "review",
+						mr: "https://gitlab.com/acme/app/-/merge_requests/88",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+					{
+						key: "DIR-2",
+						title: "Direct GitHub",
+						stage: "review",
+						mr: "https://github.enterprise.local/acme/app/pull/99",
+						blockedBy: [],
+						status: "[active]",
+						wave: 0,
+						change: null,
+						holdoutVerdict: null,
+						diffExcerpt: null,
+					},
+				],
+				waves: [{ wave: 0, keys: ["DIR-1", "DIR-2"], status: "active" }],
+				budget: null,
+				inboxItems: [],
+			},
+		],
+		unreadable: [],
+		summary: {
+			totalRuns: 4,
+			activeRuns: 2,
+			waitingRuns: 2,
+			pausedRuns: 0,
+			completedRuns: 0,
+			pendingInboxCount: 2,
+		},
+	};
+
+	const { node } = bootMissionControl({ runsSnapshots: [runsSnapshot] });
+	await settle();
+	node("tab-runs").click();
+	await settle();
+
+	const links = node("runs-list").find((n) => n.tag === "a");
+	const hrefs = links.map((a) => a.getAttribute("href"));
+	expect(hrefs).toEqual([
+		"https://gitlab.com/Sheikh.Ahmed1/delivery/-/merge_requests/123",
+		"https://gitlab.com/Sheikh.Ahmed1/delivery/-/merge_requests/123",
+		"https://gitlab.corp.internal/group/sub/service/-/merge_requests/7",
+		"https://github.com/acme/widget/pull/45",
+		"https://github.com/acme/widget/pull/46",
+		"https://github.com/acme/widget/pull/45",
+		"https://gitlab.com/acme/app/-/merge_requests/88",
+		"https://github.enterprise.local/acme/app/pull/99",
+	]);
+	for (const a of links) {
+		expect(a.getAttribute("target")).toBe("_blank");
+		expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+	}
+	// Inbox items display clean labels without double prefixing
+	const inboxCards = node("runs-list").byClass("inbox-card");
+	expect(inboxCards[0]?.find((n) => n.tag === "a")[0]?.textContent).toBe(
+		"!123",
+	);
+	expect(inboxCards[1]?.find((n) => n.tag === "a")[0]?.textContent).toBe("#45");
+});
+
+test("Runs & Inbox falls back to plain non-link text tags for local paths, non-HTTPS, credentials, injection, unknown hosts, and malformed MR refs", async () => {
+	const hostile = '<img src=x onerror="alert(1)">';
+	const makeRun = (
+		id: string,
+		targetRepo: string | null,
+		ticketMr: string,
+		inboxMr?: string,
+	) => ({
+		runId: id,
+		file: `${id}.md`,
+		title: `Run ${id}`,
+		targetRepo,
+		created: "2026-10-29T10:00:00Z",
+		generation: 1,
+		level: null,
+		continuousDelivery: false,
+		status: "waiting",
+		pauseReason: null,
+		tickets: [
+			{
+				key: `${id.toUpperCase()}-1`,
+				title: `Title ${hostile}`,
+				stage: "review",
+				mr: ticketMr,
+				blockedBy: [],
+				status: "[active]",
+				wave: 0,
+				change: null,
+				holdoutVerdict: null,
+				diffExcerpt: null,
+			},
+		],
+		waves: [{ wave: 0, keys: [`${id.toUpperCase()}-1`], status: "waiting" }],
+		budget: null,
+		inboxItems: inboxMr
+			? [
+					{
+						id: `needs-validation:NV-${id}`,
+						kind: "needs-validation",
+						targetId: `NV-${id}`,
+						mr: inboxMr,
+						requiredPhrase: `acknowledged needs-validation NV-${id}`,
+						summary: "Unsafe repo check",
+					},
+				]
+			: [],
+	});
+
+	const unsafeRuns = [
+		makeRun("local", "/Users/dev/code/delivery", "!12", "12"),
+		makeRun("http", "http://gitlab.com/org/repo", "!13", "13"),
+		makeRun("ssh", "ssh://git@gitlab.com/org/repo.git", "!14", "14"),
+		makeRun("scp", "git@github.com:org/repo.git", "#15", "15"),
+		makeRun("jsrepo", "javascript:alert(1)", "!16", "16"),
+		makeRun("datarepo", "data:text/html,<script>alert(1)</script>", "!17"),
+		makeRun("creds", "https://user:secret@gitlab.com/org/repo", "!18", "18"),
+		makeRun("token", "https://ghp_token@github.com/org/repo", "#19"),
+		makeRun("query", "https://gitlab.com/org/repo?foo=bar", "!20"),
+		makeRun("hash", "https://github.com/org/repo#frag", "#21"),
+		makeRun("trav", "https://gitlab.com/org/../evil/repo", "!22"),
+		makeRun("unknown", "https://evil.example/org/repo", "!23", "23"),
+		makeRun("badnum0", "https://gitlab.com/org/repo", "!0", "0"),
+		makeRun("badnum", "https://gitlab.com/org/repo", "!12abc"),
+		makeRun("jsmr", "https://gitlab.com/org/repo", "javascript:alert(1)"),
+		makeRun(
+			"evilurl",
+			"https://gitlab.com/org/repo",
+			"https://evil.example/org/repo/-/merge_requests/9",
+		),
+	];
+
+	const { node, script } = bootMissionControl({
+		runsSnapshots: [
+			{
+				generatedAt: "2026-10-29T12:00:00.000Z",
+				stateRoot: "/tmp/.delivery",
+				runs: unsafeRuns,
+				unreadable: [],
+				summary: {
+					totalRuns: unsafeRuns.length,
+					activeRuns: 0,
+					waitingRuns: unsafeRuns.length,
+					pausedRuns: 0,
+					completedRuns: 0,
+					pendingInboxCount: 7,
+				},
+			},
+		],
+	});
+	await settle();
+	node("tab-runs").click();
+	await settle();
+
+	const runsList = node("runs-list");
+	// Zero anchor elements and zero href attributes anywhere in unsafe runs
+	expect(runsList.find((n) => n.tag === "a")).toHaveLength(0);
+	expect(runsList.find((n) => n.getAttribute("href") !== null)).toHaveLength(0);
+
+	// Plain text MR tags and hostile strings still render as inert text
+	expect(runsList.textContent).toContain("!12");
+	expect(runsList.textContent).toContain("!13");
+	expect(runsList.textContent).toContain("#15");
+	expect(runsList.textContent).toContain("!18");
+	expect(runsList.textContent).toContain("!12abc");
+	expect(runsList.textContent).toContain(hostile);
+
+	// Strictly zero HTML-injecting APIs in rendered script
+	for (const forbidden of [
+		"innerHTML",
+		"outerHTML",
+		"insertAdjacentHTML",
+		"document.write",
+	]) {
+		expect(script).not.toContain(forbidden);
+	}
+});

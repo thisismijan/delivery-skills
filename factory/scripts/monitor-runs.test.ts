@@ -321,4 +321,50 @@ describe("aggregateRuns", () => {
 		expect(res.generation).toBe(2);
 		expect(res.approvedCeiling).toBe(40);
 	});
+
+	test("exposes scrubbed Target repo header as targetRepo and returns null when absent", async () => {
+		const { repoRoot, stateRoot } = tempRepo();
+		writeFileSync(
+			join(stateRoot, "runs", "run-with-repo.md"),
+			[
+				"# Delivery Run — With Repo",
+				"",
+				"Ids: RUN-1",
+				"Target repo: https://gitlab.com/Sheikh.Ahmed1/delivery",
+				"Created: 2026-10-29T10:00:00Z",
+				"Generation: 1",
+				"",
+				"## Keys",
+				"",
+				"| Key | Title | Stage | MR | Blocked by | Status |",
+				"|-----|-------|-------|----|------------|--------|",
+				"| RUN-1 | Feature | execute | !9 | - | [active] |",
+				"",
+			].join("\n"),
+		);
+		writeFileSync(
+			join(stateRoot, "runs", "run-no-repo.md"),
+			[
+				"# Delivery Run — Without Repo",
+				"",
+				"Created: 2026-10-29T09:00:00Z",
+				"Generation: 1",
+				"",
+				"## Keys",
+				"",
+				"| Key | Title | Stage | MR | Blocked by | Status |",
+				"|-----|-------|-------|----|------------|--------|",
+				"| RUN-2 | Local | execute | !10 | - | [active] |",
+				"",
+			].join("\n"),
+		);
+
+		const snap = await aggregateRuns({ repoRoot, stateRoot, now: NOW });
+		const withRepo = snap.runs.find((r) => r.runId === "run-with-repo");
+		const withoutRepo = snap.runs.find((r) => r.runId === "run-no-repo");
+		expect(withRepo?.targetRepo).toBe(
+			"https://gitlab.com/Sheikh.Ahmed1/delivery",
+		);
+		expect(withoutRepo?.targetRepo).toBeNull();
+	});
 });

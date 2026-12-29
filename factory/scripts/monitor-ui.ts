@@ -724,21 +724,74 @@ label.toggle input{
   border-radius:8px;
   padding:10px;
 }
-.ticket-list{
+.wave-groups{
   display:flex;
   flex-direction:column;
-  gap:6px;
+  gap:12px;
 }
-.ticket-row{
+.wave-section{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.wave-head{
   display:flex;
   flex-wrap:wrap;
   align-items:center;
+  gap:8px;
+}
+.wave-head h3{
+  margin:0;
+  font-size:13px;
+  font-weight:650;
+  color:var(--ink);
+}
+.wave-ticket-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(260px,1fr));
+  gap:10px;
+}
+.wave-ticket-card{
+  display:flex;
+  flex-direction:column;
   justify-content:space-between;
   gap:8px;
-  padding:8px 10px;
+  padding:10px 12px;
   border:1px solid var(--line);
-  border-radius:7px;
+  border-radius:8px;
   background:var(--paper);
+}
+.wave-ticket-top{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+}
+.wave-ticket-title{
+  font-size:13px;
+  font-weight:550;
+  color:var(--ink);
+  line-height:1.35;
+}
+.wave-ticket-meta{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+}
+.wave-ticket-actions{
+  display:flex;
+  justify-content:flex-start;
+  margin-top:2px;
+}
+a.mr-link{
+  color:var(--accent);
+  background:var(--accent-bg);
+  border-color:var(--line-strong);
+  text-decoration:none;
+}
+a.mr-link:hover{
+  text-decoration:underline;
 }
 .inbox-section{
   display:flex;
@@ -2783,6 +2836,209 @@ function buildDagSvg(tickets) {
   return svg;
 }
 
+function forgeKindFromHost(hostname) {
+  var host = String(hostname || "").toLowerCase();
+  if (/^gitlab(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(host)) return "gitlab";
+  if (/^github(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(host)) return "github";
+  return null;
+}
+
+function parseValidatedForgeUrl(raw) {
+  if (typeof raw !== "string") return null;
+  var trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/[\\s\\x00-\\x1f\\x7f]/.test(trimmed)) return null;
+  if (
+    trimmed.indexOf("?") !== -1 ||
+    trimmed.indexOf("#") !== -1 ||
+    trimmed.indexOf("\\\\") !== -1 ||
+    trimmed.indexOf("@") !== -1
+  ) {
+    return null;
+  }
+  var parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch (_) {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.search || parsed.hash) return null;
+  var kind = forgeKindFromHost(parsed.hostname);
+  if (!kind) return null;
+  var rawMatch = /^https:\\/\\/([^/]+)(\\/.*)?$/i.exec(trimmed);
+  if (!rawMatch) return null;
+  var rawPath = rawMatch[2] || "";
+  if (rawPath.indexOf("//") !== -1) return null;
+  var stripped = rawPath.replace(/\\/+$/, "");
+  var segments = stripped ? stripped.slice(1).split("/") : [];
+  for (var i = 0; i < segments.length; i++) {
+    var seg = segments[i];
+    if (!seg || seg === "." || seg === ".." || !/^[A-Za-z0-9._-]+$/.test(seg)) {
+      return null;
+    }
+  }
+  return { kind: kind, origin: parsed.origin, segments: segments };
+}
+
+function resolveMrHttpsUrl(targetRepo, mrRef) {
+  if (mrRef === null || mrRef === undefined) return null;
+  var rawMr = String(mrRef).trim();
+  if (!rawMr) return null;
+
+  if (rawMr.indexOf(":") !== -1) {
+    if (!/^https:\\/\\//i.test(rawMr)) return null;
+    var direct = parseValidatedForgeUrl(rawMr);
+    if (!direct) return null;
+    var dSegs = direct.segments;
+    if (direct.kind === "gitlab") {
+      if (dSegs.length < 5) return null;
+      if (dSegs[dSegs.length - 3] !== "-" || dSegs[dSegs.length - 2] !== "merge_requests") return null;
+      if (!/^[1-9]\\d*$/.test(dSegs[dSegs.length - 1])) return null;
+      for (var g = 0; g < dSegs.length - 3; g++) {
+        if (dSegs[g] === "-") return null;
+      }
+      return direct.origin + "/" + dSegs.join("/");
+    }
+    if (direct.kind === "github") {
+      if (dSegs.length !== 4 || dSegs[2] !== "pull" || !/^[1-9]\\d*$/.test(dSegs[3])) return null;
+      return direct.origin + "/" + dSegs.join("/");
+    }
+    return null;
+  }
+
+  var numMatch = /^(?:PR\\s*#|[!#])?([1-9]\\d*)$/i.exec(rawMr);
+  if (!numMatch || !numMatch[1]) return null;
+  var mrNum = numMatch[1];
+
+  var repo = parseValidatedForgeUrl(targetRepo);
+  if (!repo || repo.segments.length < 2) return null;
+  var repoSegs = repo.segments.slice();
+  var lastIdx = repoSegs.length - 1;
+  var lastSeg = repoSegs[lastIdx];
+  if (/\\.git$/i.test(lastSeg)) {
+    var trimmedLast = lastSeg.slice(0, -4);
+    if (!trimmedLast || trimmedLast === "." || trimmedLast === "..") return null;
+    repoSegs[lastIdx] = trimmedLast;
+  }
+
+  if (repo.kind === "gitlab") {
+    for (var r = 0; r < repoSegs.length; r++) {
+      if (repoSegs[r] === "-") return null;
+    }
+    return repo.origin + "/" + repoSegs.join("/") + "/-/merge_requests/" + mrNum;
+  }
+  if (repo.kind === "github") {
+    if (repoSegs.length !== 2) return null;
+    return repo.origin + "/" + repoSegs.join("/") + "/pull/" + mrNum;
+  }
+  return null;
+}
+
+function formatMrLabel(mrRef, targetRepo) {
+  var rawMr = String(mrRef || "").trim();
+  if (/^\\d+$/.test(rawMr)) {
+    var parsedRepo = parseValidatedForgeUrl(targetRepo);
+    return (parsedRepo && parsedRepo.kind === "github" ? "#" : "!") + rawMr;
+  }
+  return rawMr;
+}
+
+function renderMrBadge(mrRef, targetRepo) {
+  var label = formatMrLabel(mrRef, targetRepo);
+  var href = resolveMrHttpsUrl(targetRepo, mrRef);
+  if (href) {
+    var link = el("a", "tag mono mr-link", label);
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    if (typeof link.setAttribute === "function") {
+      link.setAttribute("href", href);
+      link.setAttribute("target", "_blank");
+      link.setAttribute("rel", "noopener noreferrer");
+    }
+    return link;
+  }
+  return tag(label, "mono");
+}
+
+function groupTicketsByWave(run) {
+  var tickets = Array.isArray(run.tickets) ? run.tickets : [];
+  var waves = Array.isArray(run.waves) ? run.waves : [];
+  var placed = {};
+  var indexByKey = {};
+  tickets.forEach(function (t, idx) {
+    if (t && t.key && indexByKey[t.key] === undefined) {
+      indexByKey[t.key] = idx;
+    }
+  });
+
+  var groups = [];
+  if (waves.length > 0) {
+    waves.forEach(function (w) {
+      var list = [];
+      var keys = Array.isArray(w.keys) ? w.keys : [];
+      keys.forEach(function (k) {
+        var idx = indexByKey[k];
+        if (idx !== undefined && !placed[idx]) {
+          placed[idx] = true;
+          list.push(tickets[idx]);
+        }
+      });
+      tickets.forEach(function (t, idx) {
+        if (!placed[idx] && typeof t.wave === "number" && isFinite(t.wave) && t.wave === w.wave) {
+          placed[idx] = true;
+          list.push(t);
+        }
+      });
+      if (list.length > 0 || keys.length > 0) {
+        groups.push({
+          label: "Wave " + w.wave,
+          status: w.status || null,
+          tickets: list
+        });
+      }
+    });
+  }
+
+  var extraByWave = {};
+  var extraWaveNums = [];
+  var ungrouped = [];
+  tickets.forEach(function (t, idx) {
+    if (placed[idx]) return;
+    placed[idx] = true;
+    if (typeof t.wave === "number" && isFinite(t.wave)) {
+      if (!extraByWave[t.wave]) {
+        extraByWave[t.wave] = [];
+        extraWaveNums.push(t.wave);
+      }
+      extraByWave[t.wave].push(t);
+    } else {
+      ungrouped.push(t);
+    }
+  });
+
+  extraWaveNums.sort(function (a, b) { return a - b; });
+  extraWaveNums.forEach(function (num) {
+    groups.push({
+      label: "Wave " + num,
+      status: null,
+      tickets: extraByWave[num]
+    });
+  });
+
+  if (ungrouped.length > 0) {
+    groups.push({
+      label: "Other tickets",
+      status: null,
+      tickets: ungrouped
+    });
+  }
+
+  return groups;
+}
+
 function renderRunCard(run) {
   var card = el("article", "run-card");
   var head = el("div", "run-head");
@@ -2795,14 +3051,6 @@ function renderRunCard(run) {
     run.status === "paused" ? "stop" : (run.status === "waiting" ? "needs-input" : (run.status === "completed" ? "live" : ""))
   ));
   card.appendChild(head);
-
-  if (run.waves && run.waves.length > 0) {
-    var waveRow = el("div", "card-sub");
-    run.waves.forEach(function (w) {
-      waveRow.appendChild(tag("Wave " + w.wave + " (" + w.keys.join(", ") + "): " + w.status, w.status === "paused" ? "stop" : (w.status === "waiting" ? "needs-input" : (w.status === "done" ? "live" : "mono"))));
-    });
-    card.appendChild(waveRow);
-  }
 
   if (run.budget) {
     var b = run.budget;
@@ -2823,29 +3071,61 @@ function renderRunCard(run) {
     var dagWrap = el("div", "dag-wrap");
     dagWrap.appendChild(buildDagSvg(run.tickets));
     card.appendChild(dagWrap);
+  }
 
-    var tList = el("div", "ticket-list");
-    run.tickets.forEach(function (t) {
-      var row = el("div", "ticket-row");
-      var left = el("div", "card-sub");
-      left.appendChild(tag(t.key, "mono"));
-      left.appendChild(el("span", "", t.title));
-      if (t.mr) left.appendChild(tag(t.mr, "mono"));
-      if (t.blockedBy && t.blockedBy.length > 0) {
-        left.appendChild(tag("blocked by: " + t.blockedBy.join(", "), "mono"));
+  var waveGroups = groupTicketsByWave(run);
+  if (waveGroups.length > 0) {
+    var groupsWrap = el("div", "wave-groups");
+    waveGroups.forEach(function (group) {
+      var section = el("section", "wave-section");
+      var wHead = el("div", "wave-head");
+      wHead.appendChild(el("h3", "", group.label));
+      wHead.appendChild(tag(group.tickets.length + (group.tickets.length === 1 ? " ticket" : " tickets"), "mono"));
+      if (group.status) {
+        wHead.appendChild(tag(
+          group.status,
+          group.status === "paused" ? "stop" : (group.status === "waiting" ? "needs-input" : (group.status === "done" ? "live" : "mono"))
+        ));
       }
-      left.appendChild(tag(t.status, /\\[paused:/i.test(t.status) ? "stop" : (/\\[waiting:/i.test(t.status) ? "needs-input" : "")));
-      row.appendChild(left);
+      section.appendChild(wHead);
 
-      if (t.holdoutVerdict || t.diffExcerpt) {
-        var inspect = el("button", "inspect-btn", "Inspect verdict / diff");
-        inspect.type = "button";
-        inspect.addEventListener("click", function () { openVerdictDrawer(run.runId, t); });
-        row.appendChild(inspect);
+      if (group.tickets.length > 0) {
+        var grid = el("div", "wave-ticket-grid");
+        group.tickets.forEach(function (t) {
+          var tCard = el("div", "wave-ticket-card");
+          var tTop = el("div", "wave-ticket-top");
+          tTop.appendChild(tag(t.key, "mono"));
+          if (t.stage) tTop.appendChild(tag(t.stage, "mono"));
+          if (t.mr) tTop.appendChild(renderMrBadge(t.mr, run.targetRepo));
+          tCard.appendChild(tTop);
+
+          tCard.appendChild(el("div", "wave-ticket-title", t.title || ""));
+
+          var tMeta = el("div", "wave-ticket-meta");
+          tMeta.appendChild(tag(
+            t.status,
+            /\\[paused:/i.test(t.status) ? "stop" : (/\\[(?:waiting|stopped):/i.test(t.status) ? "needs-input" : (/\\[(?:merged|verified|done)/i.test(t.status) ? "live" : ""))
+          ));
+          if (t.blockedBy && t.blockedBy.length > 0) {
+            tMeta.appendChild(tag("blocked by: " + t.blockedBy.join(", "), "mono"));
+          }
+          tCard.appendChild(tMeta);
+
+          if (t.holdoutVerdict || t.diffExcerpt) {
+            var actions = el("div", "wave-ticket-actions");
+            var inspect = el("button", "inspect-btn", "Inspect verdict / diff");
+            inspect.type = "button";
+            inspect.addEventListener("click", function () { openVerdictDrawer(run.runId, t); });
+            actions.appendChild(inspect);
+            tCard.appendChild(actions);
+          }
+          grid.appendChild(tCard);
+        });
+        section.appendChild(grid);
       }
-      tList.appendChild(row);
+      groupsWrap.appendChild(section);
     });
-    card.appendChild(tList);
+    card.appendChild(groupsWrap);
   }
 
   if (run.inboxItems && run.inboxItems.length > 0) {
@@ -2855,7 +3135,7 @@ function renderRunCard(run) {
       var top = el("div", "card-top");
       top.appendChild(tag("Inbox: " + item.kind, "needs-input"));
       top.appendChild(tag(item.targetId, "mono"));
-      if (item.mr) top.appendChild(tag("!" + item.mr, "mono"));
+      if (item.mr) top.appendChild(renderMrBadge(item.mr, run.targetRepo));
       box.appendChild(top);
       box.appendChild(el("div", "activity", item.summary));
       if (item.missingFact) box.appendChild(el("div", "activity", "Missing fact: " + item.missingFact));
