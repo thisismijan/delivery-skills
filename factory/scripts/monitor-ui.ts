@@ -3534,6 +3534,20 @@ function renderRuns(data) {
   });
 }
 
+function isRedundantMeasuredRunsLine(line) {
+  var text = String(line == null ? "" : line).trim();
+  if (!text) return true;
+  if (/^measured\\s+(?:token\\s+)?runs\\s*:/i.test(text)) return true;
+  if (/^unmeasured\\s+(?:token\\s+)?runs\\s*:/i.test(text)) return true;
+  if (/\\bmeasured\\s+(?:token\\s+)?runs\\b/i.test(text) && /\\bunmeasured\\s+(?:token\\s+)?runs\\b/i.test(text)) return true;
+  return false;
+}
+
+function safeDigestCount(value) {
+  var n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
 function renderDigest(data) {
   if (!data || !Array.isArray(data.clusters)) return;
   state.digestSnapshot = data;
@@ -3543,17 +3557,59 @@ function renderDigest(data) {
 
   var summaryCard = el("section", "digest-card");
   summaryCard.appendChild(el("h2", "", "Cross-run Health & Improvement Digest"));
-  (data.summary || []).forEach(function (line) {
-    summaryCard.appendChild(el("div", "activity", line));
+  var hasCostTrends = Boolean(data.costTrends && typeof data.costTrends === "object");
+  var seenSummary = Object.create(null);
+  (Array.isArray(data.summary) ? data.summary : []).forEach(function (line) {
+    var text = String(line == null ? "" : line).trim();
+    if (!text) return;
+    if (seenSummary[text]) return;
+    if (hasCostTrends && isRedundantMeasuredRunsLine(text)) return;
+    seenSummary[text] = true;
+    summaryCard.appendChild(el("div", "activity", text));
   });
-  if (data.costTrends) {
+  if (hasCostTrends) {
     var ct = data.costTrends;
-    var tokenLabel = ct.averages && ct.averages.tokens && ct.averages.tokens.value !== null
+    var measuredRuns = safeDigestCount(ct.measuredRuns);
+    var unmeasuredRuns = safeDigestCount(ct.unmeasuredRuns);
+    var tokenLabel = ct.averages && ct.averages.tokens && ct.averages.tokens.value !== null && ct.averages.tokens.value !== undefined
       ? formatTokens(ct.averages.tokens.value) + " tokens/ticket"
       : "not measured (no tokens fabricated)";
-    summaryCard.appendChild(el("div", "activity", "Measured runs: " + ct.measuredRuns + " | Unmeasured runs: " + ct.unmeasuredRuns + " | Avg tokens: " + tokenLabel));
+    var costLine = "Measured runs: " + measuredRuns + " | Unmeasured runs: " + unmeasuredRuns + " | Avg tokens: " + tokenLabel;
+    if (!seenSummary[costLine]) {
+      seenSummary[costLine] = true;
+      summaryCard.appendChild(el("div", "activity", costLine));
+    }
   }
   view.appendChild(summaryCard);
+
+  var hotspotsCard = el("section", "digest-card stage-hotspots-card");
+  hotspotsCard.appendChild(el("h2", "", "Stage hotspots"));
+  var hotspots = Array.isArray(data.stageHotspots)
+    ? data.stageHotspots.filter(function (h) { return Boolean(h && typeof h === "object"); })
+    : [];
+  if (hotspots.length === 0) {
+    hotspotsCard.appendChild(el("div", "empty", "No stage hotspots recorded yet."));
+  } else {
+    hotspots.forEach(function (h) {
+      var stageName = h.stage != null && String(h.stage).trim() !== ""
+        ? String(h.stage)
+        : "unknown";
+      var dispatches = safeDigestCount(h.dispatches);
+      var reviewRounds = safeDigestCount(h.reviewRounds);
+      var failed = safeDigestCount(h.failed);
+      var stopped = safeDigestCount(h.stopped);
+      var row = el("div", "cluster-card stage-hotspot-row");
+      var top = el("div", "card-top");
+      top.appendChild(el("div", "task", stageName));
+      top.appendChild(tag("dispatches: " + dispatches, "mono"));
+      top.appendChild(tag("review rounds: " + reviewRounds, reviewRounds > 0 ? "needs-input" : "mono"));
+      top.appendChild(tag("failed: " + failed, failed > 0 ? "stop" : "mono"));
+      top.appendChild(tag("stopped: " + stopped, stopped > 0 ? "idle" : "mono"));
+      row.appendChild(top);
+      hotspotsCard.appendChild(row);
+    });
+  }
+  view.appendChild(hotspotsCard);
 
   var clustersCard = el("section", "digest-card");
   clustersCard.appendChild(el("h2", "", "Top recurring papercut clusters (read-only)"));
