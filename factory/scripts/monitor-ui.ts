@@ -190,7 +190,7 @@ label.toggle input{
   border:1px solid var(--line);
   border-radius:10px;
   margin-bottom:14px;
-  overflow:hidden;
+  overflow:visible;
 }
 .kpi{
   padding:11px 18px;
@@ -466,6 +466,123 @@ label.toggle input{
 }
 .kpi .value.attention-val{color:#B45309}
 .kpi .value.usd-val{font-family:var(--mono);font-size:19px}
+.kpi.kpi-usd{position:relative}
+.kpi .usd-caret{
+  font-size:10px;
+  color:var(--muted);
+  margin-left:3px;
+}
+.kpi .value.usd-trigger{
+  display:inline-flex;
+  align-items:baseline;
+  padding:0;
+  margin-top:2px;
+  border:none;
+  border-radius:4px;
+  background:transparent;
+  color:var(--ink);
+  text-align:left;
+  cursor:pointer;
+  font:650 19px/1.15 var(--mono);
+  letter-spacing:-0.02em;
+  font-variant-numeric:tabular-nums;
+}
+.kpi .value.usd-trigger:hover:not(:disabled){
+  background:transparent;
+  color:var(--accent);
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
+.kpi .value.usd-trigger[aria-expanded="true"]{
+  color:var(--accent);
+}
+.usd-popover{
+  position:absolute;
+  top:calc(100% + 6px);
+  left:0;
+  z-index:60;
+  min-width:340px;
+  max-width:min(460px, calc(100vw - 32px));
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  border-radius:10px;
+  box-shadow:0 12px 30px rgba(19,25,34,.16);
+  padding:12px 14px;
+  color:var(--ink);
+}
+.usd-popover[hidden]{display:none}
+.usd-popover-head{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:12px;
+  padding-bottom:8px;
+  margin-bottom:8px;
+  border-bottom:1px solid var(--line);
+}
+.usd-popover-title{
+  font-size:12.5px;
+  font-weight:650;
+  color:var(--ink);
+}
+.usd-popover-total{
+  font:650 14px var(--mono);
+  font-variant-numeric:tabular-nums;
+  color:var(--ink);
+}
+.usd-popover-list{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.usd-popover-row{
+  padding:8px 10px;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--paper);
+}
+.usd-popover-row-top{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:10px;
+}
+.usd-popover-provider{
+  font:600 12.5px var(--mono);
+  color:var(--ink);
+}
+.usd-popover-amount{
+  font:650 13px var(--mono);
+  font-variant-numeric:tabular-nums;
+  color:var(--ink);
+}
+.usd-popover-meta{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:3px;
+  font-size:11.5px;
+  color:var(--slate);
+}
+.usd-popover-tokens{
+  font-family:var(--mono);
+  font-variant-numeric:tabular-nums;
+}
+.usd-popover-sessions{
+  font-variant-numeric:tabular-nums;
+}
+.usd-popover-note{
+  margin-top:4px;
+  font-size:11.5px;
+  line-height:1.35;
+  color:var(--muted);
+  overflow-wrap:anywhere;
+}
+.usd-popover-empty{
+  font-size:12.5px;
+  color:var(--slate);
+  padding:4px 0;
+}
 .view-btn{
   padding:4px 9px;
   font-size:11.5px;
@@ -1180,6 +1297,7 @@ var state = {
   drafts: {},
   sending: {},
   dialogOpen: false,
+  usdPopoverOpen: false,
   audioCtx: null,
   viewedKeys: (function () {
     try {
@@ -1494,10 +1612,43 @@ function isEditableTarget(target) {
   return false;
 }
 
+function isModalDialogOpen() {
+  var confirmDlg = $("confirm-dialog");
+  var guardrailsDlg = $("guardrails-dialog");
+  return Boolean(
+    state.dialogOpen ||
+    (confirmDlg && !confirmDlg.hidden) ||
+    (guardrailsDlg && !guardrailsDlg.hidden && guardrailsDlg.firstChild)
+  );
+}
+
+function nodeContains(container, target) {
+  if (!container || !target) return false;
+  if (container === target) return true;
+  if (typeof container.contains === "function") {
+    try { return container.contains(target); } catch (_) {}
+  }
+  var kids = container.children;
+  if (kids && kids.length) {
+    for (var i = 0; i < kids.length; i++) {
+      if (nodeContains(kids[i], target)) return true;
+    }
+  }
+  return false;
+}
+
 function onKeyDown(e) {
   if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
-  var dlg = $("confirm-dialog");
-  if (state.dialogOpen || (dlg && !dlg.hidden)) return;
+  if (isModalDialogOpen()) return;
+  if (e.key === "Escape") {
+    if (state.usdPopoverOpen) {
+      if (typeof e.preventDefault === "function") e.preventDefault();
+      setUsdPopoverOpen(false);
+      var usdTrigger = $("kpi-monthly-usd");
+      if (usdTrigger && typeof usdTrigger.focus === "function") usdTrigger.focus();
+    }
+    return;
+  }
   if (isEditableTarget(e.target)) return;
   var sessions = visibleSessions();
   if (sessions.length === 0) return;
@@ -1588,6 +1739,128 @@ function formatDuration(seconds) {
 
 function formatTokens(n) {
   return n.toLocaleString("en-US");
+}
+
+function formatExactTokens(n) {
+  if (typeof n !== "number" || !isFinite(n) || n <= 0) return "0";
+  return Math.round(n).toLocaleString("en-US");
+}
+
+function formatCompactTokens(n) {
+  if (typeof n !== "number" || !isFinite(n) || n <= 0) return "0";
+  var v = Math.round(n);
+  if (v < 1000) return String(v);
+  var tiers = [
+    { divisor: 1000, suffix: "K" },
+    { divisor: 1000000, suffix: "M" },
+    { divisor: 1000000000, suffix: "B" }
+  ];
+  var idx = v >= 1000000000 ? 2 : (v >= 1000000 ? 1 : 0);
+  while (true) {
+    var tier = tiers[idx];
+    if (v < tier.divisor * 10) {
+      var rounded2 = Math.round(v / (tier.divisor / 100));
+      if (rounded2 < 1000) return (rounded2 / 100).toFixed(2) + tier.suffix;
+    }
+    if (v < tier.divisor * 100) {
+      var rounded1 = Math.round(v / (tier.divisor / 10));
+      if (rounded1 < 1000) return (rounded1 / 10).toFixed(1) + tier.suffix;
+    }
+    var rounded0 = Math.round(v / tier.divisor);
+    if (rounded0 >= 1000 && idx < tiers.length - 1) {
+      idx += 1;
+      continue;
+    }
+    return rounded0.toFixed(0) + tier.suffix;
+  }
+}
+
+function setNodeTitle(node, text) {
+  if (!node) return;
+  node.title = text;
+  if (typeof node.setAttribute === "function") {
+    node.setAttribute("title", text);
+  }
+}
+
+function renderUsdPopover() {
+  var popover = $("monthly-usd-popover");
+  if (!popover) return;
+  var costSummary = state.snapshot && state.snapshot.costSummary ? state.snapshot.costSummary : null;
+  var totalUsd = costSummary && typeof costSummary.monthlyUsd === "number" ? costSummary.monthlyUsd : 0;
+  var headingText = "Monthly USD breakdown" + (costSummary && costSummary.month ? " (" + costSummary.month + ")" : "");
+
+  var head = el("div", "usd-popover-head");
+  head.appendChild(el("div", "usd-popover-title", headingText));
+  head.appendChild(el("div", "usd-popover-total", formatUsd(totalUsd)));
+
+  var rows = costSummary && Array.isArray(costSummary.byProvider) ? costSummary.byProvider : [];
+  if (!costSummary || rows.length === 0) {
+    var empty = el("div", "usd-popover-empty", "No monthly provider cost data recorded yet.");
+    popover.replaceChildren(head, empty);
+    return;
+  }
+
+  var list = el("div", "usd-popover-list");
+  rows.forEach(function (p) {
+    var row = el("div", "usd-popover-row");
+    var top = el("div", "usd-popover-row-top");
+    top.appendChild(el("span", "usd-popover-provider", String(p.provider || "unknown")));
+    top.appendChild(el("span", "usd-popover-amount", formatUsd(p.monthlyUsd)));
+    row.appendChild(top);
+
+    var meta = el("div", "usd-popover-meta");
+    var tokCount = typeof p.totalTokens === "number" && isFinite(p.totalTokens) ? p.totalTokens : 0;
+    var tokSpan = el("span", "usd-popover-tokens", formatCompactTokens(tokCount) + " tokens");
+    setNodeTitle(tokSpan, formatExactTokens(tokCount) + " tokens");
+    meta.appendChild(tokSpan);
+
+    var measured = typeof p.measuredSessions === "number" && isFinite(p.measuredSessions)
+      ? Math.max(0, Math.floor(p.measuredSessions))
+      : 0;
+    var unmeasured = typeof p.unmeasuredSessions === "number" && isFinite(p.unmeasuredSessions)
+      ? Math.max(0, Math.floor(p.unmeasuredSessions))
+      : 0;
+    meta.appendChild(el("span", "usd-popover-sessions", measured + " measured · " + unmeasured + " unmeasured"));
+    row.appendChild(meta);
+
+    if (p.pricingNote) {
+      row.appendChild(el("div", "usd-popover-note", String(p.pricingNote)));
+    }
+    list.appendChild(row);
+  });
+
+  popover.replaceChildren(head, list);
+}
+
+function setUsdPopoverOpen(open) {
+  state.usdPopoverOpen = Boolean(open);
+  var popover = $("monthly-usd-popover");
+  var trigger = $("kpi-monthly-usd");
+  if (popover) {
+    if (state.usdPopoverOpen) {
+      renderUsdPopover();
+      popover.hidden = false;
+    } else {
+      popover.hidden = true;
+    }
+  }
+  if (trigger && typeof trigger.setAttribute === "function") {
+    trigger.setAttribute("aria-expanded", state.usdPopoverOpen ? "true" : "false");
+  }
+}
+
+function toggleUsdPopover() {
+  setUsdPopoverOpen(!state.usdPopoverOpen);
+}
+
+function onDocumentClick(e) {
+  if (!state.usdPopoverOpen) return;
+  var target = e && e.target ? e.target : null;
+  var popover = $("monthly-usd-popover");
+  var trigger = $("kpi-monthly-usd");
+  if (nodeContains(trigger, target) || nodeContains(popover, target)) return;
+  setUsdPopoverOpen(false);
 }
 
 function formatUsd(n) {
@@ -3073,15 +3346,18 @@ function renderView() {
           .filter(function (p) { return p.provider === activeProvider; })
           .reduce(function (sum, p) { return sum + p.totalTokens; }, 0)
       : monthly.totalTokens;
-    kpiTokensNode.textContent = formatTokens(scopedMonthly);
+    kpiTokensNode.textContent = formatCompactTokens(scopedMonthly);
     var breakdown = monthly.byProvider
       .map(function (p) { return p.provider + ": " + formatTokens(p.totalTokens) + " (" + p.sessionCount + " sessions)"; })
       .join(" | ");
-    kpiTokensNode.title = monthly.monthLabel + (breakdown ? " - " + breakdown : " - no recorded tokens yet");
+    setNodeTitle(
+      kpiTokensNode,
+      formatExactTokens(scopedMonthly) + " tokens (" + monthly.monthLabel + (breakdown ? " - " + breakdown : " - no recorded tokens yet") + ")"
+    );
   } else {
     if (kpiTokensLabel) kpiTokensLabel.textContent = "Tokens (month)";
-    kpiTokensNode.textContent = formatTokens(sessionTokens);
-    kpiTokensNode.title = "";
+    kpiTokensNode.textContent = formatCompactTokens(sessionTokens);
+    setNodeTitle(kpiTokensNode, formatExactTokens(sessionTokens) + " tokens");
   }
   $("kpi-active").textContent = String(active);
   $("kpi-sessions").textContent = String(sessions.length);
@@ -3094,12 +3370,15 @@ function renderView() {
       : 0;
     monthlyEl.textContent = formatUsd(monthlyUsd);
     if (state.snapshot.costSummary && state.snapshot.costSummary.byProvider && state.snapshot.costSummary.byProvider.length) {
-      monthlyEl.title = state.snapshot.costSummary.byProvider.map(function (p) {
+      setNodeTitle(monthlyEl, state.snapshot.costSummary.byProvider.map(function (p) {
         return p.provider + ": " + formatUsd(p.monthlyUsd);
-      }).join(" | ");
+      }).join(" | "));
     } else {
-      monthlyEl.title = "";
+      setNodeTitle(monthlyEl, "");
     }
+  }
+  if (state.usdPopoverOpen) {
+    renderUsdPopover();
   }
   $("kpi-updated").textContent = new Date(state.snapshot.generatedAt).toLocaleTimeString();
 
@@ -3339,7 +3618,15 @@ if ($("chime-toggle")) {
 }
 if (typeof document.addEventListener === "function") {
   document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("click", onDocumentClick);
   document.addEventListener("visibilitychange", onVisibilityChange);
+}
+
+var monthlyUsdTrigger = $("kpi-monthly-usd");
+if (monthlyUsdTrigger) {
+  monthlyUsdTrigger.addEventListener("click", function () {
+    toggleUsdPopover();
+  });
 }
 
 $("refresh").addEventListener("click", function () {
@@ -3473,10 +3760,42 @@ if (resetBtn) {
 
 var verdictDrawerInit = $("verdict-drawer");
 if (verdictDrawerInit) verdictDrawerInit.hidden = true;
+setUsdPopoverOpen(false);
 setActiveTab("sessions");
 state.autoRefresh = $("auto-refresh").checked;
 refresh();
 `;
+
+export function formatCompactTokens(n: number): string {
+	if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return "0";
+	const v = Math.round(n);
+	if (v < 1_000) return String(v);
+	const tiers = [
+		{ divisor: 1_000, suffix: "K" },
+		{ divisor: 1_000_000, suffix: "M" },
+		{ divisor: 1_000_000_000, suffix: "B" },
+	] as const;
+	let idx = v >= 1_000_000_000 ? 2 : v >= 1_000_000 ? 1 : 0;
+	for (;;) {
+		const tier = tiers[idx] ?? tiers[2];
+		if (v < tier.divisor * 10) {
+			const rounded2 = Math.round(v / (tier.divisor / 100));
+			if (rounded2 < 1_000)
+				return `${(rounded2 / 100).toFixed(2)}${tier.suffix}`;
+		}
+		if (v < tier.divisor * 100) {
+			const rounded1 = Math.round(v / (tier.divisor / 10));
+			if (rounded1 < 1_000)
+				return `${(rounded1 / 10).toFixed(1)}${tier.suffix}`;
+		}
+		const rounded0 = Math.round(v / tier.divisor);
+		if (rounded0 >= 1_000 && idx < tiers.length - 1) {
+			idx += 1;
+			continue;
+		}
+		return `${rounded0.toFixed(0)}${tier.suffix}`;
+	}
+}
 
 export function renderMonitorHtml(csrfToken = ""): string {
 	if (!/^[a-f0-9]*$/i.test(csrfToken)) {
@@ -3529,7 +3848,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <div class="kpi"><div class="label">Sessions</div><div class="value" id="kpi-sessions">0</div></div>
 <div class="kpi"><div class="label">Groups</div><div class="value" id="kpi-groups">0</div></div>
 <div class="kpi"><div class="label" id="kpi-tokens-label">Tokens (month)</div><div class="value tokens-val" id="kpi-tokens">0</div></div>
-<div class="kpi"><div class="label">Monthly USD</div><div class="value usd-val" id="kpi-monthly-usd">$0.00</div></div>
+<div class="kpi kpi-usd"><div class="label">Monthly USD <span class="usd-caret" aria-hidden="true">&#9662;</span></div><button class="value usd-val usd-trigger" id="kpi-monthly-usd" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="monthly-usd-popover">$0.00</button><div class="usd-popover" id="monthly-usd-popover" role="dialog" aria-label="Monthly USD breakdown by provider" hidden></div></div>
 <div class="provider-strip" id="provider-strip" aria-label="Provider status"></div>
 </section>
 <div class="notices" id="notices"></div>
