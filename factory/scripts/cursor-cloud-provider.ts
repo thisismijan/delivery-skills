@@ -117,6 +117,7 @@ function taskOf(agent: Json, id: string): string {
 }
 
 const UNVIEWED_FINISH_WINDOW_MS = 24 * 60 * 60 * 1000;
+const CLOUD_SKIP_UNVIEWED_STATUSES = new Set(["EXPIRED"]);
 const CLOUD_NEEDS_INPUT_STATUSES = new Set([
 	"WAITING",
 	"WAITING_FOR_INPUT",
@@ -131,7 +132,7 @@ const CLOUD_NEEDS_INPUT_STATUSES = new Set([
 function attentionOf(
 	rawStatus: string | undefined,
 	status: AgentSession["status"],
-	endMs: number,
+	completedAtMs: number,
 	nowMs: number,
 ): AgentSession["attention"] {
 	const upper = (rawStatus ?? "").toUpperCase();
@@ -143,8 +144,10 @@ function attentionOf(
 	}
 	if (
 		status === "finished" &&
-		nowMs - endMs >= 0 &&
-		nowMs - endMs <= UNVIEWED_FINISH_WINDOW_MS
+		!CLOUD_SKIP_UNVIEWED_STATUSES.has(upper) &&
+		Number.isFinite(completedAtMs) &&
+		nowMs - completedAtMs >= 0 &&
+		nowMs - completedAtMs <= UNVIEWED_FINISH_WINDOW_MS
 	) {
 		return {
 			state: "finished_unviewed",
@@ -483,13 +486,26 @@ export function createCursorCloudProvider(
 					const endMs = Date.parse(
 						str(entry.finishedAt) ?? str(entry.updatedAt) ?? "",
 					);
+					const hasExplicitEnd = !Number.isNaN(endMs);
+					const completedAtMs = hasExplicitEnd
+						? endMs
+						: Number.isNaN(startedMs)
+							? Number.NaN
+							: startedMs;
 					const end =
-						status === "finished" && !Number.isNaN(endMs)
-							? endMs
+						status === "finished"
+							? hasExplicitEnd
+								? endMs
+								: start
 							: now.getTime();
 					const source = isRecord(entry.source) ? entry.source : {};
 					const repo = normalizeRepoName(str(source.repository));
-					const attention = attentionOf(rawStatus, status, end, now.getTime());
+					const attention = attentionOf(
+						rawStatus,
+						status,
+						completedAtMs,
+						now.getTime(),
+					);
 					return {
 						id: `${ID_PREFIX}${id}`,
 						provider: PROVIDER_ID,
