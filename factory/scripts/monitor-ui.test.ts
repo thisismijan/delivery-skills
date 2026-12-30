@@ -3456,6 +3456,20 @@ test("keyboard triage ignores keystrokes while confirm dialog is open, on conten
 	expect(env.node("cards").byClass("focused")).toHaveLength(1);
 });
 
+test("inline keyboard hint bar advertises all MUX-13 triage shortcuts", () => {
+	const html = renderMonitorHtml("deadbeef");
+	const hintMatch = /<div class="kbd-hint">([^<]+)<\/div>/.exec(html);
+	expect(hintMatch).not.toBeNull();
+	const hint = hintMatch?.[1] ?? "";
+	expect(hint).toContain("j/k");
+	expect(hint).toContain("v");
+	expect(hint).toContain("o");
+	expect(hint).toContain("/ search");
+	expect(hint).toContain("p peek");
+	expect(hint).toContain("Esc");
+	expect(hint).toContain("? shortcuts");
+});
+
 function bootKeyboardTriageEnv(options: {
 	snapshots: AgentSession[][];
 	costSummary?: unknown;

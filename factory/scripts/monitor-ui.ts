@@ -4779,7 +4779,7 @@ export function renderMonitorHtml(csrfToken = ""): string {
 <button id="filter-reset" class="ghost" type="button">Reset filters</button>
 </div>
 </section>
-<div class="kbd-hint">Keys: j/k focus session · v mark viewed · o open / reply</div>
+<div class="kbd-hint">Keys: j/k focus · v mark viewed · o open / reply · / search · p peek · Esc dismiss · ? shortcuts</div>
 <main class="groups" id="cards"></main>
 <section class="timeline-panel" id="timeline-panel" hidden>
 <div class="timeline-toolbar">

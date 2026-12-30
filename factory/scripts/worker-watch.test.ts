@@ -287,3 +287,47 @@ test("WorkerDispatch accepts optional plannedPaths and refuses malformed entries
 		}),
 	).toThrow();
 });
+
+test("WorkerDispatch accepts optional worktree path and refuses empty or unknown keys", () => {
+	const parsed = WorkerDispatch.parse({
+		workers: [
+			{
+				key: "MUX-1",
+				dispatchedAt: NOW.toISOString(),
+				worktree: "/tmp/delivery/.delivery/worktrees/mux-1",
+				plannedPaths: ["factory/scripts/monitor-ui.ts"],
+			},
+			{
+				key: "MUX-2",
+				dispatchedAt: NOW.toISOString(),
+			},
+		],
+	});
+	expect(parsed.workers[0]?.worktree).toBe(
+		"/tmp/delivery/.delivery/worktrees/mux-1",
+	);
+	expect(parsed.workers[1]?.worktree).toBeUndefined();
+
+	expect(() =>
+		WorkerDispatch.parse({
+			workers: [
+				{
+					key: "MUX-1",
+					dispatchedAt: NOW.toISOString(),
+					worktree: "   ",
+				},
+			],
+		}),
+	).toThrow();
+	expect(() =>
+		WorkerDispatch.parse({
+			workers: [
+				{
+					key: "MUX-1",
+					dispatchedAt: NOW.toISOString(),
+					unexpectedKey: true,
+				},
+			],
+		}),
+	).toThrow();
+});

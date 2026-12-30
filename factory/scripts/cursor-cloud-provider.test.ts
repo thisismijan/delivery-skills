@@ -1073,3 +1073,74 @@ test("a poll in flight across a CURSOR_API_KEY change leaves no state for the ne
 		}
 	}
 });
+
+test("stale or expired finished cloud agents without finishedAt do not emit finished_unviewed", async () => {
+	const { fetchFn } = mockFetch((url) =>
+		url.pathname === "/v0/agents"
+			? jsonRes({
+					agents: [
+						{
+							id: "old-finished",
+							status: "FINISHED",
+							createdAt: "2026-10-01T00:00:00.000Z",
+						},
+						{
+							id: "old-expired",
+							status: "EXPIRED",
+							createdAt: "2026-10-01T00:00:00.000Z",
+						},
+						{
+							id: "recent-expired",
+							status: "EXPIRED",
+							createdAt: "2026-12-16T11:30:00.000Z",
+							finishedAt: "2026-12-16T11:45:00.000Z",
+						},
+						{
+							id: "recent-finished-no-end",
+							status: "FINISHED",
+							createdAt: "2026-12-16T11:30:00.000Z",
+						},
+						{
+							id: "recent-finished-with-end",
+							status: "FINISHED",
+							createdAt: "2026-12-10T00:00:00.000Z",
+							finishedAt: "2026-12-16T11:00:00.000Z",
+						},
+						{
+							id: "stale-finished-with-end",
+							status: "FINISHED",
+							createdAt: "2026-12-10T00:00:00.000Z",
+							finishedAt: "2026-12-14T11:00:00.000Z",
+						},
+						{
+							id: "no-dates-finished",
+							status: "FINISHED",
+						},
+					],
+				})
+			: jsonRes({}, 404),
+	);
+
+	const result = await createCursorCloudProvider({
+		env,
+		fetchFn,
+		apiBaseUrl: BASE,
+	}).listSessions(NOW);
+
+	const byId = new Map(result.sessions.map((s) => [s.id, s]));
+	expect(byId.get("cursor-cloud:old-finished")?.attention).toBeUndefined();
+	expect(byId.get("cursor-cloud:old-finished")?.durationSeconds).toBe(0);
+	expect(byId.get("cursor-cloud:old-expired")?.attention).toBeUndefined();
+	expect(byId.get("cursor-cloud:old-expired")?.durationSeconds).toBe(0);
+	expect(byId.get("cursor-cloud:recent-expired")?.attention).toBeUndefined();
+	expect(
+		byId.get("cursor-cloud:stale-finished-with-end")?.attention,
+	).toBeUndefined();
+	expect(byId.get("cursor-cloud:no-dates-finished")?.attention).toBeUndefined();
+	expect(
+		byId.get("cursor-cloud:recent-finished-no-end")?.attention?.state,
+	).toBe("finished_unviewed");
+	expect(
+		byId.get("cursor-cloud:recent-finished-with-end")?.attention?.state,
+	).toBe("finished_unviewed");
+});
