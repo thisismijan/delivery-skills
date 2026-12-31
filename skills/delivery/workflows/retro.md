@@ -81,25 +81,24 @@ operator decisions. Reconstruct the sequence, not only the final code:
 5. **The final design.** Explain the representation, invariants, boundaries,
    and why this design survived cases that defeated the earlier attempts.
 
-Do not invent abandoned approaches when history is incomplete; label the gap.
+Do not invent abandoned approaches when history is thin; label the gap.
 Cite code or tests rather than private transcript reasoning.
 
 ### 3. Analyse DSA and system design
 
-Write a compact case study on how to choose a model, not a terminology
-catalogue.
+Write a compact case study on choosing a model, not a terminology catalogue.
 
 #### Data structures and algorithms
 
 - Name the data representation and the operations that dominate.
 - State the invariant each important structure maintains.
 - Explain why it fits better than the nearest plausible alternative.
-- Give time and space complexity for the important path, including relevant
-  bounds such as files, comments, rows, graph nodes, or requests.
+- Give time and space complexity for the important path, with relevant
+  bounds such as files, rows, graph nodes, or requests.
 - Identify adversarial and boundary cases and the test that covers each.
 - If no meaningful algorithm or data-structure choice exists, write
   `No material DSA decision in this change` and explain why. Never retrofit a
-  textbook algorithm onto ordinary application plumbing.
+  textbook algorithm onto plain application plumbing.
 
 #### System design
 
@@ -144,13 +143,12 @@ Decisions section. Use this structure:
 
 Add numbered attempts supported by evidence. Every claim
 about an attempt or failure links to a commit, diff, test, gate artifact, review
-thread, or decision. Keep excerpts short. End with 2 to 5 questions varying a
-constraint, counterexample, or alternative.
+thread, or decision. End with 2 to 5 questions varying a constraint,
+counterexample, or alternative.
 
 ### 5. Find the corrections
 
-A **correction** is any moment where something had to fix the work after a
-stage handed it on. Examples:
+A **correction** is any fix to the work after a stage handed it on. Examples:
 
 - A factory gate failed: green gate regression, honesty gate, coverage gate,
   holdout.
@@ -159,12 +157,12 @@ stage handed it on. Examples:
 - A readiness NO-GO.
 - A post-merge regression.
 
-For each correction, record what happened, which stage *should* have caught it,
-and which stage *did*.
+For each correction, record what happened, which stage *should* have caught
+it, and which *did*.
 
 ### 6. Group corrections into mistake classes
 
-Group corrections by root cause, named by mistake not symptom ("draft omits
+Group corrections by root cause, named by mistake, not symptom ("draft omits
 migration down path", not "migration review comment").
 
 A class **qualifies** at 2+ occurrences across this scope and prior Lessons (or
@@ -175,8 +173,8 @@ A class **qualifies** at 2+ occurrences across this scope and prior Lessons (or
 For each qualifying class, choose the highest level that would have stopped it:
 
 1. **Pipeline structure.** Stage order, a new stage, a new factory gate.
-2. **Schema or types.** For example the skill registry schema, the result
-   contract, or the OpenSpec templates, so the mistake cannot be expressed.
+2. **Schema or types.** For example the skill registry schema or the result
+   contract, so the mistake cannot be expressed.
 3. **Deterministic check.** A lint rule, hook, CI guard, or factory hook. Its
    error message names the fix.
 4. **Test.**
@@ -185,8 +183,12 @@ For each qualifying class, choose the highest level that would have stopped it:
    across files.
 6. **Docs or steering text.** Last, and only when nothing above applies.
 
-Also propose removing steering text, rules, or gates that fired on nothing
-in this scope and earlier retros.
+Record each class's rule-to-enforcement mapping
+(`type | test | lint | gate | prose`), preferring deterministic enforcement
+over `prose` whenever feasible. Format: `reference/rule-to-enforcement.md`.
+
+Also propose removing steering text, rules, or gates that never fired in this
+scope or earlier retros.
 
 ### 8. Prove each proposal
 
@@ -236,14 +238,13 @@ names:
   reached the limit the run used, the stretch is known and at least four hours,
   and nothing else argues against it. Otherwise it suggests hold.
 
-The figures cover the whole run. A single-ticket retro shows the same figures
-and says so.
+The figures cover the whole run; a single-ticket retro shows them and says so.
 
 The suggestion is advice. Retro changes no setting, creates no work item for
 it, and adds no checkpoint, in single-step or continuous mode.
 
-When the script fails, report the figures as not measured, with the script's
-message. Estimate nothing and carry on.
+When the script fails, report the figures as not measured, with its message.
+Estimate nothing and carry on.
 
 ### 11. Review token cost
 
@@ -257,7 +258,7 @@ the ledger found in Preconditions. It reads, for every key in the ledger:
 
 When the host can export the run's session transcripts, also run
 `bun "${FACTORY_ROOT}/scripts/transcript-cost.ts" <transcript.json>...` on
-them. It reads them after the fact, so it costs the run nothing. It reports
+them. It reports
 where each session's tool output went: file reads, searches, command and test
 output, re-reads, reads of a factory script's source, and host tool listings. It counts characters of tool output, not billed
 tokens. When no transcript can be exported, say so and skip it.

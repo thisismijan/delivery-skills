@@ -164,3 +164,35 @@ describe("target-repo project skills and empirical-research integration", () => 
 		}
 	});
 });
+
+describe("rule-to-enforcement mapping in retro", () => {
+	test("retro Step 7 records the mapping, prefers deterministic enforcement, and links the reference", () => {
+		const retroDoc = workflow("retro.md");
+		const step7 = retroDoc.slice(
+			retroDoc.indexOf("### 7. Choose the fix level"),
+			retroDoc.indexOf("### 8. Prove each proposal"),
+		);
+		expect(step7).toContain("rule-to-enforcement mapping");
+		expect(step7).toContain("`type | test | lint | gate | prose`");
+		expect(step7).toMatch(/deterministic enforcement/);
+		expect(step7).toMatch(/over `prose`/);
+		expect(step7).toContain("reference/rule-to-enforcement.md");
+		expect(retroDoc).not.toMatch(PRODUCT_TOKENS);
+		expect(retroDoc).not.toMatch(/[\u2013\u2014]/);
+	});
+
+	test("reference/rule-to-enforcement.md defines the five mechanisms, table format, and validator", () => {
+		const doc = ref("rule-to-enforcement.md");
+		for (const mechanism of ["type", "test", "lint", "gate", "prose"]) {
+			expect(doc).toContain(`| \`${mechanism}\` |`);
+		}
+		expect(doc).toContain(
+			"| Rule | Mechanism | Owner / Check Command | Promotion Criteria |",
+		);
+		expect(doc).toContain("Promotion Criteria");
+		expect(doc).toContain('project-skills.ts" check-enforcement');
+		expect(doc).toMatch(/never overwrites a calibrated skill/);
+		expect(doc).not.toMatch(PRODUCT_TOKENS);
+		expect(doc).not.toMatch(/[\u2013\u2014]/);
+	});
+});

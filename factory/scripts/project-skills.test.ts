@@ -15,6 +15,7 @@ import {
 	BENCHMARK_QUESTION_IDS,
 	type BenchmarkContext,
 	type BenchmarkQuestionId,
+	ENFORCEMENT_MECHANISMS,
 	PROJECT_SKILL_NAMES,
 	checkProjectSkills,
 	discoverProjectSkills,
@@ -23,6 +24,7 @@ import {
 	formatProjectSkillsInitLine,
 	loadDefaultBranchProjectSkills,
 	parseProjectSkillSelection,
+	parseRuleEnforcementTable,
 	parseScorecardRows,
 	projectSkillRelativePath,
 	renderProjectSkillTemplate,
@@ -30,6 +32,7 @@ import {
 	scaffoldProjectSkills,
 	validateBenchmarkChecklist,
 	validateResearchMemo,
+	validateRuleEnforcementTable,
 } from "./project-skills";
 import { skillMetadataIssues } from "./skill-metadata";
 
@@ -865,6 +868,165 @@ describe("default-branch-only project skills ingestion", () => {
 			expect(loaded.ok).toBe(false);
 			if (loaded.ok) return;
 			expect(loaded.reason).toMatch(/non-regular or symlinked/i);
+		});
+	});
+});
+
+const TABLE_HEAD = `| Rule | Mechanism | Owner / Check Command | Promotion Criteria |
+|------|-----------|-----------------------|--------------------|`;
+
+function enforcementDoc(...rows: string[]): string {
+	return `## Rule-to-enforcement map\n\n${TABLE_HEAD}\n${rows.join("\n")}\n`;
+}
+
+describe("rule-to-enforcement table", () => {
+	test("exports the five mechanisms in order", () => {
+		expect([...ENFORCEMENT_MECHANISMS]).toEqual([
+			"type",
+			"test",
+			"lint",
+			"gate",
+			"prose",
+		]);
+	});
+
+	test("scaffolded design-principles template carries a valid table", async () => {
+		const body = renderProjectSkillTemplate("design-principles");
+		expect(body).toContain("## 6. Rule-to-enforcement map");
+		const validation = validateRuleEnforcementTable(body);
+		expect(validation.errors).toEqual([]);
+		expect(validation.valid).toBe(true);
+		const mechanisms = new Set(validation.rows.map((row) => row.mechanism));
+		for (const mechanism of ENFORCEMENT_MECHANISMS) {
+			expect(mechanisms.has(mechanism)).toBe(true);
+		}
+		expect(renderProjectSkillTemplate("project-goals")).not.toContain(
+			"Rule-to-enforcement",
+		);
+
+		await withTempDir(async (root) => {
+			await scaffoldProjectSkills(root, { confirmed: true });
+			const discovery = await discoverProjectSkills(root);
+			const dp = discovery.skills["design-principles"];
+			expect(dp.status).toBe("uncalibrated");
+			expect(dp.missingHeadings).toEqual([]);
+			expect(dp.metadataIssues).toEqual([]);
+			const written = await readFile(
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+				"utf8",
+			);
+			expect(validateRuleEnforcementTable(written).valid).toBe(true);
+		});
+	});
+
+	test("calibrated design-principles without the table stays valid and is never overwritten", async () => {
+		await withTempDir(async (root) => {
+			const dir = join(root, ".agents", "skills", "design-principles");
+			await mkdir(dir, { recursive: true });
+			const path = join(dir, "SKILL.md");
+			await writeFile(path, CALIBRATED_DESIGN_PRINCIPLES, "utf8");
+
+			const discovery = await discoverProjectSkills(root);
+			const dp = discovery.skills["design-principles"];
+			expect(dp.status).toBe("calibrated");
+			expect(dp.missingHeadings).toEqual([]);
+
+			const result = await scaffoldProjectSkills(root, {
+				confirmed: true,
+				skills: ["design-principles"],
+			});
+			expect(result.written).toEqual([]);
+			expect(result.skipped).toEqual([
+				".agents/skills/design-principles/SKILL.md",
+			]);
+			expect(await readFile(path, "utf8")).toBe(CALIBRATED_DESIGN_PRINCIPLES);
+			expect(
+				validateRuleEnforcementTable(CALIBRATED_DESIGN_PRINCIPLES).valid,
+			).toBe(false);
+		});
+	});
+
+	test("accepts every mechanism with its required cells", () => {
+		const doc = enforcementDoc(
+			"| Strict typing | type | typecheck command | n/a |",
+			"| CAS ledger writes | `test` | ledger test and test command | n/a |",
+			"| No silent fallbacks | LINT | lint command | n/a |",
+			"| Zero regression | gate | CI gate | n/a |",
+			"| Naming tone | prose | maintainer | promote to lint after 2 recurrences |",
+		);
+		const result = validateRuleEnforcementTable(doc);
+		expect(result.errors).toEqual([]);
+		expect(result.valid).toBe(true);
+		expect(parseRuleEnforcementTable(doc)).toHaveLength(5);
+	});
+
+	test("rejects unknown and empty mechanisms", () => {
+		const unknown = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A | vibes | owner | n/a |"),
+		);
+		expect(unknown.valid).toBe(false);
+		expect(unknown.errors.join(" ")).toContain("unknown mechanism 'vibes'");
+
+		const empty = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A |  | owner | n/a |"),
+		);
+		expect(empty.valid).toBe(false);
+		expect(empty.errors.join(" ")).toContain("mechanism is empty");
+	});
+
+	test("rejects missing check commands, missing promotion criteria, and duplicates", () => {
+		const noCheck = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A | test |  | n/a |"),
+		);
+		expect(noCheck.valid).toBe(false);
+		expect(noCheck.errors.join(" ")).toContain("owner / check command");
+
+		const prose = validateRuleEnforcementTable(
+			enforcementDoc(
+				"| Rule A | prose | owner | n/a |",
+				"| Rule B | prose | owner |  |",
+			),
+		);
+		expect(
+			prose.errors.filter((e) => e.includes("promotion criteria")),
+		).toHaveLength(2);
+
+		const dup = validateRuleEnforcementTable(
+			enforcementDoc(
+				"| Rule A | test | cmd | n/a |",
+				"| rule a | lint | cmd | n/a |",
+			),
+		);
+		expect(dup.errors.join(" ")).toContain("duplicate rule");
+	});
+
+	test("rejects a missing section or a table with no rows", () => {
+		const missing = validateRuleEnforcementTable(
+			"## Other\n\n| a | b | c | d |\n",
+		);
+		expect(missing.valid).toBe(false);
+		expect(missing.errors.join(" ")).toContain("missing");
+
+		const noRows = validateRuleEnforcementTable(enforcementDoc());
+		expect(noRows.valid).toBe(false);
+		expect(noRows.errors.join(" ")).toContain("no rows");
+	});
+
+	test("check-enforcement CLI exits 0 for a valid table and 1 otherwise", async () => {
+		await withTempDir(async (root) => {
+			const good = join(root, "good.md");
+			const bad = join(root, "bad.md");
+			await writeFile(good, renderProjectSkillTemplate("design-principles"));
+			await writeFile(bad, CALIBRATED_DESIGN_PRINCIPLES);
+			expect(
+				(await runProjectSkillsCli(["check-enforcement", good])).exitCode,
+			).toBe(0);
+			const failed = await runProjectSkillsCli(["check-enforcement", bad]);
+			expect(failed.exitCode).toBe(1);
+			expect(JSON.parse(failed.stdout).valid).toBe(false);
+			expect((await runProjectSkillsCli(["check-enforcement"])).exitCode).toBe(
+				2,
+			);
 		});
 	});
 });

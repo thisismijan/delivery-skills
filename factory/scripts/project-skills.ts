@@ -18,13 +18,40 @@ export const PROJECT_SKILLS_CHECK_INVOCATION = "scripts/project-skills.ts check"
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const PROJECT_SKILLS_CHECK_MEMO_INVOCATION = "scripts/project-skills.ts check-memo";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
-export const PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION = "scripts/project-skills.ts check-benchmark";
+export const PROJECT_SKILLS_CHECK_ENFORCEMENT_INVOCATION =
+	"scripts/project-skills.ts check-enforcement";
+
+export const PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION =
+	"scripts/project-skills.ts check-benchmark";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const PROJECT_SKILLS_LOAD_DEFAULT_INVOCATION =
 	"scripts/project-skills.ts load-default <repoRoot> [--default-branch <ref>] [--head <ref>] [--max-bytes <n>]";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const PROJECT_SKILLS_FORMAT_DEFAULT_INVOCATION =
 	"scripts/project-skills.ts format-default <repoRoot> [--default-branch <ref>] [--head <ref>] [--max-bytes <n>]";
+
+export const ENFORCEMENT_MECHANISMS = [
+	"type",
+	"test",
+	"lint",
+	"gate",
+	"prose",
+] as const;
+
+export type EnforcementMechanism = (typeof ENFORCEMENT_MECHANISMS)[number];
+
+export interface RuleEnforcementRow {
+	rule: string;
+	mechanism: string;
+	check: string;
+	promotion: string;
+}
+
+export interface RuleEnforcementValidation {
+	valid: boolean;
+	rows: RuleEnforcementRow[];
+	errors: string[];
+}
 
 export const PROJECT_SKILL_NAMES = [
 	"design-principles",
@@ -241,6 +268,19 @@ description: Load before any design, architecture, or tradeoff decision so auton
 ## 5. Calibration Loop (Week 1 -> Autonomous)
 
 - On every review and retro, ask: "Did a missing principle cause this edit?" Append sharp rules; prune anything unused after [30 days].
+
+## 6. Rule-to-enforcement map
+
+- Map every rule above to exactly one mechanism: \`type\`, \`test\`, \`lint\`, \`gate\`, or \`prose\`. Prefer deterministic enforcement (type, test, lint, gate) over prose wherever feasible.
+- A \`prose\` row must name its promotion criteria, for example "promote to lint after [2 recurrences]". Any other row writes \`n/a\` for promotion.
+
+| Rule | Mechanism | Owner / Check Command | Promotion Criteria |
+|------|-----------|-----------------------|--------------------|
+| [No silent fallbacks] | lint | [lint rule + lint command] | n/a |
+| [Ledger writes use compare-and-swap] | test | [test file + test command] | n/a |
+| [Public API shapes stay stable] | type | [typecheck command] | n/a |
+| [Zero-regression before merge] | gate | [CI gate + gate command] | n/a |
+| [Naming and tone conventions] | prose | [owner name] | [promote to lint after 2 recurrences] |
 `;
 
 const PROJECT_GOALS_TEMPLATE = `---
@@ -406,6 +446,88 @@ export function parseScorecardRows(markdown: string): ScorecardRow[] {
 		rows.push({ subsystem, targetMetric, passBar, evalCommand });
 	}
 	return rows;
+}
+
+function splitTableRow(line: string): string[] {
+	return line
+		.slice(1, -1)
+		.split("|")
+		.map((cell) => cell.trim());
+}
+
+export function parseRuleEnforcementTable(
+	markdown: string,
+): RuleEnforcementRow[] {
+	const rows: RuleEnforcementRow[] = [];
+	let inSection = false;
+	for (const rawLine of markdown.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (/^##\s+/.test(line)) {
+			inSection = /rule[\s-]+to[\s-]+enforcement/i.test(line);
+			continue;
+		}
+		if (!inSection) continue;
+		if (!line.startsWith("|") || !line.endsWith("|")) continue;
+		const cells = splitTableRow(line);
+		if (cells.length < 4) continue;
+		const [rule = "", mechanism = "", check = "", promotion = ""] = cells;
+		if (/^rule$/i.test(rule)) continue;
+		if (cells.every((cell) => /^:?-+:?$/.test(cell.replace(/\s+/g, "")))) {
+			continue;
+		}
+		rows.push({ rule, mechanism, check, promotion });
+	}
+	return rows;
+}
+
+export function validateRuleEnforcementTable(
+	markdown: string,
+): RuleEnforcementValidation {
+	const errors: string[] = [];
+	const hasSection = markdown
+		.split(/\r?\n/)
+		.some(
+			(line) =>
+				/^##\s+/.test(line.trim()) &&
+				/rule[\s-]+to[\s-]+enforcement/i.test(line),
+		);
+	const rows = parseRuleEnforcementTable(markdown);
+	if (!hasSection) {
+		errors.push("missing '## Rule-to-enforcement map' section");
+	} else if (rows.length === 0) {
+		errors.push("rule-to-enforcement table has no rows");
+	}
+	const seen = new Set<string>();
+	for (const [index, row] of rows.entries()) {
+		const label = `row ${index + 1} (${row.rule || "no rule"})`;
+		if (!row.rule) errors.push(`${label}: rule is empty`);
+		else if (seen.has(row.rule.toLowerCase())) {
+			errors.push(`${label}: duplicate rule`);
+		}
+		seen.add(row.rule.toLowerCase());
+		const mechanism = row.mechanism.replace(/`/g, "").trim().toLowerCase();
+		if (!mechanism) {
+			errors.push(`${label}: mechanism is empty`);
+		} else if (
+			!ENFORCEMENT_MECHANISMS.includes(mechanism as EnforcementMechanism)
+		) {
+			errors.push(
+				`${label}: unknown mechanism '${row.mechanism}' (expected one of ${ENFORCEMENT_MECHANISMS.join(", ")})`,
+			);
+			continue;
+		}
+		if (mechanism !== "prose" && !row.check) {
+			errors.push(`${label}: ${mechanism} row needs an owner / check command`);
+		}
+		if (mechanism === "prose") {
+			if (!row.promotion || /^n\/a$/i.test(row.promotion)) {
+				errors.push(`${label}: prose row needs promotion criteria`);
+			}
+		} else if (!row.promotion) {
+			errors.push(`${label}: promotion criteria is empty (use n/a)`);
+		}
+	}
+	return { valid: errors.length === 0, rows, errors };
 }
 
 function findMissingHeadings(
@@ -1384,6 +1506,24 @@ export async function runProjectSkillsCli(
 				stderr: "",
 			};
 		}
+		if (command === "check-enforcement") {
+			const targetPath = rest.find((arg) => !arg.startsWith("-"));
+			if (!targetPath) {
+				return {
+					exitCode: 2,
+					stdout: "",
+					stderr: `usage: ${PROJECT_SKILLS_CHECK_ENFORCEMENT_INVOCATION} <design-principles-path>\n`,
+				};
+			}
+			const result = validateRuleEnforcementTable(
+				await readRegularFile(targetPath, "rule-to-enforcement"),
+			);
+			return {
+				exitCode: result.valid ? 0 : 1,
+				stdout: `${JSON.stringify(result, null, 2)}\n`,
+				stderr: "",
+			};
+		}
 		if (command === "check-benchmark") {
 			const evidencePath = rest.find((arg) => !arg.startsWith("-"));
 			if (!evidencePath) {
@@ -1444,6 +1584,7 @@ export async function runProjectSkillsCli(
 				`       ${PROJECT_SKILLS_SCAFFOLD_INVOCATION} [repo-root] --confirm [--skills <list>] [--force]`,
 				`       ${PROJECT_SKILLS_CHECK_INVOCATION} [repo-root]`,
 				`       ${PROJECT_SKILLS_CHECK_MEMO_INVOCATION} <memo-path> [--benchmark <evidence-path>]`,
+				`       ${PROJECT_SKILLS_CHECK_ENFORCEMENT_INVOCATION} <design-principles-path>`,
 				`       ${PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION} <evidence-path> [--context research|discovery|verify]`,
 				`       ${PROJECT_SKILLS_LOAD_DEFAULT_INVOCATION}`,
 				`       ${PROJECT_SKILLS_FORMAT_DEFAULT_INVOCATION}`,
