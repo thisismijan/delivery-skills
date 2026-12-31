@@ -7,6 +7,12 @@ import {
 	findPlaceholders,
 	scaffoldVerifyContract,
 } from "../../../factory/scripts/runtime-verify";
+import {
+	RUNTIME_VERIFY_UPKEEP_CHECK_INVOCATION,
+	RUNTIME_VERIFY_UPKEEP_PLAN_INVOCATION,
+	RUNTIME_VERIFY_UPKEEP_TRIAGE_INVOCATION,
+	UPKEEP_CLASSIFICATIONS,
+} from "../../../factory/scripts/runtime-verify-upkeep";
 
 const PACK_ROOT = join(import.meta.dir, "..", "..", "..");
 
@@ -175,5 +181,74 @@ describe("LOCAL-10 pre-MR runtime app verification", () => {
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+	test("the upkeep reference documents parallel drift scan, serial live checks, strict triage, and no silent masking", () => {
+		const upkeepDoc = readFileSync(
+			join(
+				PACK_ROOT,
+				"skills",
+				"execute",
+				"reference",
+				"runtime-verify-upkeep.md",
+			),
+			"utf8",
+		);
+		for (const invocation of [
+			RUNTIME_VERIFY_UPKEEP_PLAN_INVOCATION,
+			RUNTIME_VERIFY_UPKEEP_TRIAGE_INVOCATION,
+			RUNTIME_VERIFY_UPKEEP_CHECK_INVOCATION,
+		]) {
+			const [script, subcommand] = invocation.split(" ");
+			expect(upkeepDoc).toContain(
+				`${(script as string).replace("scripts/", "")}" ${subcommand}`,
+			);
+		}
+		for (const label of UPKEEP_CLASSIFICATIONS) {
+			expect(upkeepDoc).toContain(`\`${label}\``);
+			expect(upkeepDoc).toContain(`\`${label.replace("-", " ")}\``);
+		}
+		expect(upkeepDoc).toContain('executionMode: "serial"');
+		expect(upkeepDoc).toMatch(/concurrently/);
+		expect(upkeepDoc).toMatch(/Never drive features in\s+parallel/);
+		expect(upkeepDoc).toContain("assertNoSilentMasking");
+		expect(upkeepDoc).toContain("mayRewriteExpectation");
+		expect(upkeepDoc).toMatch(/never edits product code/);
+		expect(upkeepDoc).toMatch(/never makes a\s+failure disappear/);
+		expect(upkeepDoc).toMatch(/symlink/);
+		expect(upkeepDoc).toMatch(/path traversal|`\.\.` segments/);
+
+		const refDoc = executeRuntimeVerifyRef();
+		expect(refDoc).toContain("runtime-verify-upkeep.md");
+		expect(refDoc).toMatch(/doc drift, harness gap, or product\s+regression/);
+
+		for (const doc of [upkeepDoc, refDoc]) {
+			expect(doc).not.toMatch(/[\u2013\u2014]/);
+			expect(doc).not.toMatch(
+				/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+			);
+			expect(scanText(doc, "runtime-verify-upkeep.md")).toEqual([]);
+		}
+	});
+
+	test("the upkeep doc and its pointer keep the post-merge verify ceiling untouched", () => {
+		const ceilings = JSON.parse(
+			readFileSync(
+				join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
+				"utf8",
+			),
+		) as Record<string, number>;
+		const postMerge = readFileSync(
+			join(
+				PACK_ROOT,
+				"skills",
+				"delivery",
+				"workflows",
+				"post-merge-verify.md",
+			),
+		).byteLength;
+		expect(ceilings["skills/delivery/workflows/post-merge-verify.md"]).toBe(
+			8215,
+		);
+		expect(postMerge).toBeLessThanOrEqual(8215);
 	});
 });

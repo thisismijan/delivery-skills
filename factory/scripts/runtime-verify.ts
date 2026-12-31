@@ -310,7 +310,7 @@ function toPosix(path: string): string {
 	return path.split(sep).join("/");
 }
 
-async function assertSafeRepoRoot(repoRoot: string): Promise<string> {
+export async function assertSafeRepoRoot(repoRoot: string): Promise<string> {
 	if (!repoRoot || repoRoot.includes("\0")) {
 		throw new Error(`invalid repository root: "${repoRoot}"`);
 	}
@@ -395,7 +395,7 @@ async function isRegularSafeFileInsideRoot(
 	return true;
 }
 
-async function assertNoSymlinkAncestorsOrTarget(
+export async function assertNoSymlinkAncestorsOrTarget(
 	absRoot: string,
 	relPosix: string,
 ): Promise<void> {
@@ -723,7 +723,7 @@ export async function shouldRunRuntimeVerify(
 	};
 }
 
-function sliceUtf8ToMaxBytes(text: string, maxBytes: number): string {
+export function sliceUtf8ToMaxBytes(text: string, maxBytes: number): string {
 	if (maxBytes <= 0) return "";
 	if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
 	// Binary search over code-unit length, then back off a lone high surrogate if split.
@@ -1007,7 +1007,7 @@ export interface DoctorOptions {
 	pathEnv?: string;
 }
 
-async function readSafeRegularFile(
+export async function readSafeRegularFile(
 	absRoot: string,
 	relPosix: string,
 ): Promise<string | null> {

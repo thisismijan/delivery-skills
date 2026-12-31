@@ -150,3 +150,10 @@ bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" record "<repoRoot>" \
 
 `runtime-verify.ts` never executes the shell commands written in a recipe; the
 agent follows the recipe and records the outcome.
+
+## 5. Keep the recipe honest
+
+When source changes after a recipe was proven, or a live check starts failing,
+follow `runtime-verify-upkeep.md`: scan drift per feature, run live checks
+serially, and triage each finding as doc drift, harness gap, or product
+regression without ever rewriting expectations to hide a regression.
