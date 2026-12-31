@@ -191,6 +191,12 @@ reads over 350 lines, and host tool listings per session. It counts characters
 of tool output, not billed tokens, because a transcript does not record the
 system prompt, thinking, or the model's own output.
 
+With `--required-file <path>` (repeatable, or `--required-files <json-or-csv>`)
+it also reports which required skill or reference files each session opened,
+and with `--arm <name> [--own-root <path>] [--forbidden-root <path>]` which
+reads touched another evaluation arm's artifacts. `--strict-adherence` and any
+cross-arm read exit 1. Without these flags the output is unchanged.
+
 `sessions.ts` supports `/delivery sessions [KEY | all]`. `start`, `finish`, and
 `record` persist one atomic JSON file per subagent dispatch under
 `<state-root>/runs/<run-id>/sessions/` (recording SDLC stage, subagent role,

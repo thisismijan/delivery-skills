@@ -62,9 +62,35 @@ bar, the eval is broken or gameable and the evaluation fails with that reason,
 whatever the candidate scored. The result's `negativeControl` entry records the
 ratio. The control tree must differ from the baseline and the candidate tree.
 
+## Transcript adherence and contamination
+
+Run the audit on each arm's exported transcripts after the arm finishes. It
+reads the recorded tool events, so it costs the run nothing:
+
+```bash
+bun "${FACTORY_ROOT}/scripts/transcript-cost.ts" <transcript.json>... \
+  --required-file <skill-or-reference-path> --strict-adherence \
+  --arm <baseline|candidate|ablation|negative-control> \
+  --own-root <arm-tree> --forbidden-root <other-arm-tree>
+```
+
+- **Adherence.** Each required path is reported as opened or unopened, with
+  `adherenceRatio` (opened over required). A read or a shell file print counts.
+  A path matches by equality or by a whole trailing path segment, so
+  `skills/a/SKILL.md` never matches `skills/a-b/SKILL.md` or a bare `SKILL.md`.
+  Unopened files fail the run only with `--strict-adherence`.
+- **Contamination.** A read, search, or shell command that touches a
+  `--forbidden-root`, or a path with a sibling arm's `baseline`, `candidate`,
+  `ablation`, or `negative-control` segment outside the arm's own roots, is a
+  violation with its path, tool, event index, and matched root. Any violation
+  exits 1 and the arm's score does not count.
+
+Without these flags the output and exit codes are the character-cost report.
+
 ## Never
 
 - Tell a judge which arm is the candidate or which branch an output came from.
 - Use a judge from the worker's family for a score that gates a candidate.
 - Count a pair whose preference flips with the answer order as a win.
 - Accept a candidate when the negative control passed.
+- Score an arm whose transcript read another arm's artifacts.

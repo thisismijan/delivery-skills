@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from "node:path";
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const TRANSCRIPT_COST_INVOCATION = "scripts/transcript-cost.ts <transcript.json>...";
 export const TRANSCRIPT_COST_USAGE =
-	"transcript-cost.ts <transcript.json>... [--json]";
+	"transcript-cost.ts <transcript.json>... [--json] [--required-file <path>]... [--required-files <json-or-csv>] [--strict-adherence] [--arm <baseline|candidate|ablation|negative-control> [--own-root <path>]... [--forbidden-root <path>]...]";
 export const LARGE_READ_LINES = 350;
 export const LARGE_SHELL_CHARS = 20_000;
 
@@ -345,19 +345,467 @@ export async function transcriptCost(
 	return summarize(runs);
 }
 
+// File-open adherence and cross-arm contamination. Both read the same extracted events, so they
+// add no cost to the run and leave the character-cost summary untouched.
+
+export const ARMS = [
+	"baseline",
+	"candidate",
+	"ablation",
+	"negativeControl",
+] as const;
+export type Arm = (typeof ARMS)[number];
+
+export interface AdherenceReport {
+	required: string[];
+	opened: string[];
+	unopened: string[];
+	adherenceRatio: number;
+	ok: boolean;
+}
+
+export interface ArmSpec {
+	arm: Arm;
+	ownRoots?: readonly string[];
+	forbiddenRoots?: readonly string[];
+}
+
+export interface ContaminationViolation {
+	path: string;
+	tool: string;
+	eventIndex: number;
+	matchedForbiddenRoot: string;
+	detail: string;
+}
+
+export interface ContaminationReport {
+	ok: boolean;
+	contaminated: boolean;
+	violations: ContaminationViolation[];
+}
+
+// Collapses `.`, `..`, repeated and trailing slashes, and backslashes, so two spellings of one
+// path compare equal. A leading `/` is kept, so an absolute path never equals a relative one.
+export function normalizePath(path: string): string {
+	const absolute = /^[\\/]/.test(path.trim());
+	const parts: string[] = [];
+	for (const part of path.trim().split(/[\\/]+/)) {
+		if (part === "" || part === ".") continue;
+		if (part === ".." && parts.length > 0 && parts[parts.length - 1] !== "..") {
+			parts.pop();
+		} else if (part !== ".." || !absolute) {
+			parts.push(part);
+		}
+	}
+	return (absolute ? "/" : "") + parts.join("/");
+}
+
+// A path is under a root, or is the root, only on a whole path segment: `skills/delivery` does
+// not cover `skills/delivery-extra/a.md`. An absolute root matches only from the start; a
+// relative root matches from any segment, so `candidate/out` covers `/work/candidate/out/a.md`.
+function underRoot(path: string, root: string): boolean {
+	if (root === "" || root === "/") return root === "/" && path.startsWith("/");
+	if (path === root || path.startsWith(`${root}/`)) return true;
+	if (root.startsWith("/")) return false;
+	return path.endsWith(`/${root}`) || path.includes(`/${root}/`);
+}
+
+// An opened path satisfies a required one when they are equal or the opened path ends with the
+// required one on a segment boundary, so an absolute read matches a repo-relative requirement.
+function satisfies(opened: string, required: string): boolean {
+	if (opened === required) return true;
+	if (required.startsWith("/")) return false;
+	return opened.endsWith(`/${required}`);
+}
+
+const SHELL_READ_COMMAND =
+	/(?:^|[\s;&|(])(?:cat|head|tail|sed|nl|less|more|bat|tac|awk|wc|xxd)\s/;
+
+// Splits a command into its path-like words: quotes dropped, `--flag=value` reduced to its value,
+// flags and bare words (no `/`) left out.
+export function shellPaths(command: string): string[] {
+	const paths: string[] = [];
+	for (const raw of command.split(/[\s;&|<>()]+/)) {
+		let word = raw.replace(/^['"`]+|['"`]+$/g, "");
+		if (word.startsWith("-")) {
+			const equals = word.indexOf("=");
+			if (equals === -1) continue;
+			word = word.slice(equals + 1).replace(/^['"`]+|['"`]+$/g, "");
+		}
+		if (word.includes("/")) paths.push(word);
+	}
+	return paths;
+}
+
+const SEARCH_PATH_KEYS = [
+	"path",
+	"target_directory",
+	"directory",
+	"dir",
+	"glob_pattern",
+	"glob",
+];
+
+// The directory part of a glob: everything before the first segment that has a wildcard.
+function globBase(pattern: string): string {
+	const kept: string[] = [];
+	for (const part of pattern.split("/")) {
+		if (/[*?[{]/.test(part)) break;
+		kept.push(part);
+	}
+	return kept.join("/");
+}
+
+interface Touch {
+	path: string;
+	tool: string;
+	eventIndex: number;
+	shell: boolean;
+}
+
+function readTouches(events: readonly ToolEvent[]): Touch[] {
+	const touches: Touch[] = [];
+	for (const [eventIndex, event] of events.entries()) {
+		const add = (path: string, shell: boolean) => {
+			if (path.trim() !== "") {
+				touches.push({ path, tool: event.tool, eventIndex, shell });
+			}
+		};
+		const command =
+			typeof event.args.command === "string" ? event.args.command : "";
+		if (/terminal|shell|bash/i.test(event.tool)) {
+			for (const path of shellPaths(command)) add(path, true);
+			continue;
+		}
+		if (/read|open|view/i.test(event.tool)) {
+			const path = readPath(event.args);
+			if (path) add(path, false);
+			continue;
+		}
+		if (/grep|search|glob|list|find/i.test(event.tool)) {
+			for (const key of SEARCH_PATH_KEYS) {
+				const value = event.args[key];
+				if (typeof value !== "string") continue;
+				add(/glob/.test(key) ? globBase(value) : value, false);
+			}
+		}
+	}
+	return touches;
+}
+
+// Required files count as opened by a read tool or by a shell command that prints a file.
+function openedPaths(events: readonly ToolEvent[]): Set<string> {
+	const opened = new Set<string>();
+	for (const event of events) {
+		if (/terminal|shell|bash/i.test(event.tool)) {
+			const command =
+				typeof event.args.command === "string" ? event.args.command : "";
+			if (!SHELL_READ_COMMAND.test(command)) continue;
+			for (const path of shellPaths(command)) opened.add(normalizePath(path));
+			continue;
+		}
+		if (/read|open|view/i.test(event.tool)) {
+			const path = readPath(event.args);
+			if (path) opened.add(normalizePath(path));
+		}
+	}
+	return opened;
+}
+
+export function auditFileOpenAdherence(
+	events: readonly ToolEvent[],
+	requiredPaths: readonly string[],
+): AdherenceReport {
+	const required = [
+		...new Set(requiredPaths.map(normalizePath).filter((path) => path !== "")),
+	];
+	const seen = openedPaths(events);
+	const opened: string[] = [];
+	const unopened: string[] = [];
+	for (const path of required) {
+		const hit = [...seen].some((candidate) => satisfies(candidate, path));
+		(hit ? opened : unopened).push(path);
+	}
+	return {
+		required,
+		opened,
+		unopened,
+		adherenceRatio: required.length === 0 ? 1 : opened.length / required.length,
+		ok: unopened.length === 0,
+	};
+}
+
+const ARM_SEGMENT: Record<Arm, RegExp> = {
+	baseline: /^baseline(?:[-_.]?\d+)?$/i,
+	candidate: /^candidate(?:[-_.]?\d+)?$/i,
+	ablation: /^ablation(?:[-_.]?\d+)?$/i,
+	negativeControl: /^negative[-_]?control(?:[-_.]?\d+)?$/i,
+};
+
+const ARM_LABEL: Record<Arm, string> = {
+	baseline: "/baseline/",
+	candidate: "/candidate/",
+	ablation: "/ablation/",
+	negativeControl: "/negative-control/",
+};
+
+export function isArm(value: string): value is Arm {
+	return (ARMS as readonly string[]).includes(value);
+}
+
+export function parseArm(value: string): Arm | undefined {
+	const flat = value.toLowerCase().replace(/[-_]/g, "");
+	return ARMS.find((arm) => arm.toLowerCase() === flat);
+}
+
+export function detectCrossArmContamination(
+	events: readonly ToolEvent[],
+	armSpec: ArmSpec,
+): ContaminationReport {
+	const own = (armSpec.ownRoots ?? []).map(normalizePath);
+	const forbidden = (armSpec.forbiddenRoots ?? []).map((root) => ({
+		root,
+		normal: normalizePath(root),
+	}));
+	const siblings = ARMS.filter((arm) => arm !== armSpec.arm);
+	const violations: ContaminationViolation[] = [];
+	for (const touch of readTouches(events)) {
+		const path = normalizePath(touch.path);
+		const via = touch.shell ? "shell command" : `${touch.tool} call`;
+		const explicit = forbidden.find(
+			(entry) => entry.normal !== "" && underRoot(path, entry.normal),
+		);
+		if (explicit) {
+			violations.push({
+				path: touch.path,
+				tool: touch.tool,
+				eventIndex: touch.eventIndex,
+				matchedForbiddenRoot: explicit.root,
+				detail: `${via} touched ${touch.path}, under forbidden root ${explicit.root}`,
+			});
+			continue;
+		}
+		if (own.some((root) => underRoot(path, root))) continue;
+		const sibling = siblings.find((arm) =>
+			path.split("/").some((segment) => ARM_SEGMENT[arm].test(segment)),
+		);
+		if (sibling) {
+			violations.push({
+				path: touch.path,
+				tool: touch.tool,
+				eventIndex: touch.eventIndex,
+				matchedForbiddenRoot: ARM_LABEL[sibling],
+				detail: `${via} touched ${touch.path}, an artifact of the ${sibling} arm, from the ${armSpec.arm} arm`,
+			});
+		}
+	}
+	return {
+		ok: violations.length === 0,
+		contaminated: violations.length > 0,
+		violations,
+	};
+}
+
+export interface AuditOptions {
+	requiredPaths: string[];
+	strictAdherence: boolean;
+	armSpec?: ArmSpec;
+}
+
+export interface RunAudit {
+	name: string;
+	adherence?: AdherenceReport;
+	contamination?: ContaminationReport;
+}
+
+export interface TranscriptAudit {
+	ok: boolean;
+	runs: RunAudit[];
+}
+
+export function auditEvents(
+	name: string,
+	events: readonly ToolEvent[],
+	options: AuditOptions,
+): RunAudit {
+	const run: RunAudit = { name };
+	if (options.requiredPaths.length > 0) {
+		run.adherence = auditFileOpenAdherence(events, options.requiredPaths);
+	}
+	if (options.armSpec) {
+		run.contamination = detectCrossArmContamination(events, options.armSpec);
+	}
+	return run;
+}
+
+export function auditOk(runs: readonly RunAudit[], strict: boolean): boolean {
+	return runs.every(
+		(run) =>
+			(run.contamination?.ok ?? true) &&
+			(!strict || (run.adherence?.ok ?? true)),
+	);
+}
+
+export interface CliOptions {
+	paths: string[];
+	json: boolean;
+	audit: AuditOptions;
+	auditRequested: boolean;
+}
+
+function splitRequiredFiles(value: string): string[] {
+	const text = value.trim();
+	if (text.startsWith("[")) {
+		const parsed: unknown = JSON.parse(text);
+		if (
+			!Array.isArray(parsed) ||
+			parsed.some((item) => typeof item !== "string")
+		) {
+			throw new Error("--required-files JSON must be an array of strings");
+		}
+		return parsed as string[];
+	}
+	return text
+		.split(",")
+		.map((item) => item.trim())
+		.filter((item) => item !== "");
+}
+
+// Without any audit flag the options are exactly the old ones, so the old CLI is unchanged.
+export function parseCliArgs(args: readonly string[]): CliOptions {
+	const paths: string[] = [];
+	const requiredPaths: string[] = [];
+	const ownRoots: string[] = [];
+	const forbiddenRoots: string[] = [];
+	let json = false;
+	let strictAdherence = false;
+	let arm: Arm | undefined;
+	let auditRequested = false;
+	const value = (flag: string, index: number): string => {
+		const next = args[index + 1];
+		if (next === undefined || next.startsWith("--")) {
+			throw new Error(`${flag} needs a value`);
+		}
+		return next;
+	};
+	for (let index = 0; index < args.length; index += 1) {
+		const arg = args[index] as string;
+		if (arg === "--json") json = true;
+		else if (arg === "--strict-adherence") {
+			strictAdherence = true;
+			auditRequested = true;
+		} else if (arg === "--required-file") {
+			requiredPaths.push(value(arg, index));
+			index += 1;
+			auditRequested = true;
+		} else if (arg === "--required-files") {
+			requiredPaths.push(...splitRequiredFiles(value(arg, index)));
+			index += 1;
+			auditRequested = true;
+		} else if (arg === "--arm") {
+			const name = value(arg, index);
+			arm = parseArm(name);
+			if (!arm) {
+				throw new Error(
+					`--arm must be baseline, candidate, ablation, or negative-control, not ${name}`,
+				);
+			}
+			index += 1;
+			auditRequested = true;
+		} else if (arg === "--own-root") {
+			ownRoots.push(value(arg, index));
+			index += 1;
+		} else if (arg === "--forbidden-root") {
+			forbiddenRoots.push(value(arg, index));
+			index += 1;
+		} else paths.push(arg);
+	}
+	if (!arm && (ownRoots.length > 0 || forbiddenRoots.length > 0)) {
+		throw new Error("--own-root and --forbidden-root need --arm");
+	}
+	if (strictAdherence && requiredPaths.length === 0) {
+		throw new Error(
+			"--strict-adherence needs --required-file or --required-files",
+		);
+	}
+	return {
+		paths,
+		json,
+		auditRequested,
+		audit: {
+			requiredPaths,
+			strictAdherence,
+			armSpec: arm ? { arm, ownRoots, forbiddenRoots } : undefined,
+		},
+	};
+}
+
+export async function transcriptAudit(
+	paths: readonly string[],
+	options: AuditOptions,
+): Promise<TranscriptAudit> {
+	const runs: RunAudit[] = [];
+	for (const path of paths) {
+		const events = toolEvents(JSON.parse(await readFile(path, "utf8")));
+		runs.push(auditEvents(await sessionName(path), events, options));
+	}
+	return { ok: auditOk(runs, options.strictAdherence), runs };
+}
+
+export function formatAudit(audit: TranscriptAudit): string {
+	const lines = ["", "Transcript audit:"];
+	for (const run of audit.runs) {
+		lines.push(`  ${run.name}:`);
+		if (run.adherence) {
+			const report = run.adherence;
+			lines.push(
+				`    required files opened: ${report.opened.length} of ${report.required.length} (ratio ${report.adherenceRatio.toFixed(2)})`,
+				...report.unopened.map((path) => `    unopened: ${path}`),
+			);
+		}
+		if (run.contamination) {
+			const report = run.contamination;
+			lines.push(
+				report.contaminated
+					? `    cross-arm contamination: ${report.violations.length} violation${report.violations.length === 1 ? "" : "s"}`
+					: "    cross-arm contamination: none",
+				...report.violations.map(
+					(violation) =>
+						`    event ${violation.eventIndex} (${violation.tool}): ${violation.path}, matched ${violation.matchedForbiddenRoot}`,
+				),
+			);
+		}
+	}
+	return lines.join("\n");
+}
+
 if (import.meta.main) {
-	const args = process.argv.slice(2);
-	const json = args.includes("--json");
-	const paths = args.filter((arg) => arg !== "--json");
-	if (paths.length === 0) {
+	let cli: CliOptions;
+	try {
+		cli = parseCliArgs(process.argv.slice(2));
+	} catch (error) {
+		console.error(error instanceof Error ? error.message : String(error));
+		process.exit(2);
+	}
+	if (cli.paths.length === 0) {
 		console.error(`usage: ${TRANSCRIPT_COST_USAGE}`);
 		process.exit(2);
 	}
 	try {
-		const summary = await transcriptCost(paths);
-		console.log(
-			json ? JSON.stringify(summary, null, 2) : formatSummary(summary),
-		);
+		const summary = await transcriptCost(cli.paths);
+		if (!cli.auditRequested) {
+			console.log(
+				cli.json ? JSON.stringify(summary, null, 2) : formatSummary(summary),
+			);
+		} else {
+			const audit = await transcriptAudit(cli.paths, cli.audit);
+			console.log(
+				cli.json
+					? JSON.stringify({ ...summary, audit }, null, 2)
+					: formatSummary(summary) + formatAudit(audit),
+			);
+			if (!audit.ok) process.exit(1);
+		}
 	} catch (error) {
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);

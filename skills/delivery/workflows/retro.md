@@ -14,8 +14,8 @@ skill become later tickets or MRs; those targeting it feed approval-gated
 
 ## Inputs
 
-- A work-item key. A ticket key scopes the retro to that ticket. An epic key scopes it
-  to every key in the epic's ledger.
+- A work-item key. A ticket key scopes the retro to that ticket. An epic key
+  scopes it to every key in the epic's ledger.
 
 ## Preconditions
 
@@ -67,8 +67,7 @@ many review rounds, which verdicts were voided, and every terminal stop.
 ### 2. Reconstruct the engineering story
 
 Follow the evidence through commits, diffs, gate results, review findings, and
-operator decisions. Reconstruct the sequence rather than describing only the
-final code:
+operator decisions. Reconstruct the sequence, not only the final code:
 
 1. **The problem.** State the concrete input, required output, constraints, and
    why the obvious solution was not enough.
@@ -87,12 +86,12 @@ Cite code or tests rather than private transcript reasoning.
 
 ### 3. Analyse DSA and system design
 
-Treat this as a compact case study for an engineer learning how to choose a
-model, not as a catalogue of terminology.
+Write a compact case study on how to choose a model, not a terminology
+catalogue.
 
 #### Data structures and algorithms
 
-- Name the actual data representation and the operations that dominate.
+- Name the data representation and the operations that dominate.
 - State the invariant each important structure maintains.
 - Explain why it fits better than the nearest plausible alternative.
 - Give time and space complexity for the important path, including relevant
@@ -109,8 +108,8 @@ model, not as a catalogue of terminology.
   idempotency, failure handling, retries, timeouts, and recovery.
 - Describe compatibility and rollout concerns: old/new versions, contracts,
   migrations, observability, and rollback.
-- Name the chosen trade-off in concrete terms, including what became cheaper
-  and what became more expensive.
+- Name the trade-off concretely: what became cheaper and
+  what became more expensive.
 - Separate current measured limits from hypothetical scale concerns.
 
 ### 4. Write the learning postmortem
@@ -147,8 +146,6 @@ Add numbered attempts supported by evidence. Every claim
 about an attempt or failure links to a commit, diff, test, gate artifact, review
 thread, or decision. Keep excerpts short. End with 2 to 5 questions varying a
 constraint, counterexample, or alternative.
-
-Write directly and chronologically without imitating any named author.
 
 ### 5. Find the corrections
 
@@ -239,7 +236,7 @@ names:
   and nothing else argues against it. Otherwise it suggests hold.
 
 The figures cover the whole run. A single-ticket retro shows the same figures
-and says so when presenting them.
+and says so.
 
 The suggestion is advice. Retro changes no setting, creates no work item for
 it, and adds no checkpoint, in single-step or continuous mode.
@@ -261,13 +258,16 @@ When the host can export the run's session transcripts, also run
 `bun "${FACTORY_ROOT}/scripts/transcript-cost.ts" <transcript.json>...` on
 them. It reads them after the fact, so it costs the run nothing. It reports
 where each session's tool output went: file reads, searches, command and test
-output, re-reads of a file already read, reads of a factory script's source,
-and host tool listings. It counts characters of tool output, not billed
+output, re-reads, reads of a factory script's source, and host tool listings. It counts characters of tool output, not billed
 tokens. When no transcript can be exported, say so and skip it.
+
+Add `--required-file <path>` per skill or reference file the run had to open,
+and `--arm <name> --forbidden-root <path>` per evaluation arm. It lists
+unopened files and cross-arm reads (exit 1). See `reference/eval-hygiene.md`.
 
 Also run `bun "${FACTORY_ROOT}/scripts/cost-review.ts" trends <repoRoot>`. It is
 read-only. It lists the run ledgers under the state root's `runs/` folder,
-oldest first by their Created date, with each run's keys, review rounds, green
+oldest first by Created date, with each run's keys, review rounds, green
 gate repairs, papercuts, and measured tokens and cost per ticket, and the trend
 of each across runs.
 
@@ -290,8 +290,8 @@ Present it in plain words, with no field names:
   rounds, green gate repairs, papercuts, and measured cost per ticket are
   drifting up, down, or flat, as the script prints them, next to the single-run
   token cost. Say a run that recorded no token counts was not measured, and
-  show no token or cost figure for it. Never estimate a token figure. When fewer
-  than two runs can be compared, say a trend needs at least two runs. When the
+  show no token or cost figure for it. Never estimate a token figure. With fewer
+  than two comparable runs, say a trend needs at least two runs. When the
   script lists ledger files it could not read, name each unreadable ledger file
   with its reason and count nothing from it. A trend is evidence only: it is
   never a work item, a candidate, or a saving by itself, and a drift becomes a
@@ -300,9 +300,8 @@ Present it in plain words, with no field names:
 A saving becomes a proposal like any other: it needs a class, the evidence,
 the fix level, and a proof from steps 7 and 8. It may make a step cheaper; it
 may never remove or weaken a gate, a review, a holdout, or a quality check, and
-a cheaper model needs a paired benchmark first. When a script fails, report the
-cost as not reviewed, or the trends as not reviewed, with its message, and carry
-on.
+a cheaper model needs a paired benchmark first. When a script fails, report that
+part as not reviewed, with its message, and carry on.
 
 ### 11a. Sync SOPs and specs
 
