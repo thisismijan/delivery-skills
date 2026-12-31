@@ -325,3 +325,7 @@ hypothesis, checks live primary sources or an isolated scratch-directory spike
 with `[UNVERIFIED]` tags for unmeasured claims, validates a max-6-line
 `SHIP` / `REJECT` / `SPIKE MORE` decision memo via `scripts/project-skills.ts check-memo`,
 and emits any 1-line principle or goal patch as proposal text only.
+
+## Entry — Hillclimb
+
+Optional and operator-invoked only: `/delivery hillclimb <target metric>`. Follow `workflows/hillclimb.md`. It is never part of `/delivery auto`, and no stage starts it. It pins the baseline and fixture against `reference/benchmark-checklist.md`, sets a stop condition, changes one lever at a time, re-measures with 5 or more alternating runs, keeps only verified wins, and locks each kept win with a durable test or eval. Needs no `/delivery init`, work-item provider, or run ledger. Never pushes or merges.

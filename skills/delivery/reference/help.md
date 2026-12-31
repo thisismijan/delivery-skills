@@ -19,6 +19,7 @@ Run in the **target repo** cwd with this delivery pack loaded. This is everythin
 /delivery quick <task>               # fast-track small reversible change (auto-escalates if risky/large)
 /delivery debug <symptom>            # read-only root-cause investigation with ranked hypotheses
 /delivery research <idea>            # read-only empirical check against design-principles and project-goals
+/delivery hillclimb <metric>         # optional: improve one metric one verified lever at a time
 /delivery review <iid> [KEY]         # code review + MR review
 /delivery address <KEY>              # address review comments
 /delivery ship <iid>                 # go/no-go brief with rollback plan
