@@ -1242,6 +1242,7 @@ bun "$FACTORY_ROOT/scripts/worktree-files.ts" propose <repoRoot>
 bun "$FACTORY_ROOT/scripts/worktree-files.ts" confirm <repoRoot> <worktree-files.json>
 bun "$FACTORY_ROOT/scripts/worktree-files.ts" copy <repoRoot> <worktree-path>
 bun "$FACTORY_ROOT/scripts/worktree-close.ts" <worktree-path> [--dry-run]
+bun "$FACTORY_ROOT/scripts/worktree-fleet.ts" <repoRoot> [--apply] [--dispatch <dispatch.json>] [--sessions <sessions.json>] [--base <ref>]
 bun "$FACTORY_ROOT/scripts/worker-watch.ts" <workers-dir> <dispatch.json>
 bun "$FACTORY_ROOT/scripts/idle-recovery.ts" check <repoRoot> <runId> <KEY> <find-result.json> [--worktree <path>] [--dispatch <dispatch.json>]
 bun "$FACTORY_ROOT/scripts/idle-recovery.ts" apply <repoRoot> <runId> <expected-generation> <KEY> <find-result.json> --who <who> --words <words> [--worktree <path>] [--dispatch <dispatch.json>]
@@ -1255,6 +1256,10 @@ places those files in it, and stops that key without writing anything if one
 is missing or already present. `worktree-close.ts` removes a worker's
 worktree only when nothing is uncommitted or untracked and its last commit is
 on a remote branch; otherwise it keeps the folder and says why.
+`worktree-fleet.ts` audits every linked worktree (dry run by default, `--apply`
+to close) and hands only clean, merged worktrees with no active session or
+live worker to `worktree-close.ts`. It is operator-run; the monitor never
+invokes it.
 `worker-watch.ts` reports each dispatched worker as active or idle from its
 journal's last write and exits 3 when any is idle. For an idle worker,
 `idle-reconcile.ts <KEY> <journal.md> <find-result.json> [green-gate.json...]`
