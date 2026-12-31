@@ -18,6 +18,8 @@ export const PROJECT_SKILLS_CHECK_INVOCATION = "scripts/project-skills.ts check"
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const PROJECT_SKILLS_CHECK_MEMO_INVOCATION = "scripts/project-skills.ts check-memo";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
+export const PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION = "scripts/project-skills.ts check-benchmark";
+// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const PROJECT_SKILLS_LOAD_DEFAULT_INVOCATION =
 	"scripts/project-skills.ts load-default <repoRoot> [--default-branch <ref>] [--head <ref>] [--max-bytes <n>]";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
@@ -102,6 +104,46 @@ export interface ResearchMemoValidation {
 	verdict: ResearchVerdict | null;
 	lineCount: number;
 	hasUnverifiedTag: boolean;
+	issues: string[];
+	benchmark?: BenchmarkChecklistValidation;
+}
+
+export const BENCHMARK_QUESTION_IDS = [
+	"limiter",
+	"tuning",
+	"ceiling",
+	"errors",
+	"runs",
+	"e2e",
+	"ran",
+] as const;
+export type BenchmarkQuestionId = (typeof BENCHMARK_QUESTION_IDS)[number];
+
+export const BENCHMARK_CONTEXTS = ["research", "discovery", "verify"] as const;
+export type BenchmarkContext = (typeof BENCHMARK_CONTEXTS)[number];
+
+export const BENCHMARK_FORCED_VERDICTS: Readonly<
+	Record<BenchmarkContext, string>
+> = {
+	research: "SPIKE MORE",
+	discovery: "[UNVERIFIED]",
+	verify: "Inconclusive",
+};
+
+export const BENCHMARK_MIN_RUNS = 5;
+
+export type BenchmarkAnswers = Partial<Record<BenchmarkQuestionId, string>>;
+
+export interface BenchmarkChecklistInput {
+	context: BenchmarkContext;
+	answers: BenchmarkAnswers | string;
+}
+
+export interface BenchmarkChecklistValidation {
+	complete: boolean;
+	context: BenchmarkContext;
+	forcedVerdict: string | null;
+	missing: BenchmarkQuestionId[];
 	issues: string[];
 }
 
@@ -612,7 +654,148 @@ export async function scaffoldProjectSkills(
 	return { ok: true, written, skipped };
 }
 
-export function validateResearchMemo(text: string): ResearchMemoValidation {
+const BENCHMARK_QUESTION_LABELS: Readonly<Record<BenchmarkQuestionId, string>> =
+	{
+		limiter: "limiter: the resource or stage that is the actual bottleneck",
+		tuning: "tuning: baseline and candidate both fairly tuned",
+		ceiling: "ceiling: claimed delta fits hardware and Amdahl limits",
+		errors: "errors: error, timeout, and retry counts",
+		runs: `runs: at least ${BENCHMARK_MIN_RUNS} alternating runs with median and range`,
+		e2e: "e2e: share of end-to-end latency or cost the measured slice is",
+		ran: "ran: proof the workload executed",
+	};
+
+const BENCHMARK_LABEL_PATTERNS: ReadonlyArray<
+	readonly [BenchmarkQuestionId, RegExp]
+> = [
+	["limiter", /^(?:limiter|bottleneck)$/i],
+	["tuning", /^(?:tuning|tuned)$/i],
+	["ceiling", /^(?:ceiling|physical ceiling|amdahl ceiling|physical|amdahl)$/i],
+	["errors", /^(?:errors?|error count)$/i],
+	["runs", /^(?:runs|alternating runs|repeat runs)$/i],
+	["e2e", /^(?:e2e|e2e share|end-to-end share)$/i],
+	["ran", /^(?:work ran|work actually ran|proof of work|ran)$/i],
+];
+
+const BENCHMARK_UNANSWERED =
+	/^(?:[-?.]*|n\/?a|none given|tbd|todo|unknown|unread|unmeasured|not measured|not checked|not run|\[?unverified\]?|\[[^\]]*\])$/i;
+
+function parseBenchmarkAnswers(text: string): BenchmarkAnswers {
+	const answers: BenchmarkAnswers = {};
+	for (const rawLine of text.split(/\r?\n/)) {
+		const line = rawLine
+			.replace(/\*\*|`/g, "")
+			.trim()
+			.replace(/^(?:[-*+]\s+|\d+[.)]\s+)/, "");
+		const match = line.match(/^([A-Za-z0-9 -]{1,40}?)\s*[:=]\s*(.*)$/);
+		if (!match) continue;
+		const label = (match[1] as string).trim();
+		const id = BENCHMARK_LABEL_PATTERNS.find(([, pattern]) =>
+			pattern.test(label),
+		)?.[0];
+		if (id && answers[id] === undefined) answers[id] = (match[2] ?? "").trim();
+	}
+	return answers;
+}
+
+function benchmarkRunCount(answer: string): number | null {
+	const match =
+		answer.match(
+			/\b(\d+)\s*(?:(?:alternating|a\/b|paired)\s+)*(?:runs?|rounds?|trials?)\b/i,
+		) ?? answer.match(/\b(?:runs?|n)\s*[:=]\s*(\d+)\b/i);
+	return match ? Number(match[1]) : null;
+}
+
+function benchmarkRunIssue(answer: string): string | null {
+	const count = benchmarkRunCount(answer);
+	if (count === null || count < BENCHMARK_MIN_RUNS) {
+		return `runs must state at least ${BENCHMARK_MIN_RUNS} alternating runs`;
+	}
+	if (!/\bmedian\b/i.test(answer)) return "runs must report the median";
+	if (!/\brange\b|\bmin\b|\d\s*(?:-|to)\s*\d/i.test(answer)) {
+		return "runs must report the min-max range";
+	}
+	return null;
+}
+
+function benchmarkErrorIssue(answer: string): string | null {
+	return /\d|\b(?:zero|none|no)\b/i.test(answer)
+		? null
+		: "errors must state a count (zero is fine) for errors, timeouts, and retries";
+}
+
+export function validateBenchmarkChecklist(
+	input: BenchmarkChecklistInput,
+): BenchmarkChecklistValidation {
+	const { context } = input;
+	if (!BENCHMARK_CONTEXTS.includes(context)) {
+		throw new Error(
+			`unknown benchmark context '${String(context)}'; expected one of ${BENCHMARK_CONTEXTS.join(", ")}`,
+		);
+	}
+	const answers =
+		typeof input.answers === "string"
+			? parseBenchmarkAnswers(input.answers)
+			: (input.answers ?? {});
+	const missing: BenchmarkQuestionId[] = [];
+	const issues: string[] = [];
+	for (const id of BENCHMARK_QUESTION_IDS) {
+		const raw = answers[id];
+		const answer = typeof raw === "string" ? raw.trim() : "";
+		if (answer.length === 0 || BENCHMARK_UNANSWERED.test(answer)) {
+			missing.push(id);
+			issues.push(`missing benchmark check ${BENCHMARK_QUESTION_LABELS[id]}`);
+			continue;
+		}
+		const issue =
+			id === "runs"
+				? benchmarkRunIssue(answer)
+				: id === "errors"
+					? benchmarkErrorIssue(answer)
+					: null;
+		if (issue) {
+			missing.push(id);
+			issues.push(issue);
+		}
+	}
+	const complete = missing.length === 0;
+	return {
+		complete,
+		context,
+		forcedVerdict: complete ? null : BENCHMARK_FORCED_VERDICTS[context],
+		missing,
+		issues,
+	};
+}
+
+export function validateResearchMemo(
+	text: string,
+	options?: { benchmark?: BenchmarkAnswers | string },
+): ResearchMemoValidation {
+	const base = validateMemoLines(text);
+	if (options?.benchmark === undefined) return base;
+	const benchmark = validateBenchmarkChecklist({
+		context: "research",
+		answers: options.benchmark,
+	});
+	if (benchmark.complete) return { ...base, benchmark };
+	const alreadyForced = base.verdict === "SPIKE MORE";
+	return {
+		...base,
+		valid: alreadyForced ? base.valid : false,
+		verdict: "SPIKE MORE",
+		issues: alreadyForced
+			? base.issues
+			: [
+					...base.issues,
+					`benchmark checklist incomplete; verdict forced to ${BENCHMARK_FORCED_VERDICTS.research}`,
+					...benchmark.issues,
+				],
+		benchmark,
+	};
+}
+
+function validateMemoLines(text: string): ResearchMemoValidation {
 	const lines = text
 		.split(/\r?\n/)
 		.map((line) => line.trim())
@@ -1104,6 +1287,15 @@ function parseDefaultBranchFlags(rest: string[]): {
 	};
 }
 
+async function readRegularFile(path: string, label: string): Promise<string> {
+	const full = resolve(path);
+	const stat = await lstat(full);
+	if (stat.isSymbolicLink() || !stat.isFile()) {
+		throw new Error(`refusing non-regular or symlinked ${label} path: ${path}`);
+	}
+	return readFile(full, "utf8");
+}
+
 export async function runProjectSkillsCli(
 	args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
@@ -1160,7 +1352,7 @@ export async function runProjectSkillsCli(
 				return {
 					exitCode: 2,
 					stdout: "",
-					stderr: `usage: ${PROJECT_SKILLS_CHECK_MEMO_INVOCATION} <memo-path>\n`,
+					stderr: `usage: ${PROJECT_SKILLS_CHECK_MEMO_INVOCATION} <memo-path> [--benchmark <evidence-path>]\n`,
 				};
 			}
 			const full = resolve(memoPath);
@@ -1171,9 +1363,50 @@ export async function runProjectSkillsCli(
 				);
 			}
 			const content = await readFile(full, "utf8");
-			const result = validateResearchMemo(content);
+			const benchmarkIdx = rest.indexOf("--benchmark");
+			let benchmark: string | undefined;
+			if (benchmarkIdx >= 0) {
+				const benchmarkPath = rest[benchmarkIdx + 1];
+				if (!benchmarkPath || benchmarkPath.startsWith("-")) {
+					throw new Error(
+						"--benchmark requires a benchmark evidence file path",
+					);
+				}
+				benchmark = await readRegularFile(benchmarkPath, "benchmark");
+			}
+			const result = validateResearchMemo(
+				content,
+				benchmark === undefined ? undefined : { benchmark },
+			);
 			return {
 				exitCode: result.valid ? 0 : 1,
+				stdout: `${JSON.stringify(result, null, 2)}\n`,
+				stderr: "",
+			};
+		}
+		if (command === "check-benchmark") {
+			const evidencePath = rest.find((arg) => !arg.startsWith("-"));
+			if (!evidencePath) {
+				return {
+					exitCode: 2,
+					stdout: "",
+					stderr: `usage: ${PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION} <evidence-path> [--context research|discovery|verify]\n`,
+				};
+			}
+			const contextIdx = rest.indexOf("--context");
+			const rawContext =
+				contextIdx >= 0 ? rest[contextIdx + 1] : ("research" as const);
+			if (!BENCHMARK_CONTEXTS.includes(rawContext as BenchmarkContext)) {
+				throw new Error(
+					`--context must be one of: ${BENCHMARK_CONTEXTS.join(", ")}`,
+				);
+			}
+			const result = validateBenchmarkChecklist({
+				context: rawContext as BenchmarkContext,
+				answers: await readRegularFile(evidencePath, "benchmark"),
+			});
+			return {
+				exitCode: result.complete ? 0 : 1,
 				stdout: `${JSON.stringify(result, null, 2)}\n`,
 				stderr: "",
 			};
@@ -1210,7 +1443,8 @@ export async function runProjectSkillsCli(
 				`usage: ${PROJECT_SKILLS_DISCOVER_INVOCATION} [repo-root]`,
 				`       ${PROJECT_SKILLS_SCAFFOLD_INVOCATION} [repo-root] --confirm [--skills <list>] [--force]`,
 				`       ${PROJECT_SKILLS_CHECK_INVOCATION} [repo-root]`,
-				`       ${PROJECT_SKILLS_CHECK_MEMO_INVOCATION} <memo-path>`,
+				`       ${PROJECT_SKILLS_CHECK_MEMO_INVOCATION} <memo-path> [--benchmark <evidence-path>]`,
+				`       ${PROJECT_SKILLS_CHECK_BENCHMARK_INVOCATION} <evidence-path> [--context research|discovery|verify]`,
 				`       ${PROJECT_SKILLS_LOAD_DEFAULT_INVOCATION}`,
 				`       ${PROJECT_SKILLS_FORMAT_DEFAULT_INVOCATION}`,
 			].join("\n")}\n`,

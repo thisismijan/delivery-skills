@@ -41,8 +41,7 @@ Create `.delivery/runs/<ledger-id>-discovery/`. Run one read-only subagent per
 source, in parallel. Each searches by the idea's domain terms, not just its
 wording, and writes a named evidence file (`code.md`, `tracker.md`,
 `confluence.md`, `openspec.md`, or `adrs.md`). A
-search that finds nothing is reported as a finding: "searched <where> for
-<terms>, found nothing".
+search that finds nothing is reported as a finding.
 
 | Source | Look for |
 |--------|----------|
@@ -72,7 +71,7 @@ then the withheld recommendation after they answer.
 - Never ask for a fact you can look up. Look it up.
 - A question you could answer by running something is not the operator's to
   answer. Write a throwaway probe in a scratch directory outside the repo, run
-  it, and report the result. Probes are never committed or pushed.
+  it, and report the result.
 - Cover, in whatever order the conversation needs: who it is for, the outcome
   they need, why now, the success signal, constraints, and what is out of scope.
 
@@ -119,7 +118,7 @@ map; the ledger says where it got to.
 
 ### 5a. Check external build readiness
 
-Check that the chosen direction can start. Look up what you can in the repo,
+Look up what you can in the repo,
 tracker, and docs. Ask the operator only for what they alone know. Do not probe
 an external system from discovery. Record each item as ready, a gap, or
 unknown.
@@ -143,8 +142,8 @@ risk, with the operator's words.
 
 Save it as `.delivery/runs/<ledger-id>-discovery/one-pager.md` and link the
 directory from the ledger header's `Discovery:` line. Later sessions may reuse
-these files as hints after verifying referenced paths; they are never proof that
-the live code or ticket is unchanged.
+these files as hints after verifying referenced paths, never as proof the
+live code or ticket is unchanged.
 
 ```markdown
 # <destination>
@@ -157,6 +156,8 @@ the live code or ticket is unchanged.
 ## Baseline
 <current volume, cycle time, error rate, or quality measure — or "gap: <what is
 missing and who can supply it>">
+A measured baseline answers all seven questions in
+`reference/benchmark-checklist.md`; any missing one is `[UNVERIFIED]`.
 ## Direction
 <chosen direction and why the others lost>
 ## Not doing, and why

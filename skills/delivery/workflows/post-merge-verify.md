@@ -43,28 +43,28 @@ or changes a flag.
 
 If the target repo has a verification skill (`verify-<app>` in its skills directory),
 use it to exercise every feature the change touched against the environment.
-Capture its evidence.
+Capture evidence.
 
 If it has none:
 
 1. Take the acceptance criteria from the OpenSpec change, or the ticket if
    there is no change.
 2. Exercise each one through the interfaces the environment exposes: API calls,
-   UI steps, or CLI commands. Read-only where possible. Any step that writes to
-   the environment needs the operator's go-ahead first.
+   UI steps, or CLI commands. Read-only where possible; a write needs the operator's go-ahead.
 3. Recommend creating a verification skill for this repo, so the next verify
    does not start from scratch.
 
 ### 2. Check the watch list
 
 For each row in the readiness brief's watch list, check the signal at the end
-of the watch window and compare it with the same signal before the deploy. Use
-whatever observability tools are connected. Carry the readiness brief's
-`Baseline` for that row, which is the discovery or readiness baseline, into the
+of the watch window and compare it with the same signal before the deploy. Carry the readiness brief's `Baseline` for that
+row, the discovery or readiness baseline, into the
 `Before` column of the Signals table. When the brief gives "pre-deploy baseline
 to record before rollout" and nothing was recorded, read the signal's history if
 you can; otherwise the `Before` cell says unread. A signal you cannot read is
-recorded as unread, never as fine or healthy.
+recorded as unread, never as fine or healthy. Each measured row answers the
+seven questions in `reference/benchmark-checklist.md`; a missing one forces
+`Inconclusive`.
 
 When `observability.signals` is available, run
 `bun "${FACTORY_ROOT}/scripts/observability-provider.ts" compare <input.json>`
@@ -82,7 +82,7 @@ verification open and never counts as healthy.
 Use this only when the readiness brief or the operator names a high-risk or
 non-deterministic behaviour that was dark launched: the new behaviour runs
 alongside live processing on the same inputs, and its results are recorded but
-never used. Skip it for ordinary changes.
+never used.
 
 1. Confirm the dark launch is running and that live behaviour is unchanged by
    it. The stage never acts on dark-launch outputs: no user sees them and no

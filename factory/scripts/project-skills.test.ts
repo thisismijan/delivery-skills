@@ -10,6 +10,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	BENCHMARK_CONTEXTS,
+	BENCHMARK_FORCED_VERDICTS,
+	BENCHMARK_QUESTION_IDS,
+	type BenchmarkContext,
+	type BenchmarkQuestionId,
 	PROJECT_SKILL_NAMES,
 	checkProjectSkills,
 	discoverProjectSkills,
@@ -23,6 +28,7 @@ import {
 	renderProjectSkillTemplate,
 	runProjectSkillsCli,
 	scaffoldProjectSkills,
+	validateBenchmarkChecklist,
 	validateResearchMemo,
 } from "./project-skills";
 import { skillMetadataIssues } from "./skill-metadata";
@@ -337,6 +343,243 @@ describe("research decision memo validation", () => {
 	});
 });
 
+const FULL_BENCHMARK: Record<BenchmarkQuestionId, string> = {
+	limiter: "JSON parsing on one core, 98% CPU in an unreported profile run",
+	tuning: "both sides release build, same pool size, same warm cache",
+	ceiling: "saves 12% of a 40% slice, under the 66% Amdahl bound",
+	errors: "0 errors, 0 timeouts, 0 retries",
+	runs: "7 alternating runs, median 33 ms, range 32-35 ms",
+	e2e: "slice is 40% of end-to-end request latency",
+	ran: "60000 rows written, verified by count query",
+};
+
+const BENCHMARK_LABELS: Record<BenchmarkQuestionId, string> = {
+	limiter: "Limiter",
+	tuning: "Tuning",
+	ceiling: "Ceiling",
+	errors: "Errors",
+	runs: "Runs",
+	e2e: "E2E",
+	ran: "Ran",
+};
+
+function benchmarkBlock(
+	omit?: BenchmarkQuestionId,
+	override: Partial<Record<BenchmarkQuestionId, string>> = {},
+): string {
+	return BENCHMARK_QUESTION_IDS.filter((id) => id !== omit)
+		.map(
+			(id) => `${BENCHMARK_LABELS[id]}: ${override[id] ?? FULL_BENCHMARK[id]}`,
+		)
+		.join("\n");
+}
+
+const BENCHMARK_MEMO = [
+	"SHIP: p50 down 41 ms to 33 ms on the real fixture.",
+	"Principle fit: honors Simplicity and the latency goal.",
+	"Measured delta: -19% versus baseline.",
+	"Risk/cost: one extra cache path.",
+].join("\n");
+
+describe("benchmark checklist validation", () => {
+	test("forced verdicts are SPIKE MORE, [UNVERIFIED], and Inconclusive", () => {
+		expect(BENCHMARK_FORCED_VERDICTS).toEqual({
+			research: "SPIKE MORE",
+			discovery: "[UNVERIFIED]",
+			verify: "Inconclusive",
+		});
+		expect(BENCHMARK_QUESTION_IDS).toHaveLength(7);
+	});
+
+	for (const context of BENCHMARK_CONTEXTS) {
+		test(`complete evidence passes in the ${context} context (text and structured)`, () => {
+			for (const answers of [benchmarkBlock(), FULL_BENCHMARK]) {
+				const result = validateBenchmarkChecklist({ context, answers });
+				expect(result).toEqual({
+					complete: true,
+					context,
+					forcedVerdict: null,
+					missing: [],
+					issues: [],
+				});
+			}
+		});
+
+		for (const id of BENCHMARK_QUESTION_IDS) {
+			test(`${context}: missing ${id} forces ${BENCHMARK_FORCED_VERDICTS[context]}`, () => {
+				const fromText = validateBenchmarkChecklist({
+					context,
+					answers: benchmarkBlock(id),
+				});
+				const { [id]: _dropped, ...rest } = FULL_BENCHMARK;
+				const fromObject = validateBenchmarkChecklist({
+					context,
+					answers: rest,
+				});
+				for (const result of [fromText, fromObject]) {
+					expect(result.complete).toBe(false);
+					expect(result.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+					expect(result.missing).toEqual([id]);
+					expect(result.issues).toHaveLength(1);
+				}
+			});
+		}
+	}
+
+	test("empty and placeholder answers count as missing", () => {
+		for (const placeholder of [
+			"",
+			"   ",
+			"TBD",
+			"n/a",
+			"unknown",
+			"[UNVERIFIED]",
+			"-",
+			"unmeasured",
+		]) {
+			const result = validateBenchmarkChecklist({
+				context: "discovery",
+				answers: benchmarkBlock(undefined, { limiter: placeholder }),
+			});
+			expect(result.complete).toBe(false);
+			expect(result.missing).toEqual(["limiter"]);
+			expect(result.forcedVerdict).toBe("[UNVERIFIED]");
+		}
+	});
+
+	test("an empty input misses all seven questions", () => {
+		for (const context of BENCHMARK_CONTEXTS) {
+			const result = validateBenchmarkChecklist({ context, answers: "" });
+			expect(result.missing).toEqual([...BENCHMARK_QUESTION_IDS]);
+			expect(result.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+		}
+	});
+
+	test("fewer than 5 runs, no median, or no range fails the runs question", () => {
+		for (const runs of [
+			"3 alternating runs, median 33 ms, range 32-35 ms",
+			"7 alternating runs, range 32-35 ms",
+			"7 alternating runs, median 33 ms",
+			"alternating runs, median 33 ms, range 32-35 ms",
+		]) {
+			const result = validateBenchmarkChecklist({
+				context: "verify",
+				answers: benchmarkBlock(undefined, { runs }),
+			});
+			expect(result.missing).toEqual(["runs"]);
+			expect(result.forcedVerdict).toBe("Inconclusive");
+		}
+		expect(
+			validateBenchmarkChecklist({
+				context: "verify",
+				answers: benchmarkBlock(undefined, {
+					runs: "5 alternating runs, median 10 s, min 9 s max 12 s",
+				}),
+			}).complete,
+		).toBe(true);
+	});
+
+	test("an error answer without a count fails the errors question", () => {
+		const result = validateBenchmarkChecklist({
+			context: "research",
+			answers: benchmarkBlock(undefined, { errors: "looked fine" }),
+		});
+		expect(result.missing).toEqual(["errors"]);
+		expect(
+			validateBenchmarkChecklist({
+				context: "research",
+				answers: benchmarkBlock(undefined, { errors: "zero" }),
+			}).complete,
+		).toBe(true);
+	});
+
+	test("accepts list, numbered, and bold label styles and label aliases", () => {
+		const styled = [
+			"1. **Limiter:** disk I/O wait",
+			"- Tuning: both tuned",
+			"* `Ceiling`: under Amdahl bound of 25%",
+			"4) Error count: 0 errors",
+			"Runs: 6 alternating runs, median 2 s, range 1.9 to 2.2 s",
+			"End-to-end share: 30% of request",
+			"Work ran: 1000 requests reached the server",
+		].join("\n");
+		expect(
+			validateBenchmarkChecklist({ context: "research", answers: styled })
+				.complete,
+		).toBe(true);
+	});
+
+	test("rejects an unknown context", () => {
+		expect(() =>
+			validateBenchmarkChecklist({
+				context: "ship" as BenchmarkContext,
+				answers: benchmarkBlock(),
+			}),
+		).toThrow(/unknown benchmark context/);
+	});
+});
+
+describe("research memo with benchmark checklist", () => {
+	test("without a benchmark the result shape is unchanged", () => {
+		const result = validateResearchMemo(BENCHMARK_MEMO);
+		expect(result.valid).toBe(true);
+		expect("benchmark" in result).toBe(false);
+		expect(result.lineCount).toBe(4);
+	});
+
+	test("a complete benchmark keeps the memo valid and the verdict", () => {
+		const result = validateResearchMemo(BENCHMARK_MEMO, {
+			benchmark: benchmarkBlock(),
+		});
+		expect(result.valid).toBe(true);
+		expect(result.verdict).toBe("SHIP");
+		expect(result.lineCount).toBe(4);
+		expect(result.benchmark?.complete).toBe(true);
+	});
+
+	for (const id of BENCHMARK_QUESTION_IDS) {
+		test(`a benchmark missing ${id} forces SPIKE MORE on a SHIP memo`, () => {
+			const result = validateResearchMemo(BENCHMARK_MEMO, {
+				benchmark: benchmarkBlock(id),
+			});
+			expect(result.valid).toBe(false);
+			expect(result.verdict).toBe("SPIKE MORE");
+			expect(result.benchmark?.missing).toEqual([id]);
+			expect(result.issues.join(" ")).toContain("forced to SPIKE MORE");
+		});
+	}
+
+	test("a REJECT memo is also forced to SPIKE MORE by an incomplete benchmark", () => {
+		const reject = BENCHMARK_MEMO.replace("SHIP", "REJECT");
+		const result = validateResearchMemo(reject, { benchmark: "" });
+		expect(result.valid).toBe(false);
+		expect(result.verdict).toBe("SPIKE MORE");
+	});
+
+	test("a SPIKE MORE memo stays valid with an incomplete benchmark", () => {
+		const spike = BENCHMARK_MEMO.replace("SHIP", "SPIKE MORE");
+		const result = validateResearchMemo(spike, {
+			benchmark: benchmarkBlock("ran"),
+		});
+		expect(result.valid).toBe(true);
+		expect(result.verdict).toBe("SPIKE MORE");
+		expect(result.benchmark?.missing).toEqual(["ran"]);
+	});
+
+	test("the 6-line memo cap still applies with a benchmark", () => {
+		const tooLong = Array.from({ length: 7 }, (_, i) => `Line ${i + 1}`).join(
+			"\n",
+		);
+		const result = validateResearchMemo(tooLong, {
+			benchmark: benchmarkBlock(),
+		});
+		expect(result.valid).toBe(false);
+		expect(result.issues).toContain(
+			"decision memo has 7 non-empty lines; maximum allowed is 6",
+		);
+	});
+});
+
 describe("CLI interface", () => {
 	test("runs discover, scaffold, check, and check-memo end to end", async () => {
 		await withTempDir(async (root) => {
@@ -374,6 +617,102 @@ describe("CLI interface", () => {
 			const memoCheck = await runProjectSkillsCli(["check-memo", memoPath]);
 			expect(memoCheck.exitCode).toBe(0);
 			expect(JSON.parse(memoCheck.stdout).verdict).toBe("REJECT");
+		});
+	});
+
+	test("check-benchmark exits 0 for complete evidence and 1 with the forced verdict otherwise", async () => {
+		await withTempDir(async (root) => {
+			const full = join(root, "full.md");
+			await writeFile(full, benchmarkBlock(), "utf8");
+			const partial = join(root, "partial.md");
+			await writeFile(partial, benchmarkBlock("e2e"), "utf8");
+
+			for (const context of BENCHMARK_CONTEXTS) {
+				const ok = await runProjectSkillsCli([
+					"check-benchmark",
+					full,
+					"--context",
+					context,
+				]);
+				expect(ok.exitCode).toBe(0);
+				expect(JSON.parse(ok.stdout).complete).toBe(true);
+
+				const bad = await runProjectSkillsCli([
+					"check-benchmark",
+					partial,
+					"--context",
+					context,
+				]);
+				expect(bad.exitCode).toBe(1);
+				const parsed = JSON.parse(bad.stdout);
+				expect(parsed.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+				expect(parsed.missing).toEqual(["e2e"]);
+			}
+
+			const defaulted = await runProjectSkillsCli(["check-benchmark", partial]);
+			expect(JSON.parse(defaulted.stdout).forcedVerdict).toBe("SPIKE MORE");
+		});
+	});
+
+	test("check-benchmark rejects missing path, bad context, and symlinks", async () => {
+		await withTempDir(async (root) => {
+			expect((await runProjectSkillsCli(["check-benchmark"])).exitCode).toBe(2);
+			const file = join(root, "b.md");
+			await writeFile(file, benchmarkBlock(), "utf8");
+			const badContext = await runProjectSkillsCli([
+				"check-benchmark",
+				file,
+				"--context",
+				"ship",
+			]);
+			expect(badContext.exitCode).toBe(1);
+			expect(badContext.stderr).toContain("--context must be one of");
+			const link = join(root, "link.md");
+			await symlink(file, link);
+			const linked = await runProjectSkillsCli(["check-benchmark", link]);
+			expect(linked.exitCode).toBe(1);
+			expect(linked.stderr).toContain("symlinked");
+		});
+	});
+
+	test("check-memo --benchmark forces SPIKE MORE on incomplete evidence and keeps plain check-memo unchanged", async () => {
+		await withTempDir(async (root) => {
+			const memo = join(root, "memo.md");
+			await writeFile(memo, BENCHMARK_MEMO, "utf8");
+			const full = join(root, "full.md");
+			await writeFile(full, benchmarkBlock(), "utf8");
+			const partial = join(root, "partial.md");
+			await writeFile(partial, benchmarkBlock("limiter"), "utf8");
+
+			const plain = await runProjectSkillsCli(["check-memo", memo]);
+			expect(plain.exitCode).toBe(0);
+			expect(JSON.parse(plain.stdout).verdict).toBe("SHIP");
+
+			const complete = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+				full,
+			]);
+			expect(complete.exitCode).toBe(0);
+			expect(JSON.parse(complete.stdout).verdict).toBe("SHIP");
+
+			const incomplete = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+				partial,
+			]);
+			expect(incomplete.exitCode).toBe(1);
+			expect(JSON.parse(incomplete.stdout).verdict).toBe("SPIKE MORE");
+
+			const noPath = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+			]);
+			expect(noPath.exitCode).toBe(1);
+			expect(noPath.stderr).toContain("--benchmark requires");
 		});
 	});
 

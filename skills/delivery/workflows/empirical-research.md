@@ -1,6 +1,6 @@
 # Workflow: empirical-research
 
-Read-only pre-commitment research loop that checks a new ask, feature idea, or technical proposal against the repository's standing `/design-principles`, `/project-goals`, and installed skills using live primary sources and isolated empirical tests. Requires no `mutation.guard`, no `.delivery/work-items.json`, and no `/delivery init`. Never edits tracked source files, commits, or mutates tracker/forge state during research.
+Read-only pre-commitment research loop that checks a new ask, feature idea, or technical proposal against the repository's standing `/design-principles`, `/project-goals`, and installed skills using live primary sources and isolated empirical tests. Requires no `mutation.guard`, no `.delivery/work-items.json`, and no `/delivery init`.
 
 ## Trigger
 
@@ -8,9 +8,9 @@ Read-only pre-commitment research loop that checks a new ask, feature idea, or t
 
 ## Hard rules
 
-- **Read-only until explicit handoff.** Inspect standing skills, code, primary sources, and isolated scratch-directory spikes only. Never edit tracked repository files, commit, push, or start `/delivery discover`, `/delivery groom`, or `/delivery quick` automatically.
-- **Ground against standing skills first.** Read `.agents/skills/design-principles/SKILL.md`, `.agents/skills/project-goals/SKILL.md`, and installed repo skills before brainstorming. Flag any conflict with a non-negotiable invariant, explicit non-goal, or existing skill immediately.
-- **Zero training-data guesses.** Verify docs, APIs, prices, and libraries against live primary sources with exact URLs and dates checked. Mark any claim not directly measured or reproduced as `[UNVERIFIED]`.
+- **Read-only until explicit handoff.** Inspect standing skills, code, primary sources, and scratch-directory spikes only; never start `/delivery discover`, `/delivery groom`, or `/delivery quick` automatically.
+- **Ground against standing skills first.** Read `.agents/skills/design-principles/SKILL.md`, `.agents/skills/project-goals/SKILL.md`, and installed repo skills before brainstorming.
+- **Zero training-data guesses.** Verify claims against live primary sources; mark anything not measured or reproduced `[UNVERIFIED]`.
 - **Max 6-line decision memo.** End with a validated memo leading with `SHIP`, `REJECT`, or `SPIKE MORE`.
 
 ## Steps
@@ -29,11 +29,11 @@ Verify: both the target metric delta and the explicit disproof condition are sta
 
 ### 3. Run the empirical check
 
-Verify external docs, APIs, prices, and library behavior against live primary sources, recording the exact URL and date checked for each. When a question can be answered by running code against real repository data, run a tiny isolated spike, A/B eval, or benchmark in a scratch directory outside the repository (never committed or pushed) and record raw outputs. Mark anything not directly measured or reproduced as `[UNVERIFIED]`; never extrapolate guesses into facts. Verify: every claim cites a primary source with date, raw spike output, or an explicit `[UNVERIFIED]` tag.
+Verify external docs, APIs, prices, and library behavior against live primary sources, recording the exact URL and date checked for each. When a question can be answered by running code against real repository data, run a tiny isolated spike, A/B eval, or benchmark in a scratch directory outside the repository (never committed or pushed) and record raw outputs. Mark anything not directly measured or reproduced as `[UNVERIFIED]`. Any benchmark number must answer all seven questions in `reference/benchmark-checklist.md`; a missing answer forces `SPIKE MORE`. Verify: every claim cites a dated primary source, raw spike output, or `[UNVERIFIED]`, and each benchmark has all seven answers.
 
 ### 4. Emit and validate the decision memo
 
-Write a concise decision memo (at most 6 non-empty lines) to `.review/research-<slug>/memo.md` (when `.review/` is gitignored; otherwise present it inline) and validate it with `bun "${FACTORY_ROOT}/scripts/project-skills.ts" check-memo "<memo-path>"`. Lead line 1 with the verdict (`SHIP`, `REJECT`, or `SPIKE MORE`), followed by principle and goal fit, measured delta versus baseline (or `[UNVERIFIED]`), and hidden risk or cost. Verify: `project-skills.ts check-memo` exits `0` with at most 6 non-empty lines and a valid verdict.
+Write a concise decision memo (at most 6 non-empty lines) to `.review/research-<slug>/memo.md` (when `.review/` is gitignored; otherwise present it inline) and validate it with `bun "${FACTORY_ROOT}/scripts/project-skills.ts" check-memo "<memo-path>"` (add `--benchmark <evidence-path>` if benchmarked). Lead line 1 with the verdict (`SHIP`, `REJECT`, or `SPIKE MORE`), followed by principle and goal fit, measured delta versus baseline (or `[UNVERIFIED]`), and hidden risk or cost. Verify: `project-skills.ts check-memo` exits `0` with at most 6 non-empty lines and a valid verdict.
 
 ### 5. Close the self-improving loop and offer handoff
 
@@ -51,6 +51,7 @@ Verify: zero tracked repository files were modified (`git status --short`) and a
 | Standing skills are missing or uncalibrated | Record the gap, run the empirical check against the repo's tests/docs, mark principle/goal alignment `[UNVERIFIED]` where unknown, and offer `/delivery init` with `--scaffold-project-skills --confirm-project-skills` |
 | Standing skill is invalid or symlinked | Fail closed on the invalid skill (`project-skills.ts discover` reports the exact path and issue) and stop without trusting its contents |
 | Primary source is unreachable or spike cannot run | Mark the affected claim `[UNVERIFIED]`, default verdict to `SPIKE MORE`, and name the exact access or fixture needed |
+| A benchmark misses any of the 7 checklist answers | Force `SPIKE MORE`, name the missing check, and re-run `check-memo --benchmark` after measuring it |
 | Decision memo exceeds 6 lines or fails `check-memo` | Tighten the memo to at most 6 non-empty lines with verdict, principle fit, measured delta, and risk/cost, then re-run `project-skills.ts check-memo` |
 
 ## Never
