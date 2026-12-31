@@ -4,13 +4,19 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	CONFIDENCE_RUNGS,
+	GREP_BLIND_SPOTS,
 	NEEDS_VALIDATION_ACK_PHRASE,
 	NEEDS_VALIDATION_CHECK_INVOCATION,
 	NEEDS_VALIDATION_HEADING,
+	checkNeedsValidation,
+	classifyBlastRadiusClaim,
+	formatNeedsValidationItems,
 	needsValidationAcknowledgements,
 	needsValidationId,
 	parseClosedNeedsValidation,
 	parseNeedsValidationItems,
+	routeUnprovenClaimsToNeedsValidation,
 	splitNeedsValidation,
 } from "./needs-validation";
 import { openNeedsValidation } from "./readiness-decision";
@@ -1635,5 +1641,605 @@ describe("the command and the heading", () => {
 	test("the heading and the acknowledgement phrase are the ones the format uses", () => {
 		expect(NEEDS_VALIDATION_HEADING).toBe("### Needs validation");
 		expect(NEEDS_VALIDATION_ACK_PHRASE).toBe("acknowledged needs-validation");
+	});
+});
+
+const ALL_BLIND_SPOT_KEYS = GREP_BLIND_SPOTS.map((spot) => spot.key);
+const SAFE_FACT = "the cache call only drops entries that are already dead";
+const RUNG_LABELS = [
+	"asserted",
+	"grep-static",
+	"unit-tested",
+	"integration-tested",
+	"reproduced-live",
+];
+
+function withRungLine(e: Entry, line: string): string {
+	return `${entry(1, e)}\n   ${line}`;
+}
+
+describe("the confidence ladder constants", () => {
+	test("the five rungs carry the agreed labels in order", () => {
+		expect(CONFIDENCE_RUNGS).toEqual({
+			1: "asserted",
+			2: "grep-static",
+			3: "unit-tested",
+			4: "integration-tested",
+			5: "reproduced-live",
+		});
+		expect(Object.values(CONFIDENCE_RUNGS)).toEqual(RUNG_LABELS);
+	});
+
+	test("the grep blind spots cover the seven places a search cannot see", () => {
+		expect(ALL_BLIND_SPOT_KEYS).toEqual([
+			"dynamic-dispatch",
+			"reflection",
+			"string-keyed-registry",
+			"config-route-table",
+			"serialization-contract",
+			"sql-migration",
+			"external-caller",
+		]);
+		for (const spot of GREP_BLIND_SPOTS) {
+			expect(spot.label).not.toMatch(/[—–]/);
+		}
+	});
+});
+
+describe("classifyBlastRadiusClaim", () => {
+	const base = { path: "src/cache.ts", claim: SAFE_FACT };
+
+	test.each([1, 2] as const)(
+		"rung %i routes to needs-validation with no severity",
+		(rung) => {
+			const verdict = classifyBlastRadiusClaim({
+				...base,
+				rung,
+				grepBlindSpotsChecked: true,
+				evidence: "src/cache.ts:12",
+			});
+			expect(verdict.needsValidation).toBe(true);
+			expect(verdict.citation).toBeNull();
+			expect(verdict.item).not.toBeNull();
+			expect(verdict.item?.confidenceRung).toBe(rung);
+			expect(verdict.item?.title).toContain(CONFIDENCE_RUNGS[rung]);
+			expect(verdict.item?.missingFact).toBe(SAFE_FACT);
+			expect(JSON.stringify(verdict.item)).not.toMatch(
+				/severity|\[(?:critical|high|medium|low)\]/i,
+			);
+		},
+	);
+
+	test.each([3, 4, 5] as const)(
+		"rung %i with checked blind spots and evidence is verified and cites both",
+		(rung) => {
+			const verdict = classifyBlastRadiusClaim({
+				...base,
+				rung,
+				grepBlindSpotsChecked: true,
+				evidence: "cache.test.ts evicts only expired keys",
+			});
+			expect(verdict.needsValidation).toBe(false);
+			expect(verdict.item).toBeNull();
+			expect(verdict.uncheckedBlindSpots).toEqual([]);
+			expect(verdict.citation).toContain(`Confidence rung: ${rung}`);
+			expect(verdict.citation).toContain(CONFIDENCE_RUNGS[rung]);
+			expect(verdict.citation).toContain("evicts only expired keys");
+		},
+	);
+
+	test.each([3, 4, 5] as const)(
+		"an unchecked blind spot forces rung %i into needs-validation",
+		(rung) => {
+			const verdict = classifyBlastRadiusClaim({
+				...base,
+				rung,
+				evidence: "cache.test.ts evicts only expired keys",
+				grepBlindSpotsChecked: ALL_BLIND_SPOT_KEYS.filter(
+					(key) => key !== "string-keyed-registry",
+				),
+			});
+			expect(verdict.needsValidation).toBe(true);
+			expect(verdict.uncheckedBlindSpots).toEqual(["string-keyed-registry"]);
+			expect(verdict.item?.title).toContain("unchecked grep blind spots");
+			expect(verdict.item?.title).toContain("string-keyed registries");
+			expect(verdict.item?.confidenceRung).toBe(rung);
+		},
+	);
+
+	test("blind spots that are absent or false count as unchecked", () => {
+		for (const grepBlindSpotsChecked of [undefined, false, []] as const) {
+			const verdict = classifyBlastRadiusClaim({
+				...base,
+				rung: 4,
+				evidence: "integration run",
+				...(grepBlindSpotsChecked === undefined
+					? {}
+					: { grepBlindSpotsChecked }),
+			});
+			expect(verdict.needsValidation).toBe(true);
+			expect(verdict.uncheckedBlindSpots).toEqual(ALL_BLIND_SPOT_KEYS);
+		}
+	});
+
+	test("rung 3 to 5 with no evidence fails closed", () => {
+		for (const evidence of [undefined, "", "   "]) {
+			const verdict = classifyBlastRadiusClaim({
+				...base,
+				rung: 5,
+				grepBlindSpotsChecked: true,
+				...(evidence === undefined ? {} : { evidence }),
+			});
+			expect(verdict.needsValidation).toBe(true);
+			expect(verdict.item?.title).toContain("cites no evidence");
+		}
+	});
+
+	test("a rung that is not 1 to 5 is read as asserted", () => {
+		const verdict = classifyBlastRadiusClaim({
+			...base,
+			rung: 9 as unknown as 5,
+			grepBlindSpotsChecked: true,
+			evidence: "trust me",
+		});
+		expect(verdict.needsValidation).toBe(true);
+		expect(verdict.rung).toBe(1);
+		expect(verdict.rungLabel).toBe("asserted");
+	});
+
+	test("the item id is the id of the path and the safety fact, whatever the rung", () => {
+		const expected = needsValidationId("src/cache.ts", SAFE_FACT);
+		for (const rung of [1, 2, 3] as const) {
+			const verdict = classifyBlastRadiusClaim({ ...base, rung });
+			expect(verdict.item?.id).toBe(expected);
+		}
+		const withBlindSpot = classifyBlastRadiusClaim({
+			...base,
+			rung: 4,
+			evidence: "integration run",
+		});
+		expect(withBlindSpot.item?.id).toBe(expected);
+	});
+
+	test("an owner check is kept, and the default is read-only", () => {
+		const given = classifyBlastRadiusClaim({
+			...base,
+			rung: 1,
+			ownerCheck: "read the eviction policy in the cache owner's runbook",
+		});
+		expect(given.item?.ownerCheck).toBe(
+			"read the eviction policy in the cache owner's runbook",
+		);
+		const fallback = classifyBlastRadiusClaim({ ...base, rung: 1 });
+		expect(fallback.item?.ownerCheck).toMatch(/do not run anything/);
+		expect(fallback.item?.ownerCheck).toMatch(/do not .*probe a live/);
+		expect(fallback.item?.ownerCheck).not.toMatch(/[—–]/);
+	});
+
+	test("a claim with no path or no safety fact is refused", () => {
+		expect(() =>
+			classifyBlastRadiusClaim({ path: " ", claim: SAFE_FACT, rung: 1 }),
+		).toThrow(/needs a path and a safety fact/);
+		expect(() =>
+			classifyBlastRadiusClaim({ path: "src/a.ts", claim: "", rung: 1 }),
+		).toThrow(/needs a path and a safety fact/);
+	});
+});
+
+describe("routeUnprovenClaimsToNeedsValidation", () => {
+	const claims = [
+		{ path: "src/a.ts", claim: "fact a", rung: 1 as const },
+		{ path: "src/b.ts", claim: "fact b", rung: 2 as const },
+		{
+			path: "src/c.ts",
+			claim: "fact c",
+			rung: 3 as const,
+			grepBlindSpotsChecked: true,
+			evidence: "c.test.ts",
+		},
+		{
+			path: "src/d.ts",
+			claim: "fact d",
+			rung: 5 as const,
+			grepBlindSpotsChecked: false,
+			evidence: "observed in the running app",
+		},
+		{
+			path: "src/e.ts",
+			claim: "fact e",
+			rung: 4 as const,
+			grepBlindSpotsChecked: true,
+			evidence: "integration suite",
+		},
+	];
+
+	test("only unproven claims become items, and proven ones are cited", () => {
+		const routed = routeUnprovenClaimsToNeedsValidation(claims);
+		expect(routed.items.map((item) => item.path)).toEqual([
+			"src/a.ts",
+			"src/b.ts",
+			"src/d.ts",
+		]);
+		expect(routed.verified.map((verdict) => verdict.path)).toEqual([
+			"src/c.ts",
+			"src/e.ts",
+		]);
+		expect(routed.verdicts).toHaveLength(5);
+		for (const verdict of routed.verified) {
+			expect(verdict.needsValidation).toBe(false);
+			expect(verdict.citation).toMatch(/^Confidence rung: [345] \(/);
+		}
+	});
+
+	test("the same claim raised twice is one item", () => {
+		const routed = routeUnprovenClaimsToNeedsValidation([
+			{ path: "src/a.ts", claim: "Fact A.", rung: 1 },
+			{ path: "./src/a.ts", claim: "  fact   a ", rung: 2 },
+		]);
+		expect(routed.items).toHaveLength(1);
+	});
+
+	test("an empty list routes nothing", () => {
+		expect(routeUnprovenClaimsToNeedsValidation([])).toEqual({
+			verdicts: [],
+			items: [],
+			verified: [],
+		});
+	});
+
+	test("routed items render into a section the parser reads back with the same ids and rungs", () => {
+		const routed = routeUnprovenClaimsToNeedsValidation(claims);
+		const section = formatNeedsValidationItems(routed.items);
+		const parsed = parseNeedsValidationItems(`${section}\n`);
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.items.map((item) => item.id)).toEqual(
+			routed.items.map((item) => item.id),
+		);
+		expect(parsed.items.map((item) => item.confidenceRung)).toEqual([1, 2, 5]);
+		expect(section).not.toMatch(/\[(?:critical|high|medium|low)\]/i);
+		const review2 = review({ section });
+		expect(itemsOf(review2).map((item) => item.id)).toEqual(
+			routed.items.map((item) => item.id),
+		);
+	});
+});
+
+describe("the confidence rung line", () => {
+	test("an item without the line parses exactly as before", () => {
+		const items = itemsOf(review({ section: needsValidation(RETRY) }));
+		expect(items).toEqual([
+			{
+				id: idOf(RETRY),
+				path: RETRY.path,
+				title: RETRY.title,
+				missingFact: `${RETRY.fact}.`,
+				ownerCheck: `${RETRY.check}.`,
+			},
+		]);
+		expect("confidenceRung" in (items[0] ?? {})).toBe(false);
+	});
+
+	test.each([
+		[1, "asserted"],
+		[2, "grep-static"],
+		[3, "unit-tested"],
+		[4, "integration-tested"],
+		[5, "reproduced-live"],
+	] as const)("a rung %i line is read and keeps the id", (rung, label) => {
+		const section = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, `Confidence rung: ${rung} (${label})`),
+		].join("\n");
+		const parsed = parseNeedsValidationItems(review({ section }));
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.items).toHaveLength(1);
+		expect(parsed.items[0]?.confidenceRung).toBe(rung);
+		expect(parsed.items[0]?.id).toBe(idOf(RETRY));
+		expect(parsed.items[0]?.missingFact).toBe(`${RETRY.fact}.`);
+		expect(parsed.items[0]?.ownerCheck).toBe(`${RETRY.check}.`);
+	});
+
+	test("the bold form and a rung line placed before the owner check are read", () => {
+		const bold = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, "**Confidence rung:** 2 (grep-static)"),
+		].join("\n");
+		expect(itemsOf(review({ section: bold }))[0]?.confidenceRung).toBe(2);
+		const before = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			`1. **\`${RETRY.path}\` — ${RETRY.title}**`,
+			`   **Missing fact:** ${RETRY.fact}.`,
+			"   Confidence rung: 1 (asserted)",
+			`   **Owner check:** ${RETRY.check}.`,
+		].join("\n");
+		const parsed = parseNeedsValidationItems(review({ section: before }));
+		expect(parsed.problems).toEqual([]);
+		expect(parsed.items[0]?.confidenceRung).toBe(1);
+		expect(parsed.items[0]?.id).toBe(idOf(RETRY));
+		expect(parsed.items[0]?.missingFact).toBe(`${RETRY.fact}.`);
+	});
+
+	test("the rung line does not leak into the missing fact or the owner check", () => {
+		const section = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, "Confidence rung: 2 (grep-static)"),
+		].join("\n");
+		const item = itemsOf(review({ section }))[0];
+		expect(item?.missingFact).not.toMatch(/rung/i);
+		expect(item?.ownerCheck).not.toMatch(/rung/i);
+	});
+
+	test.each([
+		"Confidence rung: 2 (asserted)",
+		"Confidence rung: 6 (reproduced-live)",
+		"Confidence rung: 0 (asserted)",
+		"Confidence rung: 3 ()",
+	])("a malformed line %p is a problem and the item keeps its id", (line) => {
+		const section = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, line),
+		].join("\n");
+		const parsed = parseNeedsValidationItems(review({ section }));
+		expect(parsed.problems.join("\n")).toMatch(/confidence rung/);
+		expect(parsed.items[0]?.id).toBe(idOf(RETRY));
+		expect(parsed.items[0]?.confidenceRung).toBeUndefined();
+	});
+
+	test("two different rungs on one item are a problem", () => {
+		const section = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, "Confidence rung: 1 (asserted)"),
+			"   Confidence rung: 2 (grep-static)",
+		].join("\n");
+		const parsed = parseNeedsValidationItems(review({ section }));
+		expect(parsed.problems.join("\n")).toMatch(/more than one confidence rung/);
+	});
+
+	test("a rung line with no item is stray text", () => {
+		const section = [
+			NEEDS_VALIDATION_HEADING,
+			"",
+			"Confidence rung: 2 (grep-static)",
+		].join("\n");
+		const parsed = parseNeedsValidationItems(review({ section }));
+		expect(parsed.problems.join("\n")).toMatch(/not part of an item/);
+	});
+});
+
+describe("needs-validation ids are stable under the confidence rung", () => {
+	const retryId = idOf(RETRY);
+	const queueId = idOf(QUEUE);
+	const annotated = (rung: string) =>
+		[
+			NEEDS_VALIDATION_HEADING,
+			"",
+			withRungLine(RETRY, `Confidence rung: ${rung}`),
+			"",
+			entry(2, QUEUE),
+		].join("\n");
+
+	test("adding, changing, or removing the line gives the exact same NV id", () => {
+		const plain = itemsOf(review({ section: needsValidation(RETRY, QUEUE) }));
+		for (const rung of [
+			"1 (asserted)",
+			"2 (grep-static)",
+			"3 (unit-tested)",
+			"5 (reproduced-live)",
+		]) {
+			const items = itemsOf(review({ section: annotated(rung) }));
+			expect(items.map((item) => item.id)).toEqual(plain.map((i) => i.id));
+		}
+		expect(plain.map((item) => item.id)).toEqual([retryId, queueId]);
+		expect(retryId).toMatch(/^NV-[0-9a-f]{8}$/);
+	});
+
+	test("the id hash input is still the normalized path, a newline, and the normalized fact", () => {
+		const digest = createHash("sha256")
+			.update(`${RETRY.path}\n${RETRY.fact}`)
+			.digest("hex");
+		expect(retryId).toBe(`NV-${digest.slice(0, 8)}`);
+		expect(needsValidationId(RETRY.path, `${RETRY.fact}.`)).toBe(retryId);
+		expect(needsValidationId(`./${RETRY.path}`, RETRY.fact)).toBe(retryId);
+	});
+
+	test("an acknowledgement written before the annotation still clears the item", () => {
+		const result = checkNeedsValidation({
+			iid: IID,
+			head: HEAD,
+			maxPass: review({ section: annotated("2 (grep-static)") }),
+			ledger: ledger([ack(retryId)]),
+			previousMaxPass: null,
+			workerJournal: false,
+		});
+		expect(result.problems).toEqual([]);
+		expect(result.open.map((item) => item.id)).toEqual([queueId]);
+		const first = result.items.find((item) => item.id === retryId);
+		expect(first?.acknowledged).toBe(true);
+		expect(first?.confidenceRung).toBe(2);
+		const openIds = openNeedsValidation(
+			IID,
+			itemsOf(review({ section: annotated("2 (grep-static)") })),
+			needsValidationAcknowledgements(ledger([ack(retryId)])),
+		).map((item) => item.id);
+		expect(openIds).toEqual([queueId]);
+	});
+
+	test("carry-forward accepts an annotated item that was plain in the earlier round", () => {
+		const result = checkNeedsValidation({
+			iid: IID,
+			head: HEAD,
+			maxPass: review({ section: annotated("1 (asserted)") }),
+			ledger: ledger([ack(retryId), ack(queueId)]),
+			previousMaxPass: review({
+				head: OTHER_HEAD,
+				section: needsValidation(RETRY, QUEUE),
+			}),
+			workerJournal: false,
+		});
+		expect(result.problems).toEqual([]);
+		expect(result.open).toEqual([]);
+	});
+
+	test("carry-forward accepts a plain item that was annotated in the earlier round", () => {
+		const result = checkNeedsValidation({
+			iid: IID,
+			head: HEAD,
+			maxPass: review({ section: needsValidation(RETRY, QUEUE) }),
+			ledger: ledger([ack(retryId), ack(queueId)]),
+			previousMaxPass: review({
+				head: OTHER_HEAD,
+				section: annotated("2 (grep-static)"),
+			}),
+			workerJournal: false,
+		});
+		expect(result.problems).toEqual([]);
+		expect(result.open).toEqual([]);
+	});
+
+	test("a closed entry for an annotated earlier item matches its id", () => {
+		const result = checkNeedsValidation({
+			iid: IID,
+			head: HEAD,
+			maxPass: review({
+				earlier: closedEntry(1, RETRY, RETRY.title),
+				section: needsValidation(QUEUE),
+			}),
+			ledger: ledger([]),
+			previousMaxPass: review({
+				head: OTHER_HEAD,
+				section: annotated("2 (grep-static)"),
+			}),
+			workerJournal: false,
+		});
+		expect(result.problems).toEqual([]);
+		expect(result.closed.map((item) => item.id)).toEqual([retryId]);
+	});
+
+	test("an unacknowledged annotated item stays open, with no severity", async () => {
+		const run = await runCheck({
+			max: review({ section: annotated("2 (grep-static)") }),
+			ledger: ledger([]),
+		});
+		expect(run.code).toBe(1);
+		expect(run.json.open.map((item) => item.id)).toEqual([retryId, queueId]);
+		expect(run.json.open[0]).toMatchObject({ confidenceRung: 2 });
+		expect(JSON.stringify(run.json)).not.toMatch(/severity/i);
+	});
+});
+
+describe("workflow contracts wire the confidence ladder", () => {
+	const root = join(import.meta.dir, "..", "..", "skills");
+	const readSkill = (path: string) => Bun.file(join(root, path)).text();
+	const PRODUCTS =
+		/\b(claude|cursor|codex|anthropic|grok|antigravity|gitlab|github|glab|jira|atlassian)\b/i;
+
+	test("the reference defines the fact, the rungs, the blind spots, and the fail-closed route", async () => {
+		const text = await readSkill("delivery/reference/blast-radius-ladder.md");
+		expect(text).toContain("## One fact it is safe because of");
+		expect(text).toContain("## Look where grep stops");
+		expect(text).toContain("## Fail closed");
+		RUNG_LABELS.forEach((label, index) => {
+			expect(text).toContain(`| ${index + 1} | \`${label}\` |`);
+		});
+		for (const term of [
+			"Dynamic dispatch",
+			"Reflection and metaprogramming",
+			"String-keyed registries and dependency injection",
+			"Config, environment, and route tables",
+			"Serialization and wire contracts",
+			"SQL and migrations",
+			"Cross-repo and external callers",
+		]) {
+			expect(text).toContain(term);
+		}
+		expect(text).toContain("### Needs validation");
+		expect(text).toMatch(/no severity/i);
+		expect(text).toMatch(/never probe a live environment/i);
+		expect(text).toContain("Confidence rung: <1 to 5> (<label>)");
+		expect(text).toMatch(/does not change the item id/);
+	});
+
+	test("Lens 4 grades the safety fact, looks where grep stops, and routes to needs-validation", async () => {
+		const lenses = await readSkill("code-review-max/reference/lenses.md");
+		const lens = lenses.slice(
+			lenses.indexOf("4. **Repository standards and blast radius**"),
+			lenses.indexOf("## Text for people"),
+		);
+		expect(lens).toContain("one fact");
+		for (const label of RUNG_LABELS) expect(lens).toContain(`\`${label}\``);
+		expect(lens).toContain("Look where grep stops");
+		for (const term of [
+			"dynamic dispatch",
+			"reflection",
+			"string-keyed registries",
+			"route tables",
+			"serialization and wire contracts",
+			"SQL and migrations",
+			"cross-repo or external callers",
+		]) {
+			expect(lens).toContain(term);
+		}
+		expect(lens).toMatch(/rung 1 or 2/);
+		expect(lens).toContain("needs-validation");
+		expect(lens).toContain("reference/needs-validation.md");
+		expect(lens).toMatch(/Never assign it a severity/);
+	});
+
+	test("needs-validation.md routes unproven facts, keeps the id, and bans live probes", async () => {
+		const text = await readSkill(
+			"code-review-max/reference/needs-validation.md",
+		);
+		expect(text).toContain("## Unproven blast-radius facts");
+		for (const label of RUNG_LABELS) expect(text).toContain(`\`${label}\``);
+		expect(text).toContain("Look where grep stops");
+		expect(text).toMatch(/Fail closed/);
+		expect(text).toMatch(/rung 1 or 2/);
+		expect(text).toMatch(/no severity/);
+		expect(text).toMatch(/never probe a live environment/);
+		expect(text).toContain("Confidence rung: <1 to 5> (<label>)");
+		expect(text).toMatch(/never changes the id/);
+		expect(text).toMatch(/rung 3, 4, or 5/);
+	});
+
+	test("release-readiness links the reference and keeps its size ceiling", async () => {
+		const text = await readSkill("delivery/workflows/release-readiness.md");
+		expect(text).toContain("reference/blast-radius-ladder.md");
+		expect(text).toMatch(/rung 1 or 2/);
+		expect(text).toMatch(/grep blind spot/);
+		const ceilings = JSON.parse(
+			await Bun.file(
+				join(import.meta.dir, "..", "skill-size-ceilings.json"),
+			).text(),
+		) as Record<string, number>;
+		const ceiling = ceilings["skills/delivery/workflows/release-readiness.md"];
+		expect(ceiling).toBe(22126);
+		expect(Buffer.byteLength(text)).toBeLessThanOrEqual(ceiling ?? 0);
+	});
+
+	test("the ladder prose stays generic and free of dashes", async () => {
+		for (const path of [
+			"delivery/reference/blast-radius-ladder.md",
+			"code-review-max/reference/needs-validation.md",
+			"code-review-max/reference/lenses.md",
+		]) {
+			const text = await readSkill(path);
+			expect(text).not.toMatch(PRODUCTS);
+			expect(text).not.toMatch(/[—–]/);
+		}
+		const ladder = await readSkill("delivery/reference/blast-radius-ladder.md");
+		expect(ladder).not.toMatch(PRODUCTS);
+	});
+
+	test("the labels in the docs are the labels the script exports", async () => {
+		const ladder = await readSkill("delivery/reference/blast-radius-ladder.md");
+		for (const [rung, label] of Object.entries(CONFIDENCE_RUNGS)) {
+			expect(ladder).toContain(`| ${rung} | \`${label}\` |`);
+		}
 	});
 });

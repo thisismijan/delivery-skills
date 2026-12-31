@@ -2,13 +2,18 @@ import { createHash } from "node:crypto";
 import { sanitizeHumanText } from "./human-text";
 import { isLedgerTime, sectionEntries } from "./ledger-store";
 import {
+	type ConfidenceRung,
 	type NeedsValidationAcknowledgement,
 	type NeedsValidationItem,
 	openNeedsValidation,
 } from "./readiness-decision";
 import { MAX_MARKER } from "./stage3-readiness";
 
-export type { NeedsValidationAcknowledgement, NeedsValidationItem };
+export type {
+	ConfidenceRung,
+	NeedsValidationAcknowledgement,
+	NeedsValidationItem,
+};
 
 export const NEEDS_VALIDATION_HEADING = "### Needs validation";
 export const NEEDS_VALIDATION_ACK_PHRASE = "acknowledged needs-validation";
@@ -29,6 +34,8 @@ const CLOSED_HEAD =
 const NUMBERED = /^\s*\d+[.)]\s+(.*)$/;
 const FACT_LINE = /^\s*\*\*Missing fact:\*\*\s*(.*)$/i;
 const CHECK_LINE = /^\s*\*\*Owner check:\*\*\s*(.*)$/i;
+const RUNG_LINE =
+	/^\s*(?:\*\*)?Confidence rung:(?:\*\*)?\s*(\d+)\s*\(([^)]*)\)\s*$/i;
 const ACKNOWLEDGEMENT_LINE = new RegExp(
 	`^- (\\S+) !(\\d+) — ${NEEDS_VALIDATION_ACK_PHRASE} (NV-[0-9a-f]{8}) — (.+?) — "(.*)"$`,
 );
@@ -169,6 +176,185 @@ export function needsValidationId(path: string, missingFact: string): string {
 	return `NV-${digest.slice(0, 8)}`;
 }
 
+export const CONFIDENCE_RUNGS: Readonly<Record<ConfidenceRung, string>> = {
+	1: "asserted",
+	2: "grep-static",
+	3: "unit-tested",
+	4: "integration-tested",
+	5: "reproduced-live",
+};
+
+export const GREP_BLIND_SPOTS = [
+	{ key: "dynamic-dispatch", label: "dynamic dispatch" },
+	{ key: "reflection", label: "reflection or metaprogramming" },
+	{
+		key: "string-keyed-registry",
+		label: "string-keyed registries or dependency injection",
+	},
+	{ key: "config-route-table", label: "config, environment, or route tables" },
+	{
+		key: "serialization-contract",
+		label: "serialization or wire contracts",
+	},
+	{ key: "sql-migration", label: "SQL or migrations" },
+	{ key: "external-caller", label: "cross-repo or external callers" },
+] as const;
+
+export type GrepBlindSpotKey = (typeof GREP_BLIND_SPOTS)[number]["key"];
+
+function parseRungLine(number: string, label: string): ConfidenceRung | null {
+	const rung = Number(number);
+	if (!Number.isInteger(rung) || rung < 1 || rung > 5) return null;
+	const known = rung as ConfidenceRung;
+	return CONFIDENCE_RUNGS[known] === label.trim().toLowerCase() ? known : null;
+}
+
+export interface BlastRadiusClaim {
+	path: string;
+	// The one fact the change is safe because of. It is the missing fact, so the
+	// item id stays the same when the rung or the checked blind spots change.
+	claim: string;
+	rung: ConfidenceRung;
+	// `true` means every blind spot was checked. A list names the ones checked,
+	// whatever the outcome. Absent or `false` means none was checked.
+	grepBlindSpotsChecked?: boolean | readonly GrepBlindSpotKey[];
+	evidence?: string;
+	ownerCheck?: string;
+}
+
+export interface BlastRadiusVerdict {
+	path: string;
+	claim: string;
+	rung: ConfidenceRung;
+	rungLabel: string;
+	needsValidation: boolean;
+	uncheckedBlindSpots: GrepBlindSpotKey[];
+	item: NeedsValidationItem | null;
+	citation: string | null;
+}
+
+const DEFAULT_OWNER_CHECK =
+	"read the test results, configuration, or records the owner holds for this fact; do not run anything or probe a live environment";
+
+function uncheckedBlindSpots(
+	checked: BlastRadiusClaim["grepBlindSpotsChecked"],
+): GrepBlindSpotKey[] {
+	if (checked === true) return [];
+	const done = new Set<string>(Array.isArray(checked) ? checked : []);
+	return GREP_BLIND_SPOTS.map((spot) => spot.key).filter(
+		(key) => !done.has(key),
+	);
+}
+
+function blindSpotLabels(keys: GrepBlindSpotKey[]): string {
+	return keys
+		.map((key) => GREP_BLIND_SPOTS.find((spot) => spot.key === key)?.label)
+		.join(", ");
+}
+
+// A rung outside 1 to 5 is read as the weakest, so a bad value fails closed.
+function validRung(rung: number): ConfidenceRung {
+	return Number.isInteger(rung) && rung >= 1 && rung <= 5
+		? (rung as ConfidenceRung)
+		: 1;
+}
+
+export function classifyBlastRadiusClaim(
+	input: BlastRadiusClaim,
+): BlastRadiusVerdict {
+	const path = input.path.trim();
+	const claim = input.claim.trim();
+	if (!path || !claim) {
+		throw new Error("A blast-radius claim needs a path and a safety fact.");
+	}
+	const rung = validRung(input.rung);
+	const rungLabel = CONFIDENCE_RUNGS[rung];
+	const evidence = (input.evidence ?? "").trim();
+	const unchecked = uncheckedBlindSpots(input.grepBlindSpotsChecked);
+	const weak: boolean = rung <= 2;
+	const reasons: string[] = [];
+	if (weak) reasons.push(`rests only on ${rungLabel} evidence`);
+	if (!weak && evidence === "") reasons.push("cites no evidence");
+	if (unchecked.length > 0) {
+		reasons.push(
+			`has unchecked grep blind spots: ${blindSpotLabels(unchecked)}`,
+		);
+	}
+	if (reasons.length === 0) {
+		return {
+			path,
+			claim,
+			rung,
+			rungLabel,
+			needsValidation: false,
+			uncheckedBlindSpots: [],
+			item: null,
+			citation: `Confidence rung: ${rung} (${rungLabel}): ${evidence}`,
+		};
+	}
+	return {
+		path,
+		claim,
+		rung,
+		rungLabel,
+		needsValidation: true,
+		uncheckedBlindSpots: unchecked,
+		item: {
+			id: needsValidationId(path, claim),
+			path,
+			title: `the safety claim ${reasons.join(" and ")}`,
+			missingFact: claim,
+			ownerCheck: (input.ownerCheck ?? "").trim() || DEFAULT_OWNER_CHECK,
+			confidenceRung: rung,
+		},
+		citation: null,
+	};
+}
+
+export function routeUnprovenClaimsToNeedsValidation(
+	claims: readonly BlastRadiusClaim[],
+): {
+	verdicts: BlastRadiusVerdict[];
+	items: NeedsValidationItem[];
+	verified: BlastRadiusVerdict[];
+} {
+	const verdicts = claims.map(classifyBlastRadiusClaim);
+	const items: NeedsValidationItem[] = [];
+	const seen = new Set<string>();
+	for (const item of verdicts.flatMap((verdict) => verdict.item ?? [])) {
+		if (seen.has(item.id)) continue;
+		seen.add(item.id);
+		items.push(item);
+	}
+	return {
+		verdicts,
+		items,
+		verified: verdicts.filter((verdict) => !verdict.needsValidation),
+	};
+}
+
+// The section the review writes for routed items: no severity, one read-only
+// owner check, and the rung as an annotation that the id never reads.
+export function formatNeedsValidationItems(
+	items: readonly NeedsValidationItem[],
+): string {
+	const lines = [NEEDS_VALIDATION_HEADING, ""];
+	items.forEach((item, index) => {
+		lines.push(
+			`${index + 1}. **\`${item.path}\` — ${item.title}**`,
+			`   **Missing fact:** ${item.missingFact}`,
+			`   **Owner check:** ${item.ownerCheck}`,
+		);
+		if (item.confidenceRung !== undefined) {
+			lines.push(
+				`   Confidence rung: ${item.confidenceRung} (${CONFIDENCE_RUNGS[item.confidenceRung]})`,
+			);
+		}
+		lines.push("");
+	});
+	return lines.join("\n").trimEnd();
+}
+
 function firstWords(text: string): string {
 	return text.trim().split(/\s+/).slice(0, 6).join(" ");
 }
@@ -181,6 +367,7 @@ type Draft =
 			fact: string[];
 			check: string[];
 			field: "fact" | "check" | null;
+			rung: ConfidenceRung | null;
 	  }
 	| { kind: "other" };
 
@@ -210,6 +397,7 @@ function completeItems(
 			title: draft.title,
 			missingFact,
 			ownerCheck,
+			...(draft.rung === null ? {} : { confidenceRung: draft.rung }),
 		});
 	}
 	return items;
@@ -246,6 +434,7 @@ function readSection(lines: string[], problems: string[]): Draft[] {
 				fact: [],
 				check: [],
 				field: null,
+				rung: null,
 			};
 			drafts.push(current);
 			continue;
@@ -257,6 +446,27 @@ function readSection(lines: string[], problems: string[]): Draft[] {
 			);
 			current = { kind: "other" };
 			drafts.push(current);
+			continue;
+		}
+		const rung = RUNG_LINE.exec(line);
+		if (rung) {
+			if (current?.kind === "item") {
+				const parsed = parseRungLine(rung[1] ?? "", rung[2] ?? "");
+				if (parsed === null) {
+					problems.push(
+						`The needs-validation item "${current.title}" has a confidence rung line that is not "Confidence rung: <1 to 5> (<label>)" with the label that belongs to the number.`,
+					);
+				} else if (current.rung !== null && current.rung !== parsed) {
+					problems.push(
+						`The needs-validation item "${current.title}" has more than one confidence rung.`,
+					);
+				} else {
+					current.rung = parsed;
+				}
+				current.field = null;
+			} else if (current === null) {
+				stray(line);
+			}
 			continue;
 		}
 		const fact = FACT_LINE.exec(line);

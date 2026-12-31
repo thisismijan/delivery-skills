@@ -32,6 +32,18 @@ Every review-lens and focused-pass subagent reads this file with its brief. It h
 4. **Repository standards and blast radius**
    - Apply the repository's actual rules.
    - Trace callers and consumers outside the diff.
+   - For each non-trivial blast-radius claim, name the one fact the change is
+     safe because of, and grade it on the confidence ladder: 1 `asserted`
+     (prose only), 2 `grep-static` (search or type inference only), 3
+     `unit-tested`, 4 `integration-tested`, 5 `reproduced-live`. Cite the
+     evidence for the rung.
+   - Look where grep stops: dynamic dispatch, reflection or metaprogramming,
+     string-keyed registries or dependency injection, config, environment, and
+     route tables, serialization and wire contracts, SQL and migrations, and
+     cross-repo or external callers.
+   - A safety fact that rests only on rung 1 or 2, or on an unchecked blind
+     spot, is not a finding. Send it as a needs-validation candidate, as
+     `reference/needs-validation.md` says. Never assign it a severity.
    - Check types, browser/server boundaries, generated artifacts, configuration,
      CI selection, and dependency changes.
    - Check whether the diff adds a dependency, abstraction, wrapper, option,
