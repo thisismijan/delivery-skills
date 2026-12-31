@@ -93,11 +93,12 @@ Do not add scope the frozen plan does not name.
    in `$FACTORY_ROOT/reference/routing-profiling.md` around the assessor. When
    it is `off`, skip that block; still persist scripted skips with
    `record-skip.ts`. The setting never
-   changes classification dispatch or weakens a quality gate. Dispatch
+   changes classification dispatch or weakens a quality gate. Pre-triage
+   each comment as `reference/triage-memory.md` says. Dispatch
    **exactly one** `comment-assessor` subagent with that exact available model.
    Give it the in-scope comments (each with its `commentId` and its
    `discussionId`, which step 7 replies on), the diff, `<changeDir>`
-   (spec + tasks), and every assumption label already recorded in
+   (spec + tasks), each pre-triage result, and every assumption label already recorded in
    `<repoRoot>/.review/<changeName>/review-rounds.json`, so a bug that breaks
    one of them reuses that exact label. It returns one `ClassificationVerdict`
    JSON array. Merge it onto the scripted outdated entries, then validate:
@@ -110,12 +111,11 @@ Do not add scope the frozen plan does not name.
    ```
    bun "${FACTORY_ROOT}/scripts/review-rounds.ts" record "<repoRoot>/.review/<changeName>/review-rounds.json" "<reviewDir>/classification.json" <full-head-sha>
    ```
-   Recording the same head again replaces that round, so a re-entry is not a
-   new round.
+   Re-recording the same head replaces that round; it is not a new round.
    - Exit 0: no bug repeats an earlier round's assumption. Continue.
    - Exit 3: the printed `repeated` labels were already broken in an earlier
      round. Read **Repeated assumption** in `reference/premise-check.md`
-     before writing any fix for those comments. When no defensible approach comes out of it, stop and escalate.
+     before writing any fix for those comments. If none is defensible, stop and escalate.
    - Exit 1: the approach was already re-examined for a repeated label, the
      round is past the run's review-round limit without a recorded approval
      for it, or the input is malformed. **Stop + escalate** with the printed reason, make
@@ -204,8 +204,8 @@ Do not add scope the frozen plan does not name.
    differ, or `<reviewDir>/re-review-pending.json` already existed on entry,
    write it with the change ref, current head SHA, comment ids, and gate
    artifact paths; its presence means step 8 must run even when re-entry finds
-   zero in-scope comments. Otherwise do not create one: replies and disputes
-   did not change the code under review. Then, for each in-scope comment
+   zero in-scope comments. Otherwise do not create one: replies alone
+   change no code. Then, for each in-scope comment
    **except** those routed `skip`, post **exactly one** reply **on that
    comment's own thread**, its body wrapped with the audit prefix
    (`bun "${FACTORY_ROOT}/scripts/audit.ts" address-comments "<reply body>"`)
@@ -213,7 +213,7 @@ Do not add scope the frozen plan does not name.
    ```
    bun "${FACTORY_ROOT}/scripts/forge-provider.ts" reply "<reply-input.json>"
    ```
-   One call per thread; do not batch. If one fails, report it and stop; do not continue down the list. The command checks the body before any adapter. Do not post a general note in place of a thread reply.
+   One call per thread, never batched; if one fails, report it and stop. The command checks the body before any adapter. Do not post a general note in place of a thread reply.
    - actioned (`bug`/`test-gap`/`non-functional`, and `question` that required a change): state what changed and include the **commit SHA**. For a `test-gap`, also say the test was shown to fail when the behaviour is broken.
    - answered (a `question` that needed no change): the reply is the answer itself.
    - disputed (`nitpick`/`false-positive`): the reply gives the reasoning and ends with "disputed — human decides".

@@ -185,8 +185,8 @@ For each qualifying class, choose the highest level that would have stopped it:
    across files.
 6. **Docs or steering text.** Last, and only when nothing above applies.
 
-Also look for the opposite: steering text, rules, or gates that fired on nothing
-in this scope and earlier retros. Propose removing them.
+Also propose removing steering text, rules, or gates that fired on nothing
+in this scope and earlier retros.
 
 ### 8. Prove each proposal
 
@@ -201,15 +201,16 @@ If the target repo tests its contributor rules, note it and keep that test green
 
 ### 9. Track dismissed findings
 
-For each review finding that was dismissed as not a problem, record its pattern
-with a confidence level:
+Record each dismissed review finding's pattern with a confidence:
 
 - `candidate`: dismissed once.
 - `recurring`: dismissed twice.
 - `strong`: dismissed three times or more.
 
-A `strong` pattern becomes a proposal: tell the reviewer not to raise it, with
-the dismissals as evidence.
+A `strong` pattern becomes a proposal, with the dismissals as evidence: tell
+the reviewer not to raise it, and for an automated reviewer add a bounded rule
+from `scripts/triage-memory.ts propose` (see
+`address-comments/reference/triage-memory.md`). Never edit the rubric itself.
 
 ### 10. Measure look-away
 
@@ -242,7 +243,7 @@ The suggestion is advice. Retro changes no setting, creates no work item for
 it, and adds no checkpoint, in single-step or continuous mode.
 
 When the script fails, report the figures as not measured, with the script's
-message. Estimate nothing, and carry on with the rest of the retro.
+message. Estimate nothing and carry on.
 
 ### 11. Review token cost
 
@@ -290,7 +291,7 @@ Present it in plain words, with no field names:
   rounds, green gate repairs, papercuts, and measured cost per ticket are
   drifting up, down, or flat, as the script prints them, next to the single-run
   token cost. Say a run that recorded no token counts was not measured, and
-  show no token or cost figure for it. Never estimate a token figure. With fewer
+  show no token or cost figure for it. With fewer
   than two comparable runs, say a trend needs at least two runs. When the
   script lists ledger files it could not read, name each unreadable ledger file
   with its reason and count nothing from it. A trend is evidence only: it is
@@ -331,8 +332,8 @@ List each candidate with:
 - the ruling or fact, in one sentence;
 - the suggested durable target: `openspec/specs/`, an ADR, a runbook, or `.agents/skills/{design-principles,project-goals}/SKILL.md`.
 
-When no candidates exist, report that no SOP or spec sync candidates were found.
-Say so plainly and do not invent one. A source that cannot be read is recorded
+When no candidates exist, report that no SOP or spec sync candidates were found;
+do not invent one. A source that cannot be read is recorded
 as a gap.
 
 Retro emits proposal or ticket text only. It never edits repository docs, ADRs,
@@ -401,8 +402,8 @@ and record all other proposals as backlog. This disposition prepares evidence
 or ticket text only. It never changes product code, creates a work item, or
 installs a skill candidate.
 
-For each accepted proposal, write the ticket text: a title and description the
-operator can paste into the tracker. The text follows the human-facing output rules.
+For each accepted proposal, write the ticket text: a title and description to
+paste into the tracker, following the human-facing output rules.
 For an accepted proposal whose target is the delivery skill or a bundled
 workflow, write instead:
 
