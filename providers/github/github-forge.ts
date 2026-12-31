@@ -51,6 +51,7 @@ export const GITHUB_FORGE_OPERATIONS = [
 	"note",
 	"reply",
 	"land",
+	"resolve-thread",
 	"recent-merged",
 	"branch-protection",
 ] as const;
@@ -866,6 +867,138 @@ async function handleLand(
 	});
 }
 
+const REVIEW_THREADS_QUERY = `query ReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+	repository(owner: $owner, name: $name) {
+		pullRequest(number: $number) {
+			reviewThreads(first: 100, after: $after) {
+				pageInfo {
+					hasNextPage
+					endCursor
+				}
+				nodes {
+					id
+					isResolved
+					comments(first: 1) {
+						nodes {
+							databaseId
+						}
+					}
+				}
+			}
+		}
+	}
+}`;
+
+const RESOLVE_REVIEW_THREAD_MUTATION = `mutation ResolveReviewThread($threadId: ID!) {
+	resolveReviewThread(input: { threadId: $threadId }) {
+		thread {
+			id
+			isResolved
+		}
+	}
+}`;
+
+async function findReviewThread(
+	deps: GitHubDeps,
+	token: string,
+	target: GitHubTarget,
+	number: string,
+	rootCommentId: string,
+): Promise<{ id: string; isResolved: boolean }> {
+	const [owner, name] = target.repository.split("/");
+	let after: string | undefined;
+	for (;;) {
+		const data = await githubGraphql(
+			deps,
+			token,
+			target,
+			REVIEW_THREADS_QUERY,
+			{
+				owner,
+				name,
+				number: Number(number),
+				...(after ? { after } : {}),
+			},
+		);
+		const repository = isRecord(data.repository) ? data.repository : undefined;
+		const pull = isRecord(repository?.pullRequest)
+			? repository.pullRequest
+			: undefined;
+		const threads = isRecord(pull?.reviewThreads)
+			? pull.reviewThreads
+			: undefined;
+		if (!threads || !Array.isArray(threads.nodes)) {
+			fail("GitHub did not return the pull request's review threads.");
+		}
+		for (const node of threads.nodes) {
+			if (!isRecord(node)) continue;
+			const comments = isRecord(node.comments) ? node.comments.nodes : [];
+			const first = Array.isArray(comments) ? comments[0] : undefined;
+			if (isRecord(first) && numericId(first.databaseId) === rootCommentId) {
+				const id = asString(node.id)?.trim();
+				const isResolved = asBoolean(node.isResolved);
+				if (!id || isResolved === undefined) {
+					fail("GitHub review thread is malformed.");
+				}
+				return { id, isResolved };
+			}
+		}
+		const page = isRecord(threads.pageInfo) ? threads.pageInfo : undefined;
+		const cursor = asString(page?.endCursor);
+		if (page?.hasNextPage !== true || !cursor) break;
+		after = cursor;
+	}
+	fail("GitHub has no review thread with that discussion id.");
+}
+
+// Only forge-provider.ts resolve-thread calls this, after its gate holds.
+async function handleResolveThread(
+	envelope: unknown,
+	deps: GitHubDeps,
+): Promise<unknown> {
+	const { input, target, token } = await withGitHubContext(envelope, deps);
+	requireApproved(input);
+	const ref = requireText(input, "ref");
+	const headRevision = requireText(input, "headRevision");
+	const number = githubNumberFromRef(ref);
+	const discussionRef = requireText(input, "discussionId");
+	if (!/^[1-9]\d*$/.test(discussionRef)) {
+		fail("discussionId must be a positive integer review comment id.");
+	}
+	const loaded = await loadPull(deps, token, target, number, ref);
+	if (headRevisionOf(loaded.change) !== headRevision) {
+		fail("The change has new commits; the thread was not resolved.");
+	}
+	const thread = await findReviewThread(
+		deps,
+		token,
+		target,
+		number,
+		discussionRef,
+	);
+	if (thread.isResolved) fail("The review thread is already resolved.");
+	const data = await githubGraphql(
+		deps,
+		token,
+		target,
+		RESOLVE_REVIEW_THREAD_MUTATION,
+		{ threadId: thread.id },
+	);
+	const payload = isRecord(data.resolveReviewThread)
+		? data.resolveReviewThread
+		: undefined;
+	const resolved = isRecord(payload?.thread) ? payload.thread : undefined;
+	if (asString(resolved?.id) !== thread.id || resolved?.isResolved !== true) {
+		fail("GitHub did not resolve the review thread.");
+	}
+	return receipt({
+		operation: "resolve-thread",
+		ref,
+		discussionId: discussionRef,
+		url: asString(loaded.change.url),
+	});
+}
+
 async function handleCreate(
 	envelope: unknown,
 	deps: GitHubDeps,
@@ -1485,6 +1618,8 @@ export async function runGitHubForge(
 			return handleApprovals(envelope, deps);
 		case "land":
 			return handleLand(envelope, deps);
+		case "resolve-thread":
+			return handleResolveThread(envelope, deps);
 		case "create":
 			return handleCreate(envelope, deps);
 		case "set-draft":

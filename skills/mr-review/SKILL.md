@@ -199,7 +199,8 @@ Build one list. Rules:
    ```
    Each `note` call raises its own prompt; that is intended, do not try to
    batch around it. If one fails, report the failure and stop rather than
-   continuing down the list. Never merge, close, or resolve threads.
+   continuing down the list. Never merge, close, or resolve threads; a
+   permissive run resolves only through the gated `resolve-thread`.
 8. Report what was posted, what was skipped, and why.
 
 ## Output shape for the summary note

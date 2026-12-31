@@ -26,8 +26,13 @@ import {
 } from "./runtime-manifest";
 import { resolveGitRepositoryRoot } from "./safe-git";
 import {
+	type Autonomy,
+	type ContractCheckResult,
 	type FrozenRunContract,
+	THREAD_RESOLVE_WRITE,
+	checkPermissiveWrite,
 	checkRunContract,
+	effectiveAutonomy,
 	loadConstitution,
 	parseFrozenRunContract,
 } from "./sdlc-constitution";
@@ -76,6 +81,7 @@ export const FORGE_OPERATIONS = [
 	"land",
 	"failures",
 	"retry",
+	"resolve-thread",
 	"recent-merged",
 	"branch-protection",
 ] as const;
@@ -96,10 +102,15 @@ const MUTATION_OPERATIONS = new Set<ForgeOperation>([
 	"reply",
 	"land",
 	"retry",
+	"resolve-thread",
 ]);
 // Gated mutations: the provider decides from fresh evidence before the
 // adapter is asked to act, so session tools never run them.
-const GATED_OPERATIONS = new Set<ForgeOperation>(["land", "retry"]);
+const GATED_OPERATIONS = new Set<ForgeOperation>([
+	"land",
+	"retry",
+	"resolve-thread",
+]);
 const PUBLICATION_OPERATIONS = new Set<ForgeOperation>(["note", "reply"]);
 
 export const ForgeAnchor = z
@@ -581,6 +592,67 @@ export const ForgeRetryResult = z
 	.strict();
 export type ForgeRetryResult = z.infer<typeof ForgeRetryResult>;
 
+export const ResolveForgeThreadInput = approvedMutation({
+	ref: ChangeRef,
+	discussionId: z.string().trim().min(1),
+	headRevision: Revision,
+	ticketKey: z.string().regex(/^[A-Z][A-Z0-9]+-\d+$/),
+	runContractPath: z.string().trim().min(1),
+	evidencePath: z.string().trim().min(1),
+});
+export type ResolveForgeThreadInput = z.input<typeof ResolveForgeThreadInput>;
+
+export const THREAD_RESOLVE_REVIEWERS = [
+	"code-review-max",
+	"mr-review",
+] as const;
+
+export const ThreadReviewPass = z
+	.object({
+		reviewer: z.enum(THREAD_RESOLVE_REVIEWERS),
+		headRevision: Revision,
+		verdict: z.enum(["ready", "not-ready"]),
+		blockingFindings: z.number().int().nonnegative(),
+		safetyFloorViolations: z.number().int().nonnegative(),
+		at: z.string().datetime({ offset: true }),
+	})
+	.strict();
+export type ThreadReviewPass = z.infer<typeof ThreadReviewPass>;
+
+// Written by the conductor from the address-comments reply and the review
+// passes that followed it; the gate re-reads the thread from the forge.
+export const ThreadResolveEvidence = z
+	.object({
+		version: z.literal(1),
+		discussionId: z.string().trim().min(1),
+		headRevision: Revision,
+		addressed: z
+			.object({
+				kind: z.enum(["fix", "answer", "dispute"]),
+				revision: Revision,
+				noteId: z.string().trim().min(1),
+				at: z.string().datetime({ offset: true }),
+			})
+			.strict(),
+		reviews: z.array(ThreadReviewPass),
+	})
+	.strict();
+export type ThreadResolveEvidence = z.infer<typeof ThreadResolveEvidence>;
+
+export const ForgeResolveThreadResult = z
+	.object({
+		version: z.literal(1),
+		provider: ProviderId,
+		ref: ChangeRef,
+		operation: z.literal("resolve-thread"),
+		discussionId: z.string().trim().min(1),
+		decision: z.enum(["resolved", "stop"]),
+		reasons: z.array(z.string().min(1)),
+		url: z.string().trim().min(1).optional(),
+	})
+	.strict();
+export type ForgeResolveThreadResult = z.infer<typeof ForgeResolveThreadResult>;
+
 const MUTATION_RECEIPT_OPERATIONS = [
 	"create",
 	"set-draft",
@@ -588,6 +660,7 @@ const MUTATION_RECEIPT_OPERATIONS = [
 	"reply",
 	"land",
 	"retry",
+	"resolve-thread",
 ] as const;
 
 export const ForgeReceipt = z
@@ -626,7 +699,9 @@ export const ForgeReceipt = z
 						? ["mergedRevision"]
 						: receipt.operation === "reply"
 							? ["noteId", "discussionId"]
-							: ["noteId"];
+							: receipt.operation === "resolve-thread"
+								? ["discussionId"]
+								: ["noteId"];
 		for (const field of required) {
 			if (receipt[field] === undefined) {
 				ctx.addIssue({
@@ -666,6 +741,7 @@ export type ForgeOperationResult =
 	| ForgeReceipt
 	| ForgeLandResult
 	| ForgeRetryResult
+	| ForgeResolveThreadResult
 	| ForgeDryRun;
 
 export function isForgeOperation(value: string): value is ForgeOperation {
@@ -727,6 +803,8 @@ function operationSchema(operation: ForgeOperation): z.ZodType {
 			return LandForgeChangeInput;
 		case "retry":
 			return RetryForgePipelineInput;
+		case "resolve-thread":
+			return ResolveForgeThreadInput;
 		case "recent-merged":
 			return RecentMergedForgeChangesInput;
 		case "branch-protection":
@@ -766,6 +844,7 @@ function resultSchema(operation: ForgeOperation): z.ZodType {
 		case "reply":
 		case "land":
 		case "retry":
+		case "resolve-thread":
 			return ForgeReceipt;
 	}
 }
@@ -1093,6 +1172,267 @@ async function runRetry(options: {
 	});
 }
 
+export interface ThreadResolveGateInput {
+	request: { discussionId: string; headRevision: string };
+	contract: ContractCheckResult;
+	autonomy: Autonomy;
+	permittedWrites: readonly string[];
+	change: {
+		state: "open" | "closed" | "merged";
+		revisions: { head: string };
+	};
+	discussions: {
+		headRevision: string;
+		discussions: Array<{
+			id: string;
+			resolved: boolean;
+			notes: Array<{
+				id: string;
+				author: string;
+				body: string;
+				system: boolean;
+				createdAt?: string;
+			}>;
+		}>;
+	};
+	evidence?: ThreadResolveEvidence;
+	// The operator and factory identities; a later note from anyone else is a dispute.
+	trustedAuthors: readonly string[];
+}
+
+export type ThreadResolveDecision =
+	| { decision: "resolve"; reasons: [] }
+	| { decision: "stop"; reasons: string[] };
+
+const DISPUTE_REPLY = /\bdisputed\b[^\n]*\bhuman decides\b/i;
+
+// Every check must hold at one head; any missing, stale, or contrary
+// evidence stops and leaves the thread for a person.
+export function decideThreadResolve(
+	input: ThreadResolveGateInput,
+): ThreadResolveDecision {
+	const stop: string[] = [];
+	const head = input.request.headRevision;
+	if (input.autonomy !== "permissive") {
+		stop.push(
+			'This run is strict, so threads stay with a person. Only a run contract approved with autonomy "permissive" lets the factory resolve one.',
+		);
+	}
+	if (!input.permittedWrites.includes(THREAD_RESOLVE_WRITE)) {
+		stop.push(
+			`The run contract does not permit the '${THREAD_RESOLVE_WRITE}' write.`,
+		);
+	}
+	if (!input.contract.ok) {
+		stop.push(
+			`The run contract does not allow resolving threads: ${input.contract.reason ?? "it could not be checked"}.`,
+		);
+	}
+	if (input.change.state !== "open") stop.push("The change is not open.");
+	if (input.change.revisions.head !== head) {
+		stop.push("The change has new commits since the thread was addressed.");
+	}
+	if (input.discussions.headRevision !== head) {
+		stop.push("The thread was not read at the head being resolved.");
+	}
+	const thread = input.discussions.discussions.find(
+		(discussion) => discussion.id === input.request.discussionId,
+	);
+	if (!thread) {
+		stop.push("The thread is not on the change.");
+	} else if (thread.resolved) {
+		stop.push("The thread is already resolved.");
+	}
+
+	const evidence = input.evidence;
+	if (!evidence) {
+		stop.push("There is no valid evidence that the thread was addressed.");
+		return { decision: "stop", reasons: stop };
+	}
+	if (evidence.discussionId !== input.request.discussionId) {
+		stop.push("The evidence is for a different thread.");
+	}
+	if (evidence.headRevision !== head) {
+		stop.push("The evidence was recorded at a different head.");
+	}
+	const addressed = evidence.addressed;
+	if (addressed.kind === "dispute") {
+		stop.push("The reply disputes the comment, so a person decides.");
+	}
+	if (addressed.revision !== head) {
+		stop.push("The thread was addressed at a different commit.");
+	}
+
+	const notes = thread?.notes ?? [];
+	const replyAt = notes.findIndex((note) => note.id === addressed.noteId);
+	const reply = replyAt >= 0 ? notes[replyAt] : undefined;
+	if (!reply || reply.system) {
+		stop.push("The thread has no reply that addressed it.");
+	} else if (DISPUTE_REPLY.test(reply.body)) {
+		stop.push("The reply disputes the comment, so a person decides.");
+	}
+	const trusted = new Set(input.trustedAuthors);
+	const later = replyAt >= 0 ? notes.slice(replyAt + 1) : [];
+	if (later.some((note) => !note.system && !trusted.has(note.author))) {
+		stop.push("A person replied after the fix, so the thread stays open.");
+	}
+
+	const addressedAt = Math.max(
+		Date.parse(addressed.at),
+		reply?.createdAt ? Date.parse(reply.createdAt) : Number.NEGATIVE_INFINITY,
+	);
+	for (const reviewer of THREAD_RESOLVE_REVIEWERS) {
+		const passes = evidence.reviews.filter(
+			(pass) =>
+				pass.reviewer === reviewer &&
+				pass.headRevision === head &&
+				Date.parse(pass.at) > addressedAt,
+		);
+		if (passes.length === 0) {
+			stop.push(`No ${reviewer} pass ran at this head after the reply.`);
+			continue;
+		}
+		if (passes.some((pass) => pass.verdict !== "ready")) {
+			stop.push(`The ${reviewer} pass at this head is not ready.`);
+		}
+		if (passes.some((pass) => pass.blockingFindings > 0)) {
+			stop.push(`The ${reviewer} pass at this head has blocking findings.`);
+		}
+	}
+	if (
+		evidence.reviews.some(
+			(pass) => pass.headRevision === head && pass.safetyFloorViolations > 0,
+		)
+	) {
+		stop.push(
+			"A review at this head found a safety-floor violation, so a person decides.",
+		);
+	}
+	if (stop.length > 0) return { decision: "stop", reasons: stop };
+	return { decision: "resolve", reasons: [] };
+}
+
+function resolveThreadOutcome(
+	provider: string,
+	ref: string,
+	discussionId: string,
+	decision: "resolved" | "stop",
+	reasons: string[],
+	extra: { url?: string } = {},
+): ForgeResolveThreadResult {
+	return ForgeResolveThreadResult.parse({
+		version: 1,
+		provider,
+		ref,
+		operation: "resolve-thread",
+		discussionId,
+		decision,
+		reasons,
+		...extra,
+	});
+}
+
+function readThreadEvidence(
+	path: string,
+	repositoryRoot: string,
+): ThreadResolveEvidence | undefined {
+	try {
+		const parsed = ThreadResolveEvidence.safeParse(
+			JSON.parse(readFileSync(repositoryPath(path, repositoryRoot), "utf8")),
+		);
+		return parsed.success ? parsed.data : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function runResolveThread(options: {
+	provider: string;
+	executable: string;
+	repositoryRoot: string;
+	input: z.output<typeof ResolveForgeThreadInput>;
+}): Promise<ForgeResolveThreadResult | ForgeDryRun> {
+	const { input, provider, executable, repositoryRoot } = options;
+	const read = (operation: ForgeOperation, request: unknown) =>
+		invokeForgeAdapter({
+			provider,
+			executable,
+			operation,
+			repositoryRoot,
+			input: request,
+		});
+	const { contract, frozen } = readRunContract({
+		path: input.runContractPath,
+		repositoryRoot,
+		stage: "address-comments",
+		ticketKey: input.ticketKey,
+	});
+	const permissive =
+		frozen && contract.ok
+			? checkPermissiveWrite({
+					frozen,
+					constitution: loadConstitution(),
+					stage: "address-comments",
+					write: THREAD_RESOLVE_WRITE,
+				})
+			: contract;
+	const change = (await read("read", { ref: input.ref })) as ForgeChange;
+	const discussions = (await read("discussions", {
+		ref: input.ref,
+		headRevision: input.headRevision,
+	})) as ForgeDiscussions;
+	const gate = decideThreadResolve({
+		request: input,
+		contract: permissive,
+		autonomy: frozen ? effectiveAutonomy(frozen) : "strict",
+		permittedWrites: frozen?.permittedWrites ?? [],
+		change,
+		discussions,
+		evidence: readThreadEvidence(input.evidencePath, repositoryRoot),
+		trustedAuthors: [change.author, ...loadConfig().factoryAuthors],
+	});
+	if (gate.decision === "stop") {
+		return resolveThreadOutcome(
+			provider,
+			input.ref,
+			input.discussionId,
+			"stop",
+			gate.reasons,
+		);
+	}
+	const request = {
+		ref: input.ref,
+		discussionId: input.discussionId,
+		headRevision: input.headRevision,
+	};
+	if (input.dryRun === true) {
+		return ForgeDryRun.parse({
+			version: 1,
+			provider,
+			operation: "resolve-thread",
+			dryRun: true,
+			input: request,
+		});
+	}
+	const receipt = (await read("resolve-thread", {
+		...request,
+		approved: true,
+	})) as ForgeReceipt;
+	if (receipt.discussionId !== input.discussionId) {
+		throw new Error(
+			"The forge provider resolved a different thread than was asked for.",
+		);
+	}
+	return resolveThreadOutcome(
+		provider,
+		input.ref,
+		input.discussionId,
+		"resolved",
+		[],
+		receipt.url ? { url: receipt.url } : {},
+	);
+}
+
 function landOutcome(
 	provider: string,
 	ref: string,
@@ -1231,7 +1571,9 @@ export async function planForgeOperation(options: {
 			throw new Error(
 				options.operation === "land"
 					? "Landing a change needs the executable forge adapter; session tools never merge. Leave the merge to a person."
-					: "Retrying CI needs the executable forge adapter; session tools never retry. Leave the retry to a person.",
+					: options.operation === "retry"
+						? "Retrying CI needs the executable forge adapter; session tools never retry. Leave the retry to a person."
+						: "Resolving a thread needs the executable forge adapter; session tools never resolve threads. Leave the thread to a person.",
 			);
 		}
 		executablePath(advertised.invocation);
@@ -1318,6 +1660,9 @@ export function normalizeForgeSessionResult(options: {
 	if (options.operation === "retry") {
 		throw new Error("Session tools never retry CI.");
 	}
+	if (options.operation === "resolve-thread") {
+		throw new Error("Session tools never resolve threads.");
+	}
 	try {
 		return parseForgeOperationResult(options.operation, options.raw);
 	} catch {
@@ -1386,6 +1731,14 @@ export async function runForgeOperation(options: {
 			executable,
 			repositoryRoot: options.repositoryRoot,
 			input: input as z.output<typeof RetryForgePipelineInput>,
+		});
+	}
+	if (options.operation === "resolve-thread") {
+		return runResolveThread({
+			provider: forge.provider,
+			executable,
+			repositoryRoot: options.repositoryRoot,
+			input: input as z.output<typeof ResolveForgeThreadInput>,
 		});
 	}
 
@@ -1582,6 +1935,9 @@ if (import.meta.main) {
 			}
 			if ("decision" in result && result.operation === "retry") {
 				process.exit(result.decision === "retried" ? 0 : 1);
+			}
+			if ("decision" in result && result.operation === "resolve-thread") {
+				process.exit(result.decision === "resolved" ? 0 : 1);
 			}
 		}
 	} catch (error) {

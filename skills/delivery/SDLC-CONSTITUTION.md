@@ -42,10 +42,10 @@ terminal stop until the operator re-approves.
    Id `concurrent-independence`. Isolated worktrees, coordinator-owned
    ledger. Missing isolation stops rather than silently serialising.
 9. **NEVER** take human-owned actions.
-   Id `human-owned-actions`. Humans own merge, tracker close, release-risk
-   acceptance, failed-gate override, and live-skill install. The one merge
-   the factory performs is the gated `land` stage inside a continuous auto
-   run.
+   Id `human-owned-actions`. Humans own the actions below. The factory
+   merges only via the gated `land` stage in a continuous auto run. `strict`
+   is the default; only `autonomy: "permissive"` lets the gated
+   `forge-provider.ts resolve-thread` do `thread-resolve`.
 10. **NEVER** weaken security, validation, accessibility, recovery, or data
     protection for speed.
     Id `safety-floors`. Named safety floors stay on the frontier
@@ -81,7 +81,7 @@ stops; it never merges. Every other merge is a person's.
 
 After the operator approves the groomed plan, persist and hash: goal, scope,
 non-goals, tickets and dependencies, acceptance criteria, permitted writes,
-and these human-owned boundaries. Path:
+autonomy, and these human-owned boundaries. Path:
 `.delivery/runs/<id>.run-contract.json`.
 
 Fast-track `quick` preserves Commandments 2, 3, 5, 6, 7, 9, and 10 and is

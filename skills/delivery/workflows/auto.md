@@ -34,8 +34,8 @@ share `reference/next-step-table.md`.
 2. **Frozen run contract.** Once the groomed plan is approved, freeze it with
    `scripts/sdlc-constitution.ts freeze <draft.json>` to
    `.delivery/runs/<id>.run-contract.json` and record its path and hash in the
-   ledger (read `reference/auto-stage-rules.md` for version-1 fields and
-   `ciRetry`). Before each later stage, `delivery step <stage>` enforces
+   ledger (read `reference/auto-stage-rules.md` for version-1 fields,
+   `ciRetry`, and `autonomy`). Before each later stage, `delivery step <stage>` enforces
    `scripts/sdlc-constitution.ts check <run-contract.json> <stage> [ticket-key]`;
    non-zero exit is a terminal stop. Verify: contract hash is recorded in the
    ledger.

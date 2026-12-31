@@ -24,7 +24,7 @@ Do not add scope the frozen plan does not name.
 - **A bug gets its test first.** A failing test is proven red through `test-gate.ts` **before** any fix is written, then made green. A test is never edited just so it passes.
 - **One fix commit per actioned comment**, referencing the comment; its thread's reply carries the SHA. A `bug` also has its test-only commit first, because the red gate is bound to it. Formatting and spec updates go in the fix commit, never in a commit of their own.
 - **No patching the same assumption twice.** Every round is recorded with `review-rounds.ts`; a bug breaking an assumption an earlier round broke gets a premise check before any fix (step 5).
-- **Every assessed thread gets exactly one reply** (actioned, answered, or disputed) carrying the `auditComment` prefix. **Resolving a thread is never done here**; people own resolution.
+- **Every assessed thread gets exactly one reply** (actioned, answered, or disputed) carrying the `auditComment` prefix. **Resolving a thread is never done here**; people own resolution (permissive runs: gated `resolve-thread`).
 - **One batched round.** Every open comment on the change, from people or automated reviewers, is handled in this one round (plus `/mr-review` notes) with the same test-first and green discipline, never one round per thread.
 - **Replies come from the operator:** through `forge-provider.ts reply` with the normal forge credential, so each appears under the forge identity of the operator running this skill. Never post as another person or through a separate bot account.
 - **Replay safe.** A thread that already has an `address-comments` audit reply is complete and must not be classified, changed, or replied to again.
@@ -217,7 +217,7 @@ Do not add scope the frozen plan does not name.
    - actioned (`bug`/`test-gap`/`non-functional`, and `question` that required a change): state what changed and include the **commit SHA**. For a `test-gap`, also say the test was shown to fail when the behaviour is broken.
    - answered (a `question` that needed no change): the reply is the answer itself.
    - disputed (`nitpick`/`false-positive`): the reply gives the reasoning and ends with "disputed — human decides".
-   N assessed, unskipped comments get exactly N replies; none is silently ignored. **Never** mark any thread resolved.
+   N assessed, unskipped comments get exactly N replies; none is silently ignored. **Never** mark any thread resolved in this round.
 
 8. **Cumulative gates when code changed.** Stage 3 still runs
    `/code-review-max` and `/mr-review` on these fixes next, reviewing what

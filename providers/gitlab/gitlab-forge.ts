@@ -50,6 +50,7 @@ export const GITLAB_FORGE_OPERATIONS = [
 	"land",
 	"failures",
 	"retry",
+	"resolve-thread",
 	"recent-merged",
 	"branch-protection",
 ] as const;
@@ -873,6 +874,52 @@ async function handleLand(
 	});
 }
 
+// Only forge-provider.ts resolve-thread calls this, after its gate holds.
+async function handleResolveThread(
+	envelope: unknown,
+	deps: GitLabForgeDeps,
+): Promise<unknown> {
+	const { input, target, token } = await withContext(envelope, deps);
+	requireApproved(input);
+	const ref = requireText(input, "ref");
+	const headRevision = requireText(input, "headRevision");
+	const iid = gitlabIidFromRef(ref);
+	const discussionRef = requireText(input, "discussionId");
+	const current = await loadMergeRequest(deps, token, target, iid, ref);
+	if (headRevisionOf(current) !== headRevision) {
+		fail("The change has new commits; the thread was not resolved.");
+	}
+	const updated = await gitlabCall(
+		deps,
+		token,
+		"PUT",
+		apiUrl(
+			target,
+			`/merge_requests/${iid}/discussions/${encodeURIComponent(discussionRef)}`,
+		),
+		{ resolved: true },
+	);
+	const notes =
+		isRecord(updated) && Array.isArray(updated.notes) ? updated.notes : [];
+	const resolvable = notes.filter(
+		(note) => isRecord(note) && note.resolvable === true,
+	);
+	if (
+		!isRecord(updated) ||
+		asString(updated.id) !== discussionRef ||
+		resolvable.length === 0 ||
+		resolvable.some((note) => isRecord(note) && note.resolved !== true)
+	) {
+		fail("GitLab did not resolve the discussion.");
+	}
+	return receipt({
+		operation: "resolve-thread",
+		ref,
+		discussionId: discussionRef,
+		url: asString(current.url),
+	});
+}
+
 const LOG_TAIL_CHARACTERS = 4000;
 // Enough to tell one retry from two; the gate never allows more than one.
 const MAX_TRAIN_ATTEMPTS_COUNTED = 3;
@@ -1656,6 +1703,8 @@ export async function runGitLabForge(
 			return handleFailures(envelope, deps);
 		case "retry":
 			return handleRetry(envelope, deps);
+		case "resolve-thread":
+			return handleResolveThread(envelope, deps);
 		case "create":
 			return handleCreate(envelope, deps);
 		case "set-draft":

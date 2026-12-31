@@ -252,7 +252,7 @@ read `reference/async-answers.md`.
   the ledger.
 - After the MR opens, check back on it. No GO, and no queueing, while a comment
   on the change is unanswered: answer all open comments in one batched
-  `/address-comments` round by the operator's forge identity; threads are never resolved.
+  `/address-comments` round as the operator; strict runs never resolve threads.
 - The delivery skill changes only through `improve.md`, from an isolated,
   passing candidate, after explicit approval of its exact id and baseline;
   `/delivery auto` and retro never install changes.

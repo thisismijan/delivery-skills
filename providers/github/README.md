@@ -29,13 +29,14 @@ credentials never collide.
 
 `github-forge` operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`,
 `discussions`, `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`,
-`land`. It does not offer `failures` or `retry` yet, so a run that would
+`land`, `resolve-thread`. It does not offer `failures` or `retry` yet, so a run that would
 retry a CI failure stops for the operator. Listings
 paginate. Truncated diffs are refused. Draft pull requests are created. GitHub has no per-pull-request squash
 flag, so set squash merging as the repository default. The
 adapter does not merge, close, approve, delete, or resolve discussions, except
 that `land` squash-merges with the head commit as its guard after the forge
-provider's land gate holds. `approvals` uses each reviewer's latest decision:
+provider's land gate holds, and `resolve-thread` resolves one review thread
+after the forge provider's permissive-autonomy gate holds. `approvals` uses each reviewer's latest decision:
 at least one approval and no outstanding change request. Branch protection
 still applies, because GitHub refuses a merge it does not allow.
 

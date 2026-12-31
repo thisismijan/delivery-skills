@@ -292,5 +292,12 @@
 				"skill-install"
 			]
 		}
+	},
+	"autonomy": {
+		"default": "strict",
+		"permissiveWrites": {
+			"address-comments": ["thread-resolve"]
+		},
+		"alwaysStop": ["failed-gate", "safety-floors", "unapproved-merge"]
 	}
 }

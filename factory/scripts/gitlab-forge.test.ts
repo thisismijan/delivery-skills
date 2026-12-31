@@ -1084,3 +1084,81 @@ test("branch-protection reads GitLab protected branch and project gates strictly
 	});
 	expect(unauth.requests).toHaveLength(0);
 });
+
+test("resolve-thread resolves one discussion with the head guard", async () => {
+	const { deps, requests } = recordingDeps((request) => {
+		if (request.method === "PUT") {
+			return {
+				id: "abc",
+				notes: [
+					{ id: 1, resolvable: true, resolved: true },
+					{ id: 2, resolvable: false, system: true },
+				],
+			};
+		}
+		return loadFixture("merge-request.json");
+	});
+	const result = (await runGitLabForge(
+		"resolve-thread",
+		envelope({
+			approved: true,
+			ref: "42",
+			discussionId: "abc",
+			headRevision: HEAD,
+		}),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({
+		operation: "resolve-thread",
+		ref: "42",
+		discussionId: "abc",
+	});
+	expect(() =>
+		parseForgeOperationResult("resolve-thread", result),
+	).not.toThrow();
+	const puts = requests.filter((request) => request.method === "PUT");
+	expect(puts.map((request) => resource(request.url))).toEqual([
+		"/merge_requests/42/discussions/abc",
+	]);
+	expect(puts[0]?.body).toEqual({ resolved: true });
+});
+
+test("resolve-thread refuses a moved head, an unapproved request, or an unresolved response", async () => {
+	const { deps, requests } = recordingDeps((request) =>
+		request.method === "PUT"
+			? { id: "abc", notes: [{ id: 1, resolvable: true, resolved: false }] }
+			: loadFixture("merge-request.json"),
+	);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({
+				approved: true,
+				ref: "42",
+				discussionId: "abc",
+				headRevision: "b".repeat(40),
+			}),
+			deps,
+		),
+	).rejects.toThrow(/new commits/);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({ ref: "42", discussionId: "abc", headRevision: HEAD }),
+			deps,
+		),
+	).rejects.toThrow(/approved/);
+	expect(requests.some((request) => request.method === "PUT")).toBe(false);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({
+				approved: true,
+				ref: "42",
+				discussionId: "abc",
+				headRevision: HEAD,
+			}),
+			deps,
+		),
+	).rejects.toThrow(/did not resolve/);
+});

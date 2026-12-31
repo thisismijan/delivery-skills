@@ -81,8 +81,10 @@ stdin, and returns versioned normalized JSON on stdout.
 
 ### Requirement: Destructive lifecycle actions remain human-owned
 The normalized forge interface SHALL NOT expose merge, close, delete, approve,
-or discussion-resolution operations. The only way the factory merges is the
-gated `land` operation, and only inside a continuous auto run.
+or raw discussion-resolution operations. The only way the factory merges is the
+gated `land` operation, and only inside a continuous auto run. The only way it
+resolves a discussion is the gated `resolve-thread` operation, and only under a
+run contract that opts into permissive autonomy.
 
 #### Scenario: Delivery reaches merge readiness
 - **WHEN** all automated review and readiness gates pass outside a continuous auto run
@@ -91,6 +93,35 @@ gated `land` operation, and only inside a continuous auto run.
 #### Scenario: A raw merge is requested
 - **WHEN** a caller requests the `merge` operation from the forge provider or an adapter
 - **THEN** the request is refused as human-owned
+
+### Requirement: Permissive runs resolve a verified thread only through its gate
+The `resolve-thread` operation SHALL run only through the executable adapter,
+never through session tools. Before invoking the adapter it SHALL read the
+change and its discussions fresh and resolve only when, at one head: the frozen
+run contract checks for `address-comments` and the ticket, sets
+`autonomy: "permissive"`, and permits `thread-resolve`; the change is open at
+that head; the thread exists, is unresolved, and holds the reply that fixed or
+answered it at that head; later `code-review-max` and `mr-review` passes at that
+head are `ready` with zero blocking findings and zero safety-floor violations;
+and no person other than the operator or a factory author replied after the
+fix. Otherwise it SHALL stop with plain reasons and resolve nothing. A contract
+without `autonomy` SHALL be treated as `strict`.
+
+#### Scenario: Strict run
+- **WHEN** a run contract has no `autonomy` or sets `strict`, even with ready reviews
+- **THEN** `resolve-thread` stops and the thread stays with a person
+
+#### Scenario: Verified thread in a permissive run
+- **WHEN** a permissive contract permits `thread-resolve` and every check holds at the current head
+- **THEN** the adapter resolves that one thread and the result is `resolved`
+
+#### Scenario: Stale, disputed, or unsafe evidence
+- **WHEN** the head moved, a review pass is missing, not ready, or older than the reply, a blocking finding or safety-floor violation exists, the reply disputes the comment, or a person replied after the fix
+- **THEN** the result is `stop` and nothing is resolved
+
+#### Scenario: Raw resolution
+- **WHEN** a shell or API command resolves a review thread directly
+- **THEN** the mutation guard refuses it, whatever the run's autonomy
 
 ### Requirement: Approval evidence is revision-bound
 The `approvals` operation SHALL return who approved the change, whether every

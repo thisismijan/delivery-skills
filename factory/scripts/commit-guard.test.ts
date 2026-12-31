@@ -632,3 +632,31 @@ describe("hook protocols", () => {
 		expect(JSON.parse(stdout).agent_message).toBe("Command refused.");
 	});
 });
+
+describe("raw thread resolution stays blocked under permissive autonomy", () => {
+	test.each([
+		"gh api graphql -f query='mutation{resolveReviewThread(input:{threadId:\"PRRT_1\"}){thread{isResolved}}}'",
+		"glab api graphql -f query='mutation{discussionToggleResolve(input:{id:\"gid://d/1\",resolve:true}){errors}}'",
+		"glab api -X PUT projects/1/merge_requests/2/discussions/abc -f resolved=true",
+		"curl -X PUT -H 'PRIVATE-TOKEN: x' 'https://forge.example/api/v4/projects/1/merge_requests/2/discussions/abc?resolved=true'",
+		"gh pr merge 3 --squash",
+		"glab mr merge 3",
+		"gh pr close 3",
+		"glab mr approve 3",
+		"gh pr review 3 --approve",
+	])("refuses %s", (command) => {
+		const verdict = evaluateCommand(command);
+		expect(verdict.blocked).toBe(true);
+		expect(verdict.reason).toBe(
+			"Only a human may merge, close, approve, or resolve threads: these are human-owned actions.",
+		);
+	});
+
+	test("the gated forge-provider resolve-thread command is not a raw mutation", () => {
+		expect(
+			evaluateCommand(
+				'bun "${FACTORY_ROOT}/scripts/forge-provider.ts" resolve-thread .review/change-1/resolve-input.json',
+			),
+		).toEqual({ blocked: false });
+	});
+});

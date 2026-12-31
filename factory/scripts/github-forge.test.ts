@@ -1426,3 +1426,124 @@ test("branch-protection reads GitHub classic branch protection and rulesets stri
 	});
 	expect(unauth.requests).toHaveLength(0);
 });
+
+function reviewThreadDeps(resolved: { isResolved: boolean } | undefined) {
+	return pullDeps((request) => {
+		if (request.url !== "https://api.github.com/graphql") return undefined;
+		const body = request.body as {
+			query: string;
+			variables: Record<string, unknown>;
+		};
+		if (body.query.includes("reviewThreads")) {
+			expect(body.variables).toMatchObject({
+				owner: "acme",
+				name: "app",
+				number: 42,
+			});
+			return {
+				data: {
+					repository: {
+						pullRequest: {
+							reviewThreads: {
+								pageInfo: { hasNextPage: false, endCursor: null },
+								nodes: [
+									{
+										id: "PRRT_other",
+										isResolved: false,
+										comments: { nodes: [{ databaseId: 900 }] },
+									},
+									{
+										id: "PRRT_target",
+										isResolved: false,
+										comments: { nodes: [{ databaseId: 901 }] },
+									},
+								],
+							},
+						},
+					},
+				},
+			};
+		}
+		expect(body.query).toContain("resolveReviewThread");
+		expect(body.variables).toEqual({ threadId: "PRRT_target" });
+		return {
+			data: {
+				resolveReviewThread: {
+					thread: { id: "PRRT_target", ...resolved },
+				},
+			},
+		};
+	});
+}
+
+test("resolve-thread resolves the review thread rooted at the discussion id", async () => {
+	const { deps, requests } = reviewThreadDeps({ isResolved: true });
+	const result = (await runGitHubForge(
+		"resolve-thread",
+		envelope({
+			approved: true,
+			ref: "42",
+			discussionId: "901",
+			headRevision: HEAD,
+		}),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({
+		operation: "resolve-thread",
+		ref: "42",
+		discussionId: "901",
+	});
+	expect(() =>
+		parseForgeOperationResult("resolve-thread", result),
+	).not.toThrow();
+	const mutations = requests.filter((request) =>
+		JSON.stringify(request.body ?? "").includes("resolveReviewThread"),
+	);
+	expect(mutations).toHaveLength(1);
+});
+
+test("resolve-thread refuses a moved head, a bad id, an unapproved request, or an unresolved response", async () => {
+	const { deps, requests } = reviewThreadDeps({ isResolved: false });
+	const input = {
+		approved: true,
+		ref: "42",
+		discussionId: "901",
+		headRevision: HEAD,
+	};
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, headRevision: "b".repeat(40) }),
+			deps,
+		),
+	).rejects.toThrow(/new commits/);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, discussionId: "issue-comment:5" }),
+			deps,
+		),
+	).rejects.toThrow(/positive integer/);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, approved: undefined }),
+			deps,
+		),
+	).rejects.toThrow(/approved/);
+	expect(
+		requests.some((request) =>
+			JSON.stringify(request.body ?? "").includes("resolveReviewThread"),
+		),
+	).toBe(false);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, discussionId: "999" }),
+			deps,
+		),
+	).rejects.toThrow(/no review thread/);
+	await expect(
+		runGitHubForge("resolve-thread", envelope(input), deps),
+	).rejects.toThrow(/did not resolve/);
+});

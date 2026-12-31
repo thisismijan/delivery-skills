@@ -944,7 +944,7 @@ for every operation's input shape.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`, `discussions`,
 `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`,
-`recent-merged`, `branch-protection`. Also `plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
+`resolve-thread`, `recent-merged`, `branch-protection`. Also `plan` and `normalize` for session-tool transport. `land`, `retry`, and `resolve-thread` are adapter-only: `plan`
 refuses them when no executable adapter is advertised, and `normalize` never accepts them.
 
 `recent-merged` is strictly read-only, takes `{ "limit": 50 }` (default `50`,
@@ -980,6 +980,16 @@ already been retried. Train jobs cannot be retried, so a failed train is
 re-added to the merge train instead. It returns `decision` `retried` or `stop`
 with plain reasons, and exits 0 or 1 to match. An adapter that does not offer
 `failures` or `retry` makes the run stop for the operator.
+
+`resolve-thread` takes `ref`, `discussionId`, `headRevision`, `ticketKey`,
+`runContractPath`, `evidencePath`, and `approved: true`. It resolves one review
+thread only when the frozen run contract sets `autonomy: "permissive"` and
+permits `thread-resolve`, the thread was fixed or answered at that head, later
+`code-review-max` and `mr-review` passes at that head are ready with no
+blocking finding or safety-floor violation, and no person disputed it since.
+It returns `decision` `resolved` or `stop` with plain reasons, and exits 0 or 1
+to match. Strict runs, the default, always stop. See
+`skills/delivery/reference/permissive-autonomy.md`.
 
 `pipeline` takes `{ "revision": "<sha>" }` and returns evidence bound to that
 exact revision. Delivery uses normalized pipeline evidence from `read` for the
