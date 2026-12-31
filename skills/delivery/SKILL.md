@@ -61,6 +61,7 @@ go on; a `prose` reply to a `clarify` asks again. `natural`: use its `args`.
 | `^quick\s+.+` | Quick | `workflows/quick.md` |
 | `^debug\s+.+` | Debug | `workflows/debug.md` (read-only) |
 | `^research\s+.+` | Research | `workflows/empirical-research.md` (read-only) |
+| `^hillclimb\s+.+` | Hillclimb | `workflows/hillclimb.md` (opt-in) |
 | `^review\s+\d+(\s+\S+)?$` | Review | Stage 3 |
 | `^address\s+\S+$` | Address comments | Stage 3, address-comments only |
 | `^ship\s+\d+$` | Release readiness | Stage 4 |

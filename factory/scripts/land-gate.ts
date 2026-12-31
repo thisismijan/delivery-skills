@@ -289,7 +289,12 @@ export function decideLand(input: LandGateInput): LandGateResult {
 		}
 	}
 	const impact = input.trunkImpact;
-	if (impact?.requiresReReview) {
+	const impactRequiresReReview =
+		impact !== undefined &&
+		(impact.requiresReReview ||
+			impact.kind === "overlapping-or-ci-config" ||
+			impact.kind === "caller-or-dependency");
+	if (impactRequiresReReview) {
 		stop.push(
 			`The target moved after review (${impact.kind}${impact.reason ? `: ${impact.reason}` : ""}); rebase and run a delta review before landing.`,
 		);

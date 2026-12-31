@@ -15,19 +15,19 @@ function checkoutOnly(name: string, body: () => void): void {
 	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
 }
 
-type GenericBoundary = typeof import("../../../factory/scripts/generic-boundary");
-type SkillQuality = typeof import("../../../factory/scripts/skill-quality");
-type SkillSize = typeof import("../../../factory/scripts/skill-size");
+import type * as GenericBoundary from "../../../factory/scripts/generic-boundary";
+import type * as SkillQuality from "../../../factory/scripts/skill-quality";
+import type * as SkillSize from "../../../factory/scripts/skill-size";
 
 const genericBoundary = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "generic-boundary.ts")) : {}
-) as GenericBoundary;
+) as typeof GenericBoundary;
 const skillQuality = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-quality.ts")) : {}
-) as SkillQuality;
+) as typeof SkillQuality;
 const skillSize = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-size.ts")) : {}
-) as SkillSize;
+) as typeof SkillSize;
 
 const { scanText } = genericBoundary;
 const { SKILL_QUALITY_ALLOWLIST, workflowQualityIssues } = skillQuality;
@@ -128,93 +128,100 @@ describe("LOCAL-17 debug workflow", () => {
 	});
 });
 
-checkoutOnly("LOCAL-17 checkout-only agent, quality, and ceiling checks", () => {
-	describe("read-only explorers", () => {
-		const ceilings = readCeilings();
+checkoutOnly(
+	"LOCAL-17 checkout-only agent, quality, and ceiling checks",
+	() => {
+		describe("read-only explorers", () => {
+			const ceilings = readCeilings();
 
-		for (const file of [EXPLORER, ANALYST]) {
-			describe(file, () => {
-				const text = readPack(file);
-
-				test("stays strictly read-only with Read, Grep, Glob", () => {
-					expect(frontmatterTools(text)).toBe("Read, Grep, Glob");
-					expect(text).toMatch(/\*\*no\*\* `Bash`/);
-					expect(text).toContain("**no MCP tools**");
-				});
-
-				test("keeps the past-decisions section and adds change discussion rationale", () => {
-					const paragraph = flat(pastDecisionsParagraph(text));
-					expect(paragraph).toContain("`openspec/specs/*/spec.md`");
-					expect(paragraph).toContain("`openspec/changes/archive/`");
-					expect(paragraph).toContain(
-						"Use any change discussion rationale in your context, such as review notes on past change requests.",
-					);
-					expect(paragraph).toContain(
-						"Cite its trade-offs and constraints before you recommend a change.",
-					);
-					expect(paragraph).toContain("You cannot fetch it.");
-				});
-
-				test("stays within its recorded ceiling and the ceiling was not raised", () => {
-					const size = Buffer.byteLength(text, "utf8");
-					expect(size).toBeLessThanOrEqual(ceilings[file] as number);
-				});
-			});
-		}
-
-		test("both agents keep the shared past-decisions paragraph in parity", () => {
-			const shared = [
-				"## Read past decisions first",
-				"Before reading code, look for decisions already made about this area, so that nobody reopens a question that was settled.",
-				"Glob `openspec/specs/*/spec.md`, and for each capability whose name or text shares the input's domain terms, read its Purpose and its requirement titles.",
-				"Read only the ones that bear on this input. Use any change discussion rationale in your context, such as review notes on past change requests. Cite its trade-offs and constraints before you recommend a change. You cannot fetch it.",
-			];
 			for (const file of [EXPLORER, ANALYST]) {
-				const text = flat(readPack(file));
-				for (const fragment of shared) expect(text).toContain(fragment);
+				describe(file, () => {
+					const text = readPack(file);
+
+					test("stays strictly read-only with Read, Grep, Glob", () => {
+						expect(frontmatterTools(text)).toBe("Read, Grep, Glob");
+						expect(text).toMatch(/\*\*no\*\* `Bash`/);
+						expect(text).toContain("**no MCP tools**");
+					});
+
+					test("keeps the past-decisions section and adds change discussion rationale", () => {
+						const paragraph = flat(pastDecisionsParagraph(text));
+						expect(paragraph).toContain("`openspec/specs/*/spec.md`");
+						expect(paragraph).toContain("`openspec/changes/archive/`");
+						expect(paragraph).toContain(
+							"Use any change discussion rationale in your context, such as review notes on past change requests.",
+						);
+						expect(paragraph).toContain(
+							"Cite its trade-offs and constraints before you recommend a change.",
+						);
+						expect(paragraph).toContain("You cannot fetch it.");
+					});
+
+					test("stays within its recorded ceiling and the ceiling was not raised", () => {
+						const size = Buffer.byteLength(text, "utf8");
+						expect(size).toBeLessThanOrEqual(ceilings[file] as number);
+					});
+				});
+			}
+
+			test("both agents keep the shared past-decisions paragraph in parity", () => {
+				const shared = [
+					"## Read past decisions first",
+					"Before reading code, look for decisions already made about this area, so that nobody reopens a question that was settled.",
+					"Glob `openspec/specs/*/spec.md`, and for each capability whose name or text shares the input's domain terms, read its Purpose and its requirement titles.",
+					"Read only the ones that bear on this input. Use any change discussion rationale in your context, such as review notes on past change requests. Cite its trade-offs and constraints before you recommend a change. You cannot fetch it.",
+				];
+				for (const file of [EXPLORER, ANALYST]) {
+					const text = flat(readPack(file));
+					for (const fragment of shared) expect(text).toContain(fragment);
+				}
+			});
+
+			test("the explorer and analyst ceilings are unchanged", () => {
+				expect(ceilings[EXPLORER]).toBe(3051);
+				expect(Buffer.byteLength(readPack(EXPLORER), "utf8")).toBeLessThan(
+					3051,
+				);
+				expect(ceilings[ANALYST]).toBe(6138);
+				expect(Buffer.byteLength(readPack(ANALYST), "utf8")).toBeLessThan(6138);
+			});
+		});
+
+		describe("debug quality, size, and generic boundary checks", () => {
+			const debugText = readPack(DEBUG);
+
+			test("passes the skill-quality allowlist with verify cues and an Error recovery table", () => {
+				const spec = SKILL_QUALITY_ALLOWLIST.find(
+					(entry) => entry.file === DEBUG,
+				);
+				expect(spec).toBeDefined();
+				expect(debugText).toContain("## Error recovery");
+				expect(debugText.match(/^### \d+\./gm)?.length).toBeGreaterThanOrEqual(
+					5,
+				);
+				expect(workflowQualityIssues(spec as never, debugText)).toEqual([]);
+			});
+
+			test("stays under its ceiling, which was not raised", () => {
+				expect(readCeilings()[DEBUG]).toBe(5251);
+				expect(Buffer.byteLength(debugText, "utf8")).toBeLessThanOrEqual(5251);
+			});
+
+			test("skill-size check passes with no ceiling raised", () => {
+				const result = runSkillSizeCli(["check"]);
+				expect([result.exitCode, result.stderr]).toEqual([0, ""]);
+			});
+
+			for (const file of TOUCHED) {
+				test(`${file} has no host, forge, tracker, or product names`, () => {
+					expect(scanText(readPack(file), file)).toEqual([]);
+					expect(readPack(file)).not.toMatch(PRODUCT_NAMES);
+				});
+
+				test(`${file} has no em or en dashes`, () => {
+					expect(readPack(file)).not.toMatch(DASHES);
+				});
 			}
 		});
-
-		test("the explorer and analyst ceilings are unchanged", () => {
-			expect(ceilings[EXPLORER]).toBe(3051);
-			expect(Buffer.byteLength(readPack(EXPLORER), "utf8")).toBeLessThan(3051);
-			expect(ceilings[ANALYST]).toBe(6138);
-			expect(Buffer.byteLength(readPack(ANALYST), "utf8")).toBeLessThan(6138);
-		});
-	});
-
-	describe("debug quality, size, and generic boundary checks", () => {
-		const debugText = readPack(DEBUG);
-
-		test("passes the skill-quality allowlist with verify cues and an Error recovery table", () => {
-			const spec = SKILL_QUALITY_ALLOWLIST.find(
-				(entry) => entry.file === DEBUG,
-			);
-			expect(spec).toBeDefined();
-			expect(debugText).toContain("## Error recovery");
-			expect(debugText.match(/^### \d+\./gm)?.length).toBeGreaterThanOrEqual(5);
-			expect(workflowQualityIssues(spec as never, debugText)).toEqual([]);
-		});
-
-		test("stays under its ceiling, which was not raised", () => {
-			expect(readCeilings()[DEBUG]).toBe(5251);
-			expect(Buffer.byteLength(debugText, "utf8")).toBeLessThanOrEqual(5251);
-		});
-
-		test("skill-size check passes with no ceiling raised", () => {
-			const result = runSkillSizeCli(["check"]);
-			expect([result.exitCode, result.stderr]).toEqual([0, ""]);
-		});
-
-		for (const file of TOUCHED) {
-			test(`${file} has no host, forge, tracker, or product names`, () => {
-				expect(scanText(readPack(file), file)).toEqual([]);
-				expect(readPack(file)).not.toMatch(PRODUCT_NAMES);
-			});
-
-			test(`${file} has no em or en dashes`, () => {
-				expect(readPack(file)).not.toMatch(DASHES);
-			});
-		}
-	});
-});
+	},
+);

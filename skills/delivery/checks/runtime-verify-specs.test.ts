@@ -23,22 +23,21 @@ function checkoutOnly(name: string, body: () => void): void {
 	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
 }
 
-type GenericBoundary = typeof import("../../../factory/scripts/generic-boundary");
-type RuntimeVerify = typeof import("../../../factory/scripts/runtime-verify");
-type RuntimeVerifyUpkeep =
-	typeof import("../../../factory/scripts/runtime-verify-upkeep");
+import type * as GenericBoundary from "../../../factory/scripts/generic-boundary";
+import type * as RuntimeVerify from "../../../factory/scripts/runtime-verify";
+import type * as RuntimeVerifyUpkeep from "../../../factory/scripts/runtime-verify-upkeep";
 
 const genericBoundary = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "generic-boundary.ts")) : {}
-) as GenericBoundary;
+) as typeof GenericBoundary;
 const runtimeVerify = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "runtime-verify.ts")) : {}
-) as RuntimeVerify;
+) as typeof RuntimeVerify;
 const runtimeVerifyUpkeep = (
 	IN_CHECKOUT
 		? await import(join(FACTORY_SCRIPTS, "runtime-verify-upkeep.ts"))
 		: {}
-) as RuntimeVerifyUpkeep;
+) as typeof RuntimeVerifyUpkeep;
 
 const { scanText } = genericBoundary;
 const { findPlaceholders, scaffoldVerifyContract } = runtimeVerify;

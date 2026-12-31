@@ -209,6 +209,7 @@ export async function auditWorktreeFleet(
 ): Promise<WorktreeFleetReport> {
 	const repoRoot = options.repoRoot;
 	const apply = options.apply === true;
+	const sessionsProvided = options.sessions !== undefined;
 	const sessions = options.sessions ?? [];
 	const dispatches = options.dispatches ?? [];
 
@@ -257,6 +258,8 @@ export async function auditWorktreeFleet(
 		if (participants.length > 0) {
 			reasons.push("active session");
 			entry.sessionIds = participants.map((p) => p.session.id);
+		} else if (!sessionsProvided && apply) {
+			reasons.push("session liveness unproven: pass --sessions for --apply");
 		}
 		const workerKeys = liveWorkerKeysFor(worktree, dispatches, repoRoot);
 		if (workerKeys.length > 0) {
@@ -333,13 +336,20 @@ if (import.meta.main) {
 			dispatchPath === undefined
 				? discoverDispatches(repoRoot)
 				: [WorkerDispatch.parse(await Bun.file(dispatchPath).json())];
+		const apply = args.includes("--apply");
+		if (apply && sessionsPath === undefined) {
+			console.error(
+				"session liveness unproven: --apply requires --sessions <sessions.json>",
+			);
+			process.exit(1);
+		}
 		const sessions =
 			sessionsPath === undefined
-				? []
+				? undefined
 				: parseSessionList(await Bun.file(sessionsPath).json());
 		const report = await auditWorktreeFleet({
 			repoRoot,
-			apply: args.includes("--apply"),
+			apply,
 			sessions,
 			dispatches,
 			base: flagValue(args, "--base"),

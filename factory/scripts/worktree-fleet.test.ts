@@ -464,3 +464,29 @@ test("the monitor exposes no worktree cleanup endpoint and never loads fleet cle
 		}
 	}
 });
+
+test("--apply refuses to remove worktrees when session liveness is not supplied", async () => {
+	const fleet = fixture();
+	const report = await auditWorktreeFleet({
+		repoRoot: fleet.primary,
+		apply: true,
+		dispatches: [],
+	});
+	expect(report.summary.removed).toBe(0);
+	expect(existsSync(fleet.done)).toBe(true);
+	const doneEntry = report.worktrees.find((w) => w.path === fleet.done);
+	expect(doneEntry?.reasons.join(" ")).toMatch(/session liveness unproven/i);
+
+	const cli = Bun.spawnSync(
+		[
+			"bun",
+			join(import.meta.dir, "worktree-fleet.ts"),
+			fleet.primary,
+			"--apply",
+		],
+		{ stdout: "pipe", stderr: "pipe", env: GIT_ENV },
+	);
+	expect(cli.exitCode).toBe(1);
+	expect(cli.stderr.toString()).toMatch(/--sessions/);
+	expect(existsSync(fleet.done)).toBe(true);
+});

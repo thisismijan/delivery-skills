@@ -15,19 +15,19 @@ function checkoutOnly(name: string, body: () => void): void {
 	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
 }
 
-type GenericBoundary = typeof import("../../../factory/scripts/generic-boundary");
-type SkillQuality = typeof import("../../../factory/scripts/skill-quality");
-type SkillSize = typeof import("../../../factory/scripts/skill-size");
+import type * as GenericBoundary from "../../../factory/scripts/generic-boundary";
+import type * as SkillQuality from "../../../factory/scripts/skill-quality";
+import type * as SkillSize from "../../../factory/scripts/skill-size";
 
 const genericBoundary = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "generic-boundary.ts")) : {}
-) as GenericBoundary;
+) as typeof GenericBoundary;
 const skillQuality = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-quality.ts")) : {}
-) as SkillQuality;
+) as typeof SkillQuality;
 const skillSize = (
 	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-size.ts")) : {}
-) as SkillSize;
+) as typeof SkillSize;
 
 const { scanText } = genericBoundary;
 const { SKILL_QUALITY_ALLOWLIST, workflowQualityIssues } = skillQuality;
@@ -69,7 +69,9 @@ describe("LOCAL-18 discovery prototyping in Step 4", () => {
 
 	test("Step 4 points to the prototyping reference, which exists", () => {
 		expect(step4).toContain("`reference/discovery-prototyping.md`");
-		expect(() => readDelivery("reference/discovery-prototyping.md")).not.toThrow();
+		expect(() =>
+			readDelivery("reference/discovery-prototyping.md"),
+		).not.toThrow();
 	});
 
 	test("the pointer sits before the decision brief and the recommendation reveal", () => {
@@ -250,38 +252,41 @@ describe("LOCAL-18 entries registration and dash-free prose", () => {
 	});
 });
 
-checkoutOnly("LOCAL-18 checkout-only quality, ceiling, and boundary checks", () => {
-	test("discovery.md stays under its byte ceiling and the ceiling is unchanged", () => {
-		expect(readCeilings()[DISCOVERY]).toBe(8748);
-		expect(bytes(readPack(DISCOVERY))).toBeLessThanOrEqual(8748);
-	});
-
-	test("hillclimb.md passes skill-quality and stays under its recorded ceiling", () => {
-		const text = readPack(HILLCLIMB);
-		const spec = SKILL_QUALITY_ALLOWLIST.find((e) => e.file === HILLCLIMB);
-		expect(spec).toBeDefined();
-		expect(workflowQualityIssues(spec as never, text)).toEqual([]);
-		const ceiling = readCeilings()[HILLCLIMB];
-		expect(ceiling).toBeDefined();
-		expect(bytes(text)).toBeLessThanOrEqual(ceiling as number);
-	});
-
-	test("no cold-start path includes hillclimb.md and skill-size check passes", () => {
-		const sizes = runSkillSizeCli(["check"]);
-		expect([sizes.exitCode, sizes.stderr]).toEqual([0, ""]);
-		for (const key of Object.keys(readCeilings()))
-			if (key.startsWith("cold-start:")) expect(key).not.toMatch(/hillclimb/);
-	});
-
-	for (const file of TOUCHED) {
-		test(`${file} passes generic-boundary scanText`, () => {
-			expect(scanText(readPack(file), file)).toEqual([]);
-			expect(readPack(file)).not.toMatch(PRODUCT_NAMES);
+checkoutOnly(
+	"LOCAL-18 checkout-only quality, ceiling, and boundary checks",
+	() => {
+		test("discovery.md stays under its byte ceiling and the ceiling is unchanged", () => {
+			expect(readCeilings()[DISCOVERY]).toBe(8748);
+			expect(bytes(readPack(DISCOVERY))).toBeLessThanOrEqual(8748);
 		});
-	}
 
-	test("the hillclimb entry body passes generic-boundary scanText", () => {
-		const body = section(readPack(ENTRIES), "## Entry — Hillclimb");
-		expect(scanText(body, ENTRIES)).toEqual([]);
-	});
-});
+		test("hillclimb.md passes skill-quality and stays under its recorded ceiling", () => {
+			const text = readPack(HILLCLIMB);
+			const spec = SKILL_QUALITY_ALLOWLIST.find((e) => e.file === HILLCLIMB);
+			expect(spec).toBeDefined();
+			expect(workflowQualityIssues(spec as never, text)).toEqual([]);
+			const ceiling = readCeilings()[HILLCLIMB];
+			expect(ceiling).toBeDefined();
+			expect(bytes(text)).toBeLessThanOrEqual(ceiling as number);
+		});
+
+		test("no cold-start path includes hillclimb.md and skill-size check passes", () => {
+			const sizes = runSkillSizeCli(["check"]);
+			expect([sizes.exitCode, sizes.stderr]).toEqual([0, ""]);
+			for (const key of Object.keys(readCeilings()))
+				if (key.startsWith("cold-start:")) expect(key).not.toMatch(/hillclimb/);
+		});
+
+		for (const file of TOUCHED) {
+			test(`${file} passes generic-boundary scanText`, () => {
+				expect(scanText(readPack(file), file)).toEqual([]);
+				expect(readPack(file)).not.toMatch(PRODUCT_NAMES);
+			});
+		}
+
+		test("the hillclimb entry body passes generic-boundary scanText", () => {
+			const body = section(readPack(ENTRIES), "## Entry — Hillclimb");
+			expect(scanText(body, ENTRIES)).toEqual([]);
+		});
+	},
+);

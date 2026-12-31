@@ -480,4 +480,20 @@ describe("CLI", () => {
 		expect(help.code).toBe(0);
 		expect(help.stdout).toContain("validate-command");
 	});
+
+	test("rejects hidden probes via piped shell, stdin redirect, xargs, find -exec, and inline interpreter flags", () => {
+		const hiddenProbes = [
+			"echo kubectl delete ns prod tests/a.test.ts | sh",
+			"sh < tests/fixtures/probe.sh",
+			"printf psql tests/a.ts | bash",
+			"find tests -name x.test.ts -exec ssh deploybox true ;",
+			"xargs -a tests/hosts.txt ssh",
+			'python3 -c "import socket" tests/a.py',
+			'node -e "console.log(1)" tests/a.ts',
+		];
+		for (const cmd of hiddenProbes) {
+			const res = validateReproCommand(cmd);
+			expect(res.valid, cmd).toBe(false);
+		}
+	});
 });

@@ -38,8 +38,8 @@ export type SafetyFloorTopic = (typeof TRIAGE_SAFETY_FLOOR_TOPICS)[number];
 
 const FLOOR_TERMS: Record<SafetyFloorTopic, RegExp> = {
 	security:
-		/\b(?:security|secure|insecure|vulnerab\w*|exploit\w*|csrf|xss|ssrf|injection|sqli|cve-\d+|encrypt\w*|decrypt\w*|crypto\w*|secrets?|credentials?)\b/i,
-	auth: /\b(?:auth|authn|authz|authenticat\w*|authori[sz]\w*|unauthori[sz]ed|login|logout|sessions?|tokens?|passwords?|permissions?|access control|oauth)\b/i,
+		/\b(?:security|secure|insecure|vulnerab\w*|exploit\w*|csrf|xss|ssrf|xxe|rce|injection|sqli|cve-\d+|encrypt\w*|decrypt\w*|crypto\w*|secrets?|credentials?|path traversal|directory traversal|traversal|remote code execution|arbitrary code execution|command injection|privilege escalation|deseriali[sz]\w*|saniti[sz]\w*|leak(?:s|ed|ing)?|unescaped)\b/i,
+	auth: /\b(?:auth|authn|authz|(?:un|re|de)?authenticat\w*|(?:un)?authori[sz]\w*|login|logout|sessions?|tokens?|passwords?|permissions?|access control|oauth)\b/i,
 	privacy:
 		/\b(?:privacy|private data|pii|personal data|personally identifiable|gdpr|consent|anonymi[sz]\w*)\b/i,
 	billing:
@@ -50,7 +50,7 @@ const FLOOR_TERMS: Record<SafetyFloorTopic, RegExp> = {
 	idempotency:
 		/\b(?:idempoten\w*|retr(?:y|ies|ied)|duplicate (?:write|delivery|charge|event)s?|exactly[- ]once|at[- ]least[- ]once)\b/i,
 	concurrency:
-		/\b(?:concurren\w*|race conditions?|races?|racy|deadlocks?|mutex\w*|locks?|locking|atomic\w*|thread[- ]safe\w*|parallel writes?)\b/i,
+		/\b(?:concurren\w*|race conditions?|races?|racy|toctou|check[- ]then[- ]use|deadlocks?|mutex\w*|locks?|locking|atomic\w*|thread[- ]safe\w*|parallel writes?)\b/i,
 };
 
 export function safetyFloorTopics(text: string): SafetyFloorTopic[] {

@@ -622,4 +622,19 @@ describe("CLI", () => {
 		expect(out.code).toBe(2);
 		expect(out.stderr).toMatch(/usage/);
 	});
+
+	test("safety floor catches unauthenticated, traversal, RCE, privilege escalation, leaks, and TOCTOU", () => {
+		const cases = [
+			"Endpoint is reachable unauthenticated",
+			"Possible path traversal via the filename parameter",
+			"Allows privilege escalation to admin",
+			"Remote code execution via unsafe eval",
+			"Passed to the shell unescaped (RCE)",
+			"Leaks the API key in application logs",
+			"TOCTOU race between check and use",
+		];
+		for (const body of cases) {
+			expect(safetyFloorTopics(body).length, body).toBeGreaterThan(0);
+		}
+	});
 });

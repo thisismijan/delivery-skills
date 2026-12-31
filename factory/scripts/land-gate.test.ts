@@ -797,4 +797,23 @@ describe("decideLand trunk impact and rebase cap", () => {
 		expect(result.decision).toBe("stop");
 		expect(result.reasons.length).toBe(2);
 	});
+
+	test("stops on overlapping-or-ci-config and caller-or-dependency even if requiresReReview is false", () => {
+		for (const kind of [
+			"overlapping-or-ci-config",
+			"caller-or-dependency",
+		] as const) {
+			const result = decideLand(
+				input({
+					trunkImpact: {
+						kind,
+						requiresReReview: false,
+						reason: "caller drift",
+					},
+				}),
+			);
+			expect(result.decision, kind).toBe("stop");
+			expect(result.reasons.join(" "), kind).toContain(kind);
+		}
+	});
 });

@@ -1603,6 +1603,30 @@ describe("self-proof and evidence preservation artifacts", () => {
 			]);
 			expect(badFlag.exitCode).toBe(1);
 			expect(badFlag.stderr).toContain("--self-proof");
+
+			const staleCheck = await runRuntimeVerifyCli([
+				"check",
+				root,
+				"--change",
+				"e2e-input",
+				"--head",
+				"9999999999",
+				"--require-self-proof",
+			]);
+			expect(staleCheck.exitCode).toBe(1);
+			expect(staleCheck.stderr).toContain("self-proof required");
+
+			const noSurfacesMissing = await runRuntimeVerifyCli([
+				"check",
+				root,
+				"--change",
+				"missing-change",
+				"--head",
+				"abcdef1234",
+				"--require-self-proof",
+			]);
+			expect(noSurfacesMissing.exitCode).toBe(1);
+			expect(noSurfacesMissing.stderr).toContain("self-proof required");
 		});
 	});
 });

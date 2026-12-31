@@ -140,9 +140,21 @@ const SYSTEM_COMMANDS = new Set([
 
 const UNBOUNDED_COMMANDS = new Set(["nohup", "watch", "disown", "setsid"]);
 
-const HIDDEN_COMMANDS = new Set(["eval", "exec", "source", "."]);
+const HIDDEN_COMMANDS = new Set(["eval", "exec", "source", ".", "xargs"]);
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+
+const INLINE_CODE_INTERPRETERS: ReadonlyArray<{
+	names: RegExp;
+	flags: ReadonlySet<string>;
+}> = [
+	{ names: /^python(?:\d+(?:\.\d+)*)?$/, flags: new Set(["-c"]) },
+	{
+		names: /^(?:node|nodejs|bun|deno)$/,
+		flags: new Set(["-e", "--eval", "-p", "--print"]),
+	},
+	{ names: /^(?:ruby|perl|php)$/, flags: new Set(["-e", "-r"]) },
+];
 
 const GIT_NETWORK = new Set([
 	"push",
@@ -413,24 +425,69 @@ export function validateReproCommand(command: string): ReproCommandCheck {
 		if (HIDDEN_COMMANDS.has(name)) {
 			reasons.push(`${name} hides what runs, so the command cannot be checked`);
 		}
-		if (SHELLS.has(name) && args.includes("-c")) {
+		if (
+			name === "find" &&
+			args.some(
+				(arg) =>
+					arg === "-exec" ||
+					arg === "-execdir" ||
+					arg === "-ok" ||
+					arg === "-okdir",
+			)
+		) {
 			reasons.push(
-				`${name} -c hides what runs, so the command cannot be checked`,
+				"find -exec hides what runs, so the command cannot be checked",
 			);
 		}
-		if (REMOTE_SHELLS.has(name)) {
-			live(`${name} reaches another machine`);
+		for (const interpreter of INLINE_CODE_INTERPRETERS) {
+			if (
+				interpreter.names.test(name) &&
+				args.some(
+					(arg) =>
+						interpreter.flags.has(arg) ||
+						[...interpreter.flags].some((flag) => arg.startsWith(`${flag}=`)),
+				)
+			) {
+				reasons.push(
+					`${name} inline code execution hides what runs, so the command cannot be checked`,
+				);
+			}
 		}
-		if (ENVIRONMENT_CLIS.has(name)) {
-			live(`${name} acts on live infrastructure`);
+		if (SHELLS.has(name)) {
+			const hasStdinRedirect = segment.some(
+				(token) => token === "<" || token.startsWith("<"),
+			);
+			const firstScriptArg = args.find((arg) => !arg.startsWith("-"));
+			if (args.includes("-c")) {
+				reasons.push(
+					`${name} -c hides what runs, so the command cannot be checked`,
+				);
+			} else if (
+				hasStdinRedirect ||
+				!firstScriptArg ||
+				!isRepoLocalTarget(firstScriptArg)
+			) {
+				reasons.push(
+					`${name} without a repo-local script path hides what runs, so the command cannot be checked`,
+				);
+			}
 		}
-		if (DATABASE_CLIENTS.has(name)) {
-			const hosts = [
-				...hostFlagValues(args),
-				...args.flatMap((arg) => arg.match(URL_PATTERN) ?? []).map(urlHost),
-			];
-			if (hosts.length === 0 || !hosts.every(isLoopbackHost)) {
-				live(`${name} needs an explicit loopback host, never a remote one`);
+		for (const word of words) {
+			const base = word.includes("/") ? (word.split("/").pop() ?? word) : word;
+			if (REMOTE_SHELLS.has(base)) {
+				live(`${base} reaches another machine`);
+			}
+			if (ENVIRONMENT_CLIS.has(base)) {
+				live(`${base} acts on live infrastructure`);
+			}
+			if (DATABASE_CLIENTS.has(base)) {
+				const hosts = [
+					...hostFlagValues(args),
+					...args.flatMap((arg) => arg.match(URL_PATTERN) ?? []).map(urlHost),
+				];
+				if (hosts.length === 0 || !hosts.every(isLoopbackHost)) {
+					live(`${base} needs an explicit loopback host, never a remote one`);
+				}
 			}
 		}
 		if (HTTP_CLIENTS.has(name)) {

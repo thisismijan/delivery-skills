@@ -1651,8 +1651,8 @@ export async function runRuntimeVerifyCli(
 				requirePassed && result.shouldRun && result.status !== "passed";
 			const failedSelfProof =
 				requireSelfProof &&
-				result.shouldRun &&
 				!(
+					result.status === "passed" &&
 					result.artifact?.selfProofPassed === true &&
 					result.artifact.evidencePreservedAfterCleanup === true
 				);

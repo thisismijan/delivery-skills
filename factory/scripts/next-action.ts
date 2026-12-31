@@ -435,6 +435,13 @@ function selectForEntry(
 		return { kind: "run", verb: "quick", singleStep: true };
 	}
 
+	if (entry.kind === "explicit-verb" && entry.verb === "hillclimb") {
+		if (entry.rest.trim() === "") {
+			return stopped("Hillclimb requires a target metric or fixture.");
+		}
+		return { kind: "run", verb: "hillclimb", singleStep: true };
+	}
+
 	if (isExecuting(input.status)) {
 		if (!input.recovery) {
 			return stopped(

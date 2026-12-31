@@ -558,6 +558,19 @@ export const LandForgeChangeInput = approvedMutation({
 			requiresReReview: z.boolean(),
 			reason: z.string().optional(),
 		})
+		.superRefine((impact, ctx) => {
+			if (
+				(impact.kind === "overlapping-or-ci-config" ||
+					impact.kind === "caller-or-dependency") &&
+				!impact.requiresReReview
+			) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["requiresReReview"],
+					message: `trunkImpact kind '${impact.kind}' always requires re-review`,
+				});
+			}
+		})
 		.optional(),
 	rebaseAttempts: z.number().int().nonnegative().optional(),
 	maxRebaseAttempts: z.number().int().positive().optional(),
