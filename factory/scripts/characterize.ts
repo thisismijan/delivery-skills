@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { TEST_PATH } from "./diff-scan";
+import { detectStatefulSubsystems } from "./formal-verify";
 import { impactPaths } from "./plan-drift";
 import { plannedPaths } from "./planned-paths";
 import { NON_CODE_PREFIXES } from "./review-fanout";
@@ -11,6 +12,10 @@ import { type Zone, loadZones, zoneHits, zonesRoot } from "./zone-map";
 export const CHARACTERIZE_INVOCATION = "scripts/characterize.ts check <repoRoot> <changeDir>";
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
 export const CHARACTERIZE_ARCHETYPES_INVOCATION = "scripts/characterize.ts archetypes <repoRoot> <changeDir>";
+
+const DOC_PATH = /(^|\/)docs?\/|\.(md|mdx|txt|rst|adoc)$/i;
+
+export const FORMAL_VERIFY_FLAG = "--formal-verify";
 
 const SOURCE =
 	/\.(c|cc|cpp|cs|go|java|js|jsx|kt|mjs|cjs|php|py|rb|rs|scala|swift|ts|tsx)$/;
@@ -26,11 +31,15 @@ export interface Characterization {
 	characterize: boolean;
 }
 
+// Opt-in only: never part of a default classification.
+export const FORMAL_VERIFICATION_ARCHETYPE = "formal-verification" as const;
+
 export type TestArchetype =
 	| "differential"
 	| "property-based"
 	| "end-to-end"
-	| "example-unit";
+	| "example-unit"
+	| typeof FORMAL_VERIFICATION_ARCHETYPE;
 
 export interface ArchetypeRecommendation {
 	archetype: TestArchetype;
@@ -148,6 +157,15 @@ const ARCHETYPE_METADATA: Record<
 			"Exercise the real public entry point (CLI, API handler, or user flow boundary) without mocking internal collaborators.",
 			"Cover at least one end-to-end happy path and one expected failure or rejection case across the contract boundary.",
 			"Assert observable contract outputs, exit or status codes, and side effects.",
+		],
+	},
+	[FORMAL_VERIFICATION_ARCHETYPE]: {
+		rationale:
+			"Opted-in change touches a stateful safety-floor subsystem (concurrency, distributed state, retries, state machines, consensus, lock or lease or dedupe, idempotency) where interleavings and failure orderings escape example tests.",
+		checklist: [
+			"Model the stateful protocol and its safety invariants in the repository's existing model-checking tool; do not auto-install model-checking binaries onto any machine.",
+			"Record a red-proof: a deliberately broken variant of the design that the model rejects, with the observed counterexample, so the model is shown to catch the bug it exists for.",
+			"Record a green-proof on the real design and the `syncCommit` the model last matched, then run `formal-verify.ts drift` to list covered paths changed since.",
 		],
 	},
 	"example-unit": {
@@ -323,10 +341,18 @@ function recommendationFor(
 	};
 }
 
-export function classifyTestArchetypes(input: {
-	text?: string;
-	paths?: string[];
-}): ArchetypeClassification {
+export interface ArchetypeOptions {
+	// Adds the formal-verification archetype when a stateful safety-floor
+	// subsystem matches. Off by default so default output never changes.
+	formalVerificationOptIn?: boolean;
+}
+
+export function classifyTestArchetypes(
+	input: {
+		text?: string;
+		paths?: string[];
+	} & ArchetypeOptions,
+): ArchetypeClassification {
 	const cleaned = stripExcludedSections(input.text ?? "");
 	const paths = [...new Set((input.paths ?? []).filter(Boolean))].sort();
 
@@ -362,6 +388,26 @@ export function classifyTestArchetypes(input: {
 		recommendations.push(recommendationFor("example-unit", []));
 	}
 
+	if (input.formalVerificationOptIn === true) {
+		const stateful = detectStatefulSubsystems({
+			text: cleaned,
+			paths: paths.filter(
+				(path) =>
+					!NON_CODE_PREFIXES.some((prefix) => path.startsWith(prefix)) &&
+					!TEST_PATH.test(path) &&
+					!DOC_PATH.test(path),
+			),
+		});
+		if (stateful.length > 0) {
+			recommendations.push(
+				recommendationFor(
+					FORMAL_VERIFICATION_ARCHETYPE,
+					stateful.flatMap((match) => match.signals),
+				),
+			);
+		}
+	}
+
 	const archetypes = recommendations.map((entry) => entry.archetype);
 	return {
 		primary: archetypes[0] as TestArchetype,
@@ -389,6 +435,7 @@ function collectSpecFiles(specsDir: string): string[] {
 export async function classifyChangeArchetypes(
 	repoRoot: string,
 	targetPath: string,
+	options: ArchetypeOptions = {},
 ): Promise<ArchetypeClassification & { planned: string[] }> {
 	if (!existsSync(targetPath)) {
 		throw new Error(`change path does not exist: ${targetPath}`);
@@ -409,7 +456,11 @@ export async function classifyChangeArchetypes(
 		const paths = [...new Set([...planned, ...tracked])].sort();
 		return {
 			planned,
-			...classifyTestArchetypes({ text: texts.join("\n\n"), paths }),
+			...classifyTestArchetypes({
+				text: texts.join("\n\n"),
+				paths,
+				...options,
+			}),
 		};
 	}
 
@@ -433,7 +484,7 @@ export async function classifyChangeArchetypes(
 		const planned = [...new Set([...areas, ...impactPaths(text)])].sort();
 		return {
 			planned,
-			...classifyTestArchetypes({ text, paths: planned }),
+			...classifyTestArchetypes({ text, paths: planned, ...options }),
 		};
 	}
 
@@ -441,19 +492,24 @@ export async function classifyChangeArchetypes(
 	const planned = impactPaths(cleaned).sort();
 	return {
 		planned,
-		...classifyTestArchetypes({ text: cleaned, paths: planned }),
+		...classifyTestArchetypes({ text: cleaned, paths: planned, ...options }),
 	};
 }
 
 if (import.meta.main) {
-	const [command, repoRoot, changeDir] = process.argv.slice(2);
+	const args = process.argv.slice(2);
+	const formalVerificationOptIn = args.includes(FORMAL_VERIFY_FLAG);
+	const [command, repoRoot, changeDir] = args.filter(
+		(arg) => arg !== FORMAL_VERIFY_FLAG,
+	);
 	if (
 		(command !== "check" && command !== "archetypes") ||
 		!repoRoot ||
-		!changeDir
+		!changeDir ||
+		(command === "check" && formalVerificationOptIn)
 	) {
 		console.error(
-			`usage: ${CHARACTERIZE_INVOCATION}\n       ${CHARACTERIZE_ARCHETYPES_INVOCATION}`,
+			`usage: ${CHARACTERIZE_INVOCATION}\n       ${CHARACTERIZE_ARCHETYPES_INVOCATION} [${FORMAL_VERIFY_FLAG}]`,
 		);
 		process.exit(2);
 	}
@@ -463,7 +519,9 @@ if (import.meta.main) {
 			console.log(JSON.stringify(result, null, 2));
 			process.exit(result.characterize ? 3 : 0);
 		}
-		const result = await classifyChangeArchetypes(repoRoot, changeDir);
+		const result = await classifyChangeArchetypes(repoRoot, changeDir, {
+			formalVerificationOptIn,
+		});
 		console.log(JSON.stringify(result, null, 2));
 		process.exit(0);
 	} catch (error) {

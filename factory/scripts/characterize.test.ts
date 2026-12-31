@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import {
 	CHARACTERIZE_ARCHETYPES_INVOCATION,
 	CHARACTERIZE_INVOCATION,
+	FORMAL_VERIFICATION_ARCHETYPE,
 	characterization,
 	checkCharacterization,
 	classifyChangeArchetypes,
@@ -606,4 +607,261 @@ test("draft classifies test archetypes and test-writer enforces declared archety
 	expect(flatWriter).toContain("invariant");
 	expect(flatWriter).toContain("end-to-end");
 	expect(flatWriter).toMatch(/never.*install|do not.*install/);
+});
+
+const STATEFUL_CHANGES: Array<{ name: string; text: string; paths: string[] }> =
+	[
+		{
+			name: "concurrency",
+			text: "Fix a race condition between two workers taking the same job.",
+			paths: ["src/queue/worker.ts"],
+		},
+		{
+			name: "distributed-state",
+			text: "Replicate session state across nodes with eventual consistency.",
+			paths: ["src/session/store.ts"],
+		},
+		{
+			name: "retries",
+			text: "Add exponential backoff to the retry loop for failed deliveries.",
+			paths: ["src/delivery/sender.ts"],
+		},
+		{
+			name: "state-machine",
+			text: "Extend the order state machine with a refund transition.",
+			paths: ["src/orders/order.ts"],
+		},
+		{
+			name: "consensus",
+			text: "Change leader election so a quorum is required.",
+			paths: ["src/cluster/election.ts"],
+		},
+		{
+			name: "lease-dedupe",
+			text: "Renew the lease before expiry and dedupe redelivered events.",
+			paths: ["src/events/handler.ts"],
+		},
+		{
+			name: "idempotency",
+			text: "Make the payment endpoint idempotent with idempotency keys.",
+			paths: ["src/payments/charge.ts"],
+		},
+	];
+
+test("formal verification is never classified unless opted in", () => {
+	for (const change of STATEFUL_CHANGES) {
+		const plain = classifyTestArchetypes({
+			text: change.text,
+			paths: change.paths,
+		});
+		expect(plain.archetypes, change.name).not.toContain("formal-verification");
+		expect(
+			classifyTestArchetypes({
+				text: change.text,
+				paths: change.paths,
+				formalVerificationOptIn: false,
+			}),
+			change.name,
+		).toEqual(plain);
+	}
+});
+
+test("default classification output is byte-identical with or without the option object", async () => {
+	const sample = {
+		text: "Refactor the parser, keeping identical behavior. Add a CLI command.",
+		paths: ["src/query/parser.ts", "src/cli/main.ts"],
+	};
+	const baseline = classifyTestArchetypes(sample);
+	expect(baseline.archetypes).toEqual([
+		"differential",
+		"property-based",
+		"end-to-end",
+	]);
+	expect(JSON.stringify(classifyTestArchetypes(sample))).toBe(
+		JSON.stringify(
+			classifyTestArchetypes({ ...sample, formalVerificationOptIn: undefined }),
+		),
+	);
+	expect(
+		classifyTestArchetypes({ text: "Add a settings page.", paths: [] }),
+	).toEqual({
+		primary: "example-unit",
+		archetypes: ["example-unit"],
+		recommendations: [
+			{
+				archetype: "example-unit",
+				rationale: expect.any(String),
+				signals: [],
+				checklist: expect.any(Array),
+			},
+		],
+	});
+});
+
+test("opt-in adds formal-verification for each stateful safety-floor subsystem", () => {
+	for (const change of STATEFUL_CHANGES) {
+		const result = classifyTestArchetypes({
+			text: change.text,
+			paths: change.paths,
+			formalVerificationOptIn: true,
+		});
+		expect(result.archetypes, change.name).toContain(
+			FORMAL_VERIFICATION_ARCHETYPE,
+		);
+		const entry = result.recommendations.find(
+			(item) => item.archetype === "formal-verification",
+		);
+		expect(entry?.signals.length, change.name).toBeGreaterThan(0);
+		expect(entry?.checklist.join(" ")).toMatch(/red-proof/);
+		expect(entry?.checklist.join(" ")).toMatch(/do not auto-install/);
+		expect(result.primary, change.name).not.toBe("formal-verification");
+	}
+});
+
+test("opt-in also triggers from stateful paths alone and keeps other archetypes first", () => {
+	const byPath = classifyTestArchetypes({
+		text: "Tighten timeouts.",
+		paths: ["src/net/retry.ts"],
+		formalVerificationOptIn: true,
+	});
+	expect(byPath.archetypes).toEqual(["example-unit", "formal-verification"]);
+	expect(byPath.primary).toBe("example-unit");
+
+	const withParser = classifyTestArchetypes({
+		text: "Refactor the lease renewal parser.",
+		paths: ["src/lease/parser.ts"],
+		formalVerificationOptIn: true,
+	});
+	expect(withParser.archetypes).toEqual([
+		"differential",
+		"property-based",
+		"formal-verification",
+	]);
+	expect(withParser.primary).toBe("differential");
+});
+
+test("opt-in does not trigger on plain UI, docs, lockfile, or out-of-scope text", () => {
+	const cases = [
+		{ text: "Restyle the settings page button.", paths: ["src/ui/button.ts"] },
+		{ text: "Update the README install steps.", paths: ["README.md"] },
+		{ text: "Bump dependencies.", paths: ["package-lock.json", "bun.lock"] },
+		{
+			text: "## Why\n\nAdd a banner.\n\n## Out of Scope\n\n- Retry logic and race conditions.\n",
+			paths: ["src/ui/banner.ts"],
+		},
+		{
+			text: "Add a note.",
+			paths: ["docs/retry-guide.md", "tests/retry.test.ts"],
+		},
+	];
+	for (const item of cases) {
+		const result = classifyTestArchetypes({
+			...item,
+			formalVerificationOptIn: true,
+		});
+		expect(result.archetypes, item.text).not.toContain("formal-verification");
+	}
+});
+
+test("classifyChangeArchetypes only records formal-verification when opted in", async () => {
+	const root = repo();
+	write(root, "src/jobs/lease.ts", "export const lease = 1;\n");
+	git(root, "add", ".");
+	git(root, "commit", "-q", "-m", "lease");
+	const changeDir = join(root, "openspec/changes/lease-renewal");
+	write(
+		root,
+		"openspec/changes/lease-renewal/proposal.md",
+		"## Why\n\nWorkers race to renew the same lease.\n\n## Impact\n\n`src/jobs/lease.ts`\n",
+	);
+	const plain = await classifyChangeArchetypes(root, changeDir);
+	expect(plain.archetypes).toEqual(["example-unit"]);
+	const optedOut = await classifyChangeArchetypes(root, changeDir, {
+		formalVerificationOptIn: false,
+	});
+	expect(optedOut).toEqual(plain);
+	const optedIn = await classifyChangeArchetypes(root, changeDir, {
+		formalVerificationOptIn: true,
+	});
+	expect(optedIn.archetypes).toEqual(["example-unit", "formal-verification"]);
+	expect(optedIn.planned).toEqual(plain.planned);
+});
+
+test("archetypes CLI --formal-verify is opt-in and leaves default output unchanged", async () => {
+	const root = repo();
+	write(root, "src/jobs/lease.ts", "export const lease = 1;\n");
+	git(root, "add", ".");
+	git(root, "commit", "-q", "-m", "lease");
+	const changeDir = join(root, "openspec/changes/lease-renewal");
+	write(
+		root,
+		"openspec/changes/lease-renewal/proposal.md",
+		"## Why\n\nWorkers race to renew the same lease.\n\n## Impact\n\n`src/jobs/lease.ts`\n",
+	);
+	const run = (...extra: string[]) =>
+		Bun.spawnSync(
+			[
+				process.execPath,
+				join(import.meta.dir, "characterize.ts"),
+				"archetypes",
+				root,
+				changeDir,
+				...extra,
+			],
+			{ stdout: "pipe", stderr: "pipe" },
+		);
+	const plain = run();
+	expect(plain.exitCode).toBe(0);
+	expect(JSON.parse(plain.stdout.toString()).archetypes).toEqual([
+		"example-unit",
+	]);
+	const flagged = run("--formal-verify");
+	expect(flagged.exitCode).toBe(0);
+	expect(JSON.parse(flagged.stdout.toString()).archetypes).toEqual([
+		"example-unit",
+		"formal-verification",
+	]);
+	const flagFirst = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"--formal-verify",
+			"archetypes",
+			root,
+			changeDir,
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(JSON.parse(flagFirst.stdout.toString()).archetypes).toContain(
+		"formal-verification",
+	);
+	const check = Bun.spawnSync(
+		[
+			process.execPath,
+			join(import.meta.dir, "characterize.ts"),
+			"check",
+			root,
+			changeDir,
+			"--formal-verify",
+		],
+		{ stdout: "pipe", stderr: "pipe" },
+	);
+	expect(check.exitCode).toBe(2);
+});
+
+test("draft documents the opt-in formal verification archetype, red-proof, and drift check", () => {
+	const root = join(import.meta.dir, "..", "..");
+	const draft = readFileSync(join(root, "skills/draft/SKILL.md"), "utf8");
+	expect(draft).toContain("--formal-verify");
+	const ref = readFileSync(
+		join(root, "skills/draft/reference/spec-authoring-cases.md"),
+		"utf8",
+	);
+	expect(ref).toContain("### Opt-in formal verification");
+	const flat = ref.replace(/\s+/g, " ");
+	expect(flat).toContain("`formal-verification`");
+	expect(flat).toContain("broken variant");
+	expect(flat).toContain("`syncCommit`");
+	expect(flat).toContain("formal-verify.ts");
+	expect(flat).toMatch(/Never install a model-checking binary/);
 });
