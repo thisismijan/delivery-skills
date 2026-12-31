@@ -21,12 +21,14 @@ after the wrapper to enable GitLab. Extra `--provider` flags still overlay.
 
 `gitlab-forge` takes `find`, `read`, `pipeline`, `files`, `diff`, `commits`,
 `discussions`, `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`,
-`land`, `failures`, or `retry`.
+`land`, `failures`, `retry`, or `resolve-thread`.
 `gitlab-work-item` takes `list`, `read`, `create`, `link`, `note`,
 `statuses`, or `transition`. Both read stdin JSON and write versioned JSON.
 They do not merge, close, reopen, approve, delete, or resolve discussions,
 except that `land` squash-merges with the head commit as its guard and removes
-the source branch, after the forge provider's land gate holds. `approvals`
+the source branch, after the forge provider's land gate holds, and
+`resolve-thread` resolves one discussion after its permissive-autonomy gate
+holds. `approvals`
 counts the merge request's approval rules as met only when GitLab reports it
 approved with no approvals left.
 

@@ -11,7 +11,10 @@ export type SteRule =
 	| "phrasal-verb"
 	| "word-choice"
 	| "and-or"
-	| "one-instruction";
+	| "one-instruction"
+	| "unslop-hype"
+	| "unslop-filler"
+	| "unslop-hedge";
 
 export interface SteIssue {
 	rule: SteRule;
@@ -49,6 +52,119 @@ const WORD_CHOICES: ReadonlyArray<[RegExp, string]> = [
 	[/\bi\.e\./i, "that is"],
 	[/\betc\./i, "the full list"],
 	[/\bvia\b/i, "through, or with"],
+];
+
+export type UnslopRule = Extract<SteRule, `unslop-${string}`>;
+
+export interface UnslopPattern {
+	rule: UnslopRule;
+	pattern: RegExp;
+	use: string;
+}
+
+// Deterministic filler and hype phrases. "in order to" and "leverage" are
+// already reported by the word-choice rule, so they are not repeated here.
+export const UNSLOP_PATTERNS: ReadonlyArray<UnslopPattern> = [
+	{ rule: "unslop-hype", pattern: /\bdelv(?:e|es|ed|ing)\b/i, use: "examine" },
+	{ rule: "unslop-hype", pattern: /\btapestry\b/i, use: "the plain noun" },
+	{
+		rule: "unslop-hype",
+		pattern: /\bgame[- ]changers?\b/i,
+		use: "the measured effect",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\bseamless(?:ly)?\b/i,
+		use: "a statement of what works, or delete it",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\bcutting[- ]edge\b/i,
+		use: "new, or the exact feature",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\brobust and scalable\b/i,
+		use: "the measured property",
+	},
+	{ rule: "unslop-hype", pattern: /\bholistic(?:ally)?\b/i, use: "complete" },
+	{
+		rule: "unslop-hype",
+		pattern: /\bsynerg(?:y|ies)\b/i,
+		use: "the exact gain",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\brevolutioni[sz](?:e|es|ed|ing)\b/i,
+		use: "change",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\bsupercharg(?:e|es|ed|ing)\b/i,
+		use: "speed up, or improve",
+	},
+	{
+		rule: "unslop-hype",
+		pattern: /\bunlock(?:s|ed|ing)? the power\b/i,
+		use: "what the reader can do",
+	},
+	{
+		rule: "unslop-hype",
+		pattern:
+			/\belevat(?:e|es|ed|ing) (?:your|our|their|the (?:experience|quality|workflow))\b/i,
+		use: "improve",
+	},
+	{
+		rule: "unslop-filler",
+		pattern:
+			/\bit(?: is|['\u2019]s) (?:worth noting|important to note)(?: that)?\b/i,
+		use: "the fact itself",
+	},
+	{
+		rule: "unslop-filler",
+		pattern: /\bin today['\u2019]s fast[- ]paced\b/i,
+		use: "nothing: delete the opener",
+	},
+	{
+		rule: "unslop-filler",
+		pattern: /\bat the end of the day\b/i,
+		use: "finally, or delete it",
+	},
+	{
+		rule: "unslop-filler",
+		pattern: /\bas a matter of fact\b/i,
+		use: "nothing: delete the opener",
+	},
+	{
+		rule: "unslop-filler",
+		pattern: /\bneedless to say\b/i,
+		use: "nothing: delete the opener",
+	},
+	{
+		rule: "unslop-filler",
+		pattern: /\b(?:with )?that being said\b/i,
+		use: "but, or start a new sentence",
+	},
+	{
+		rule: "unslop-hedge",
+		pattern: /\bnot (?:just|only)\b[^.;:!?]{1,80}?,?\s+but also\b/i,
+		use: "two plain statements",
+	},
+	{
+		rule: "unslop-hedge",
+		pattern: /\bcomprehensive overview\b/i,
+		use: "overview, or the exact contents",
+	},
+	{
+		rule: "unslop-hedge",
+		pattern: /\bdeep dive\b/i,
+		use: "the exact scope",
+	},
+	{
+		rule: "unslop-hedge",
+		pattern: /\blet(?:['\u2019]s| us) break (?:this|it) down\b/i,
+		use: "the first step",
+	},
 ];
 
 const PHRASAL_VERBS: ReadonlyArray<[RegExp, string]> = [
@@ -246,6 +362,11 @@ export function steCheck(markdown: string): SteIssue[] {
 						sentence,
 						`Do not use the phrasal verb "${found[0]}". Use ${use}.`,
 					);
+			}
+			for (const { rule, pattern, use } of UNSLOP_PATTERNS) {
+				const found = sentence.match(pattern);
+				if (found)
+					add(rule, sentence, `Do not write "${found[0]}". Use ${use}.`);
 			}
 			for (const [pattern, use] of WORD_CHOICES) {
 				const found = sentence.match(pattern);

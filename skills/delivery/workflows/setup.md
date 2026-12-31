@@ -15,10 +15,10 @@
   `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --quick --work-items <provider-id>`
   to update `.gitignore`, `.delivery/work-items.json`, and (read-only)
   `.delivery/toolchain.json`, skipping optional placement, board-map,
-  worktree-file, and sandbox prompts until `/delivery init` is run later.
+  worktree-file, and sandbox prompts until a full `/delivery init`.
 - **Initialize** is an explicit local mutation. First gate `init` with
   `${FACTORY_ROOT}/runtime-manifest.json`. Run `work-item-config.ts options`,
-  explain the available choices with the Human decision brief (`reference/decision-brief.md`), and wait for
+  explain the choices with the Human decision brief (`reference/decision-brief.md`), and wait for
   explicit confirmation. Then run
   `bun "${FACTORY_ROOT}/scripts/delivery-init.ts" --work-items <provider-id>`.
   Use `--replace` only after explicit confirmation of a changed choice. Init may
@@ -28,8 +28,9 @@
   `--detect-toolchain` or `scripts/toolchain-profile.ts detect "<repoRoot>" --write`
   after confirmation.
   Run `bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" discover "<repoRoot>"`
-  to detect an existing verify recipe, or offer `--scaffold-verify` (host-neutral
-  `.delivery/verify.md`).
+  to detect a recipe, or offer `--scaffold-verify` (repo-interviewing
+  `.delivery/verify.md`, feature map), then read-only `doctor`
+  (`execute` reference `runtime-verify.md`).
   Run `bun "${FACTORY_ROOT}/scripts/governance-check.ts" audit "<repoRoot>"`
   to check `CODEOWNERS` coverage; if missing, offer `--scaffold-codeowners <@owner>`
   after explicit confirmation to write the forge-appropriate `CODEOWNERS` path.
@@ -73,20 +74,19 @@
 
 - Never pick a work-item provider, a placement setting, a board column, a
   worktree file, or a sandbox setting for the operator.
-- Never show the contents of a candidate worktree file.
 - Never create a remote resource or a work item during setup.
 - Never modify remote branch protection settings during setup or doctor.
 
 ## Terminal stops
 
 - A failed `init` gate stops with its remedy and changes nothing.
-- A confirmed sandbox that fails `check` is reported as it is; auto later
-  refuses to fan out without it rather than run workers unsandboxed.
+- A confirmed sandbox that fails `check` is reported as is; auto then
+  refuses to fan out rather than run workers unsandboxed.
 
 ## Ledger writes
 
 None. Setup writes only `.delivery/work-items.json`, `.delivery/toolchain.json`,
-`.delivery/verify.md` (opt-in), `CODEOWNERS` (opt-in),
+`.delivery/verify.md` and `verify/` (opt-in), `CODEOWNERS` (opt-in),
 `.agents/skills/{design-principles,project-goals,empirical-research}/SKILL.md`
 (opt-in), the board map,
 `.delivery/worktree-files.json`, and `.delivery/sandbox.json`, each with the

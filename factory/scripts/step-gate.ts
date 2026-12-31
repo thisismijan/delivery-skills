@@ -42,6 +42,7 @@ const NO_MODEL_STAGES = new Set([
 	"init",
 	"debug",
 	"research",
+	"hillclimb",
 	"archive",
 	"improve-apply",
 	"improve-rollback",

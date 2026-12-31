@@ -13,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { decideStage3Readiness } from "./stage3-readiness";
-import { ViewSnapshot, exportView, renderSnapshot } from "./view-export";
+import {
+	ViewSnapshot,
+	escapeTsvCell,
+	exportView,
+	renderSnapshot,
+	renderSnapshotTsv,
+} from "./view-export";
 
 const SCRIPT = join(import.meta.dir, "view-export.ts");
 const HEAD = "a".repeat(40);
@@ -956,5 +962,201 @@ describe("view export: free text is guarded", () => {
 		const result = exportJson(["status", root]);
 		expect(result.json.verdicts[0].by).toBe(WITHHELD);
 		expect(result.stdout).not.toContain("abcdefabcdef");
+	});
+});
+
+function statusSnapshot(extra?: { stops?: string[] }): ViewSnapshot {
+	const root = repo();
+	put(root, `.delivery/runs/${RUN}.md`, ledgerText(extra));
+	const result = exportView({ view: "status", repoRoot: root, env: {} });
+	if (!result.ok) throw new Error(result.error);
+	return result.snapshot;
+}
+
+describe("view export: formula-safe TSV cells", () => {
+	test("a cell that would run as a formula gets one leading apostrophe", () => {
+		const cases: Array<[string, string]> = [
+			["=1+1", "'=1+1"],
+			["=CMD|' /C calc'!A0", "'=CMD|' /C calc'!A0"],
+			["+1+1", "'+1+1"],
+			["-2+3", "'-2+3"],
+			["@SUM(A1:A2)", "'@SUM(A1:A2)"],
+			['   =HYPERLINK("http://x")', '\'   =HYPERLINK("http://x")'],
+			["\n=1+1", "'\\n=1+1"],
+			["\u00a0=1+1", "'\u00a0=1+1"],
+		];
+		for (const [raw, safe] of cases) {
+			expect(escapeTsvCell(raw)).toBe(safe);
+		}
+	});
+
+	test("a leading tab or carriage return is guarded and then flattened", () => {
+		expect(escapeTsvCell("\tvalue")).toBe("'\\tvalue");
+		expect(escapeTsvCell("\rvalue")).toBe("'\\rvalue");
+		expect(escapeTsvCell("\r\n=1")).toBe("'\\n=1");
+	});
+
+	test("a leading double quote cannot open a quoted field", () => {
+		expect(escapeTsvCell('"a\tb')).toBe("'\"a\\tb");
+	});
+
+	test("a safe cell is left as it is", () => {
+		for (const raw of [
+			"",
+			"plain",
+			"a=b",
+			"1-2",
+			"x@y",
+			"name: =later",
+			"[]",
+		]) {
+			expect(escapeTsvCell(raw)).toBe(raw);
+		}
+	});
+
+	test("tabs and line breaks never survive inside a cell", () => {
+		const raw = "a\tb\nc\r\nd\re\u2028f\u0085g\u0000h\\i";
+		const cell = escapeTsvCell(raw);
+		for (const bad of ["\t", "\r", "\n", "\u2028", "\u0085", "\u0000"]) {
+			expect(cell.includes(bad)).toBe(false);
+		}
+		expect(cell).toBe("a\\tb\\nc\\nd\\re\\nf\\ng h\\\\i");
+	});
+
+	test("a snapshot renders to a fixed number of columns on every line", () => {
+		const snapshot = statusSnapshot({
+			stops: [
+				"2026-12-16 =cmd|' /C calc'!A0\tinjected\tcolumns",
+				"2026-12-16 +1+1",
+				"-2+3",
+				"@SUM(A1:A2)",
+			],
+		});
+		const tsv = renderSnapshotTsv(snapshot);
+		const lines = tsv.split("\n");
+		expect(lines.at(-1)).toBe("");
+		expect(lines[0]).toBe("path\tvalue");
+		for (const line of lines.slice(0, -1)) {
+			expect(line.split("\t")).toHaveLength(2);
+		}
+		const cells = lines.slice(1, -1).map((line) => line.split("\t")[1] ?? "");
+		expect(cells).toContain("'- -2+3");
+		expect(cells).toContain("'- @SUM(A1:A2)");
+		expect(cells).toContain("'- 2026-12-16 +1+1");
+		expect(
+			cells.some((cell) =>
+				cell.startsWith("'- 2026-12-16 =cmd|' /C calc'!A0\\tinjected"),
+			),
+		).toBe(true);
+		const dangerous = cells.filter((cell) => /^[=+\-@]/.test(cell));
+		expect(dangerous).toEqual([]);
+	});
+
+	test("a dangerous value in any column is guarded", () => {
+		const snapshot = statusSnapshot({ stops: ["=1+1", "+2", "@x"] });
+		const injected = ViewSnapshot.parse({
+			...snapshot,
+			run: { ...(snapshot as { run: object }).run, title: "=SUM(1,2)" },
+		});
+		const tsv = renderSnapshotTsv(injected);
+		expect(tsv).toContain("run.title\t'=SUM(1,2)\n");
+		for (const line of tsv.split("\n").slice(1, -1)) {
+			for (const cell of line.split("\t")) {
+				expect(cell).not.toMatch(/^[=+\-@]/);
+			}
+		}
+	});
+
+	test("the TSV is byte-identical for equal input and carries no new data", () => {
+		const snapshot = statusSnapshot();
+		expect(renderSnapshotTsv(snapshot)).toBe(renderSnapshotTsv(snapshot));
+		const tsv = renderSnapshotTsv(snapshot);
+		expect(tsv).toContain("view\tstatus\n");
+		expect(tsv).toContain("keys[0].key\tDEMO-1\n");
+		expect(tsv).toContain("keys[1].blockedBy[1]\tDEMO-3\n");
+		expect(tsv).toContain("complete\ttrue\n");
+	});
+
+	test("the JSON export stays exactly the pretty printed snapshot", () => {
+		const snapshot = statusSnapshot();
+		expect(renderSnapshot(snapshot)).toBe(
+			`${JSON.stringify(snapshot, null, 2)}\n`,
+		);
+	});
+});
+
+describe("view export: the tsv format", () => {
+	test("--format tsv prints the table and keeps the exit code rules", () => {
+		const root = repo();
+		put(root, `.delivery/runs/${RUN}.md`, ledgerText());
+		const result = run(["status", root, "--format", "tsv"]);
+		expect(result.code).toBe(0);
+		expect(result.stdout.startsWith("path\tvalue\n")).toBe(true);
+		expect(result.stdout).toContain("run.id\tdemo-run\n");
+		expect(() => JSON.parse(result.stdout)).toThrow();
+	});
+
+	test("--format json and no format print the same JSON", () => {
+		const root = repo();
+		put(root, `.delivery/runs/${RUN}.md`, ledgerText());
+		const plain = run(["status", root]);
+		const json = run(["status", root, "--format", "json"]);
+		expect(json.stdout).toBe(plain.stdout);
+		expect(JSON.parse(plain.stdout).view).toBe("status");
+	});
+
+	test("an incomplete view still exits 3 in tsv", () => {
+		const root = repo();
+		const result = run([
+			"review",
+			root,
+			"--mr",
+			IID,
+			"--head",
+			HEAD,
+			"--format",
+			"tsv",
+		]);
+		expect(result.code).toBe(3);
+		expect(result.stdout).toContain("complete\tfalse\n");
+		expect(result.stdout).toContain("evidence[0].state\tmissing\n");
+	});
+
+	test("a stop that may carry a secret stays withheld in tsv", () => {
+		const root = repo();
+		put(
+			root,
+			`.delivery/runs/${RUN}.md`,
+			ledgerText().replace(
+				"## Stops\n",
+				[
+					"## Stops",
+					"",
+					"-----BEGIN OPENSSH PRIVATE KEY-----",
+					"b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+					"-----END OPENSSH PRIVATE KEY-----",
+					"- 2026-12-16 token ghp_abcdefghijklmnopqrstuvwxyz0123456789 leaked",
+				].join("\n"),
+			),
+		);
+		const result = run(["status", root, "--format", "tsv"]);
+		expect(result.stdout).not.toContain("b3BlbnNzaC1rZXk");
+		expect(result.stdout).not.toContain("ghp_abcdefghijkl");
+		expect(result.stdout).toContain(WITHHELD);
+	});
+
+	test("an unknown format is a usage error", () => {
+		const root = repo();
+		const result = run(["status", root, "--format", "csv"]);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("unknown format: csv");
+	});
+
+	test("the export writes no file in tsv", () => {
+		const root = repo();
+		put(root, `.delivery/runs/${RUN}.md`, ledgerText());
+		const before = tree(root);
+		run(["status", root, "--format", "tsv"]);
+		expect(tree(root)).toEqual(before);
 	});
 });

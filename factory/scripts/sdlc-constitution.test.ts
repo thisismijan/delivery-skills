@@ -9,8 +9,11 @@ import {
 	CONSTITUTION_PREFLIGHT_INVOCATION,
 	CONSTITUTION_REPORT_INVOCATION,
 	CONSTITUTION_SUPERSEDE_INVOCATION,
+	assertMarkdownMatches,
 	buildConformanceReport,
+	checkPermissiveWrite,
 	checkRunContract,
+	effectiveAutonomy,
 	freezeAgainstLiveConstitution,
 	freezeRunContract,
 	loadConstitution,
@@ -494,4 +497,235 @@ test("only the gated land stage merges, and merge stays human-owned", () => {
 			ticketKey: "WORK-2101",
 		}),
 	).toEqual({ ok: true });
+});
+
+describe("autonomy", () => {
+	const ADDRESS_WRITES = [
+		"implementation",
+		"tests",
+		"gates",
+		"review-notes",
+		"routing-artifacts",
+	];
+
+	function permissiveDraft(overrides: Record<string, unknown> = {}) {
+		return sampleDraft({
+			autonomy: "permissive",
+			permittedWrites: [...sampleDraft().permittedWrites, "thread-resolve"],
+			...overrides,
+		});
+	}
+
+	test("a contract without autonomy still freezes to the same hash and runs strict", () => {
+		const live = loadConstitution();
+		const frozen = freezeAgainstLiveConstitution(sampleDraft());
+		expect("autonomy" in frozen).toBe(false);
+		expect(frozen.contractHash).toBe(
+			sha256Canonical({ ...sampleDraft(), constitutionHash: live.hash }),
+		);
+		expect(effectiveAutonomy(parseFrozenRunContract(frozen))).toBe("strict");
+		expect(
+			effectiveAutonomy(
+				freezeAgainstLiveConstitution(sampleDraft({ autonomy: "strict" })),
+			),
+		).toBe("strict");
+	});
+
+	test("a strict contract passes address-comments but may not resolve threads", () => {
+		const live = loadConstitution();
+		const frozen = freezeAgainstLiveConstitution(sampleDraft());
+		for (const write of ADDRESS_WRITES) {
+			expect(frozen.permittedWrites).toContain(write);
+		}
+		expect(
+			checkRunContract({
+				frozen,
+				constitution: live,
+				stage: "address-comments",
+				ticketKey: "WORK-2101",
+			}),
+		).toEqual({ ok: true });
+		const resolve = checkPermissiveWrite({
+			frozen,
+			constitution: live,
+			stage: "address-comments",
+			write: "thread-resolve",
+		});
+		expect(resolve.ok).toBe(false);
+		expect(resolve.reason).toMatch(/this run is strict/);
+	});
+
+	test("thread-resolve is refused unless the contract opts into permissive", () => {
+		const permittedWrites = [
+			...sampleDraft().permittedWrites,
+			"thread-resolve",
+		];
+		expect(() =>
+			freezeAgainstLiveConstitution(sampleDraft({ permittedWrites })),
+		).toThrow(/is permitted only with autonomy/);
+		expect(() =>
+			freezeAgainstLiveConstitution(
+				sampleDraft({ permittedWrites, autonomy: "strict" }),
+			),
+		).toThrow(/is permitted only with autonomy/);
+		expect(() =>
+			freezeAgainstLiveConstitution(sampleDraft({ autonomy: "unattended" })),
+		).toThrow();
+	});
+
+	test("a permissive contract grants thread-resolve only to address-comments", () => {
+		const live = loadConstitution();
+		const frozen = freezeAgainstLiveConstitution(permissiveDraft());
+		expect(frozen.autonomy).toBe("permissive");
+		expect(effectiveAutonomy(parseFrozenRunContract(frozen))).toBe(
+			"permissive",
+		);
+		expect(
+			checkPermissiveWrite({
+				frozen,
+				constitution: live,
+				stage: "address-comments",
+				write: "thread-resolve",
+			}),
+		).toEqual({ ok: true });
+		for (const stage of ["execute", "review", "land", "auto"]) {
+			expect(
+				checkPermissiveWrite({
+					frozen,
+					constitution: live,
+					stage,
+					write: "thread-resolve",
+				}).ok,
+			).toBe(false);
+		}
+		expect(
+			checkPermissiveWrite({
+				frozen,
+				constitution: live,
+				stage: "address-comments",
+				write: "merge",
+			}).ok,
+		).toBe(false);
+		const withoutWrite = freezeAgainstLiveConstitution(
+			sampleDraft({ autonomy: "permissive" }),
+		);
+		expect(
+			checkPermissiveWrite({
+				frozen: withoutWrite,
+				constitution: live,
+				stage: "address-comments",
+				write: "thread-resolve",
+			}).reason,
+		).toMatch(/outside the frozen run contract/);
+	});
+
+	test("permissive autonomy never makes a human-owned action a write", () => {
+		for (const action of HUMAN_OWNED) {
+			expect(() =>
+				freezeAgainstLiveConstitution(
+					permissiveDraft({
+						permittedWrites: [
+							...sampleDraft().permittedWrites,
+							"thread-resolve",
+							action,
+						],
+					}),
+				),
+			).toThrow(/human-owned/);
+		}
+		const frozen = freezeAgainstLiveConstitution(permissiveDraft());
+		expect(frozen.humanOwned).toEqual([...HUMAN_OWNED]);
+		expect(() =>
+			freezeAgainstLiveConstitution(
+				permissiveDraft({
+					humanOwned: HUMAN_OWNED.filter((action) => action !== "merge"),
+				}),
+			),
+		).toThrow(/omitted human-owned action 'merge'/);
+	});
+
+	test("changing autonomy is a scope change that needs a new plan version", () => {
+		const live = loadConstitution();
+		const current = freezeAgainstLiveConstitution(sampleDraft());
+		const silent = freezeAgainstLiveConstitution(permissiveDraft());
+		expect(
+			checkRunContract({
+				frozen: current,
+				constitution: live,
+				stage: "address-comments",
+				ticketKey: "WORK-2101",
+				proposal: silent,
+			}).reason,
+		).toMatch(/new plan version/);
+	});
+
+	test("the live constitution defaults to strict and keeps permissive writes narrow", () => {
+		const live = loadConstitution();
+		expect(live.document.autonomy).toEqual({
+			default: "strict",
+			permissiveWrites: { "address-comments": ["thread-resolve"] },
+			alwaysStop: ["failed-gate", "safety-floors", "unapproved-merge"],
+		});
+		for (const [stage, contract] of Object.entries(live.document.stages)) {
+			expect([stage, contract.writes.includes("thread-resolve")]).toEqual([
+				stage,
+				false,
+			]);
+		}
+		expect(live.document.humanOwned).toEqual([...HUMAN_OWNED]);
+		expect(live.markdown).toContain("forge-provider.ts resolve-thread");
+	});
+
+	test("the constitution schema rejects permissive writes that widen authority", () => {
+		const live = loadConstitution();
+		const withAutonomy = (permissiveWrites: Record<string, string[]>) => ({
+			...live.document,
+			autonomy: { ...live.document.autonomy, permissiveWrites },
+		});
+		expect(() =>
+			parseConstitutionDocument(withAutonomy({ land: ["merge"] })),
+		).toThrow(/human-owned/);
+		expect(() =>
+			parseConstitutionDocument(withAutonomy({ invent: ["thread-resolve"] })),
+		).toThrow(/unknown stage/);
+		expect(() =>
+			parseConstitutionDocument(withAutonomy({ execute: ["implementation"] })),
+		).toThrow(/default write/);
+		expect(() =>
+			parseConstitutionDocument({
+				...live.document,
+				autonomy: { ...live.document.autonomy, default: "permissive" },
+			}),
+		).toThrow();
+		const { autonomy: _autonomy, ...withoutAutonomy } = live.document;
+		expect(() => parseConstitutionDocument(withoutAutonomy)).toThrow();
+	});
+
+	test("the markdown must state the strict default and name every permissive write", () => {
+		const live = loadConstitution();
+		expect(() =>
+			assertMarkdownMatches(live.document, live.markdown),
+		).not.toThrow();
+		expect(() =>
+			assertMarkdownMatches(
+				live.document,
+				live.markdown.replace(
+					/`strict`\s+is the default/,
+					"strict is optional",
+				),
+			),
+		).toThrow(/strict autonomy is the default/);
+		expect(() =>
+			assertMarkdownMatches(
+				live.document,
+				live.markdown.replaceAll("`thread-resolve`", "thread resolution"),
+			),
+		).toThrow(/permissive write thread-resolve/);
+		expect(() =>
+			assertMarkdownMatches(
+				live.document,
+				live.markdown.replaceAll('`autonomy: "permissive"`', "opt-in"),
+			),
+		).toThrow(/permissive autonomy opt-in/);
+	});
 });

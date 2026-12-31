@@ -216,6 +216,112 @@ test("the CLI emits the deterministic plan", async () => {
 	}
 });
 
+describe("proof-by-run opt-in", () => {
+	const breadths = ["size-trimmed", "measured", "every-lens"] as const;
+	const inputs: ReviewFanoutInput[] = [
+		smallInput,
+		{ ...smallInput, changedFiles: 3 },
+		{ ...smallInput, surfaces: ["auth"] },
+		{ ...smallInput, redZones: ["src/auth/session.ts"] },
+		{ ...smallInput, changedFiles: 0, changedLines: 0, surfaces: [] },
+	];
+
+	test("plans without the opt-in carry no proofByRun field and are unchanged", () => {
+		for (const input of inputs) {
+			for (const breadth of breadths) {
+				const plan = planReviewFanout(input, breadth);
+				expect("proofByRun" in plan).toBe(false);
+				expect(
+					planReviewFanout({ ...input, proofByRunOptIn: false }, breadth),
+				).toEqual(plan);
+			}
+		}
+	});
+
+	test("the opt-in adds proofByRun without changing the lens plan", () => {
+		for (const input of inputs) {
+			for (const breadth of breadths) {
+				const { proofByRun, ...rest } = planReviewFanout(
+					{ ...input, proofByRunOptIn: true },
+					breadth,
+				);
+				expect(rest).toEqual(planReviewFanout(input, breadth));
+				expect(proofByRun).toBeDefined();
+			}
+		}
+	});
+
+	test("an opted-in standard low-risk change leaves proof-by-run off", () => {
+		const plan = planReviewFanout({ ...smallInput, proofByRunOptIn: true });
+		expect(plan.mode).toBe("small");
+		expect(plan.proofByRun?.enabled).toBe(false);
+		expect(plan.proofByRun?.reasons[0]).toContain("no high-risk trigger");
+	});
+
+	test("the max level, a red zone, or a sensitive surface enables it", () => {
+		expect(
+			planReviewFanout({ ...smallInput, proofByRunOptIn: true }, "every-lens")
+				.proofByRun,
+		).toEqual({ enabled: true, reasons: ["level max"] });
+		expect(
+			planReviewFanout({
+				...smallInput,
+				redZones: ["src/auth/session.ts"],
+				proofByRunOptIn: true,
+			}).proofByRun,
+		).toEqual({ enabled: true, reasons: ["red zone"] });
+		for (const [surface, label] of [
+			["auth", "Auth"],
+			["crypto", "Crypto"],
+			["data", "Data"],
+			["contract", "Contract"],
+		] as const) {
+			expect(
+				planReviewFanout({
+					...smallInput,
+					surfaces: [surface],
+					proofByRunOptIn: true,
+				}).proofByRun,
+			).toEqual({ enabled: true, reasons: [`surface ${label}`] });
+		}
+	});
+
+	test("config and infra surfaces alone do not enable it", () => {
+		const plan = planReviewFanout({
+			...smallInput,
+			surfaces: ["config", "infra"],
+			proofByRunOptIn: true,
+		});
+		expect(plan.mode).toBe("full");
+		expect(plan.proofByRun?.enabled).toBe(false);
+	});
+
+	test("an empty diff never enables it", () => {
+		expect(
+			planReviewFanout(
+				{
+					changedFiles: 0,
+					changedLines: 0,
+					reversible: true,
+					classificationComplete: true,
+					surfaces: [],
+					proofByRunOptIn: true,
+				},
+				"every-lens",
+			).proofByRun,
+		).toEqual({
+			enabled: false,
+			reasons: ["no reviewable code in the pinned diff"],
+		});
+	});
+
+	test("a non-boolean opt-in is refused", () => {
+		expect(() =>
+			planReviewFanout({ ...smallInput, proofByRunOptIn: "yes" } as never),
+		).toThrow();
+	});
+});
+
 test("spec and delivery artefacts do not count toward the measured diff", () => {
 	const numstat = [
 		"4\t2\tsrc/slug.ts",

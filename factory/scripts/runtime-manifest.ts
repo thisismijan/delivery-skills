@@ -241,6 +241,7 @@ export const MUTATING_STAGES = new Set([
 	"draft",
 	"execute",
 	"quick",
+	"hillclimb",
 	"address-comments",
 	"land",
 	"archive",

@@ -102,18 +102,19 @@ Read **Seam options** in `reference/spec-authoring-cases.md` first when two or m
 
 With `continuous-delivery: yes` in the shared run ledger, the approved groomed
 plan is standing authorization for this decision. Do not ask again.
-Persist the selected seams, why they are the smallest complete proof, and their
+Persist the chosen seams, why they are the smallest complete proof, and
 coverage limits in `design.md`; map every scenario's test task to one in
 `tasks.md`. A missing stable seam, a seam that cannot cover an acceptance
 criterion, or contradictory feasibility evidence is a stop, not a reason to
-guess or ask for routine progression approval.
+guess or seek approval.
 
 **Test archetype classification.** Run
 `bun "${FACTORY_ROOT}/scripts/characterize.ts" archetypes <repoRoot> <changeDir>`
-(or `<reviewDir>/work-item.json` before step 6, re-checking `<changeDir>` in
+(or `<reviewDir>/work-item.json` before step 6, then `<changeDir>` in
 step 7) and follow **Test archetypes** in `reference/spec-authoring-cases.md`
 to record `differential`, `property-based`, `end-to-end`, or `example-unit`
-guidance in `design.md` and `specs/` before `generate-tasks.ts`.
+guidance in `design.md` and `specs/` before `generate-tasks.ts`. Add
+`--formal-verify` on opt-in.
 
 Read `reference/spec-authoring-cases.md` for **Held-out samples** when a
 criterion is met by a rule from sample data, and **Design record** when

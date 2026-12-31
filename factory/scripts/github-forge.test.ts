@@ -1426,3 +1426,176 @@ test("branch-protection reads GitHub classic branch protection and rulesets stri
 	});
 	expect(unauth.requests).toHaveLength(0);
 });
+
+function reviewThreadDeps(resolved: { isResolved: boolean } | undefined) {
+	return pullDeps((request) => {
+		if (request.url !== "https://api.github.com/graphql") return undefined;
+		const body = request.body as {
+			query: string;
+			variables: Record<string, unknown>;
+		};
+		if (body.query.includes("reviewThreads")) {
+			expect(body.variables).toMatchObject({
+				owner: "acme",
+				name: "app",
+				number: 42,
+			});
+			return {
+				data: {
+					repository: {
+						pullRequest: {
+							reviewThreads: {
+								pageInfo: { hasNextPage: false, endCursor: null },
+								nodes: [
+									{
+										id: "PRRT_other",
+										isResolved: false,
+										comments: { nodes: [{ databaseId: 900 }] },
+									},
+									{
+										id: "PRRT_target",
+										isResolved: false,
+										comments: { nodes: [{ databaseId: 901 }] },
+									},
+								],
+							},
+						},
+					},
+				},
+			};
+		}
+		expect(body.query).toContain("resolveReviewThread");
+		expect(body.variables).toEqual({ threadId: "PRRT_target" });
+		return {
+			data: {
+				resolveReviewThread: {
+					thread: { id: "PRRT_target", ...resolved },
+				},
+			},
+		};
+	});
+}
+
+test("resolve-thread resolves the review thread rooted at the discussion id", async () => {
+	const { deps, requests } = reviewThreadDeps({ isResolved: true });
+	const result = (await runGitHubForge(
+		"resolve-thread",
+		envelope({
+			approved: true,
+			ref: "42",
+			discussionId: "901",
+			headRevision: HEAD,
+		}),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({
+		operation: "resolve-thread",
+		ref: "42",
+		discussionId: "901",
+	});
+	expect(() =>
+		parseForgeOperationResult("resolve-thread", result),
+	).not.toThrow();
+	const mutations = requests.filter((request) =>
+		JSON.stringify(request.body ?? "").includes("resolveReviewThread"),
+	);
+	expect(mutations).toHaveLength(1);
+});
+
+test("resolve-thread refuses a moved head, a bad id, an unapproved request, or an unresolved response", async () => {
+	const { deps, requests } = reviewThreadDeps({ isResolved: false });
+	const input = {
+		approved: true,
+		ref: "42",
+		discussionId: "901",
+		headRevision: HEAD,
+	};
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, headRevision: "b".repeat(40) }),
+			deps,
+		),
+	).rejects.toThrow(/new commits/);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, discussionId: "issue-comment:5" }),
+			deps,
+		),
+	).rejects.toThrow(/positive integer/);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, approved: undefined }),
+			deps,
+		),
+	).rejects.toThrow(/approved/);
+	expect(
+		requests.some((request) =>
+			JSON.stringify(request.body ?? "").includes("resolveReviewThread"),
+		),
+	).toBe(false);
+	await expect(
+		runGitHubForge(
+			"resolve-thread",
+			envelope({ ...input, discussionId: "999" }),
+			deps,
+		),
+	).rejects.toThrow(/no review thread/);
+	await expect(
+		runGitHubForge("resolve-thread", envelope(input), deps),
+	).rejects.toThrow(/did not resolve/);
+});
+
+test("land reports a merge-queue entry as queued, never as merged", async () => {
+	for (const queuedResponse of [
+		{ merged: false, queued: true },
+		{ merged: false, added_to_merge_queue: true, message: "queued" },
+		{ queued: true, sha: "f".repeat(40) },
+	]) {
+		const { deps, requests } = pullDeps((request) =>
+			request.method === "PUT" ? queuedResponse : undefined,
+		);
+		const result = (await runGitHubForge(
+			"land",
+			envelope({ approved: true, ref: "42", headRevision: HEAD }),
+			deps,
+		)) as Record<string, unknown>;
+		expect(result).toMatchObject({ operation: "land", queued: true });
+		expect(result).not.toHaveProperty("mergedRevision");
+		expect(() => parseForgeOperationResult("land", result)).not.toThrow();
+		const put = requests.find((request) => request.method === "PUT");
+		expect(put?.body).toEqual({ sha: HEAD, merge_method: "squash" });
+	}
+});
+
+test("land still treats merged: true as landed even when a queue flag is present", async () => {
+	const merged = "f".repeat(40);
+	const { deps } = pullDeps((request) =>
+		request.method === "PUT"
+			? { merged: true, sha: merged, queued: true }
+			: undefined,
+	);
+	const result = (await runGitHubForge(
+		"land",
+		envelope({ approved: true, ref: "42", headRevision: HEAD }),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({ mergedRevision: merged });
+	expect(result).not.toHaveProperty("queued");
+});
+
+test("a queued land still refuses a moved head before any merge call", async () => {
+	const { deps, requests } = pullDeps((request) =>
+		request.method === "PUT" ? { queued: true } : undefined,
+	);
+	await expect(
+		runGitHubForge(
+			"land",
+			envelope({ approved: true, ref: "42", headRevision: "b".repeat(40) }),
+			deps,
+		),
+	).rejects.toThrow(/new commits/);
+	expect(requests.some((request) => request.method === "PUT")).toBe(false);
+});

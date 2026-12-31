@@ -1,5 +1,12 @@
-import { expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { describe, expect, test } from "bun:test";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +18,7 @@ import {
 	ForgeDiff,
 	ForgeDryRun,
 	ForgeFiles,
+	ForgeLandResult,
 	ForgePipeline,
 	ForgeReceipt,
 	ForgeRecentMergedResult,
@@ -18,6 +26,8 @@ import {
 	PROVIDER_NATIVE_FORGE_REGEX_SOURCE,
 	PublishForgeNoteInput,
 	RecentMergedForgeChangesInput,
+	type ThreadResolveGateInput,
+	decideThreadResolve,
 	normalizeForgeSessionResult,
 	parseForgeCliArgs,
 	parseForgeOperationInput,
@@ -31,6 +41,10 @@ import {
 	parseRuntimeManifest,
 } from "./runtime-manifest";
 import { resolveGitRepositoryRoot, safeGit } from "./safe-git";
+import {
+	HumanOwnedAction,
+	freezeAgainstLiveConstitution,
+} from "./sdlc-constitution";
 
 async function withRoot(fn: (root: string) => Promise<void>): Promise<void> {
 	const root = await mkdtemp(join(tmpdir(), "forge-provider-"));
@@ -148,7 +162,7 @@ function runtime(options: {
 	});
 }
 
-test("normalized operations exclude merge, close, and thread resolution", () => {
+test("normalized operations exclude merge, close, and raw thread resolution", () => {
 	expect([...FORGE_OPERATIONS]).toEqual([
 		"find",
 		"read",
@@ -166,6 +180,7 @@ test("normalized operations exclude merge, close, and thread resolution", () => 
 		"land",
 		"failures",
 		"retry",
+		"resolve-thread",
 		"recent-merged",
 		"branch-protection",
 	]);
@@ -1186,4 +1201,699 @@ test("branch-protection is strictly read-only, defaults branch to optional, vali
 		requiresReview: true,
 		requiresChecks: true,
 	});
+});
+
+describe("gated thread resolution", () => {
+	const HEAD = "c".repeat(40);
+	const OLD_HEAD = "b".repeat(40);
+	const THREAD = "thread-7";
+	const REPLY_AT = "2026-12-30T10:00:00.000Z";
+	const REVIEW_AT = "2026-12-30T11:00:00.000Z";
+
+	function review(
+		reviewer: "code-review-max" | "mr-review",
+		overrides: Record<string, unknown> = {},
+	) {
+		return {
+			reviewer,
+			headRevision: HEAD,
+			verdict: "ready" as const,
+			blockingFindings: 0,
+			safetyFloorViolations: 0,
+			at: REVIEW_AT,
+			...overrides,
+		};
+	}
+
+	function threadEvidence(overrides: Record<string, unknown> = {}) {
+		return {
+			version: 1 as const,
+			discussionId: THREAD,
+			headRevision: HEAD,
+			addressed: {
+				kind: "fix" as const,
+				revision: HEAD,
+				noteId: "note-2",
+				at: REPLY_AT,
+			},
+			reviews: [review("code-review-max"), review("mr-review")],
+			...overrides,
+		};
+	}
+
+	function notes() {
+		return [
+			{
+				id: "note-1",
+				author: "reviewer-ann",
+				body: "This drops the error.",
+				system: false,
+				createdAt: "2026-12-30T09:00:00.000Z",
+			},
+			{
+				id: "note-2",
+				author: "operator-bo",
+				body: "Fixed in cccc: the error now reaches the caller.",
+				system: false,
+				createdAt: REPLY_AT,
+			},
+		];
+	}
+
+	function gate(
+		overrides: Partial<ThreadResolveGateInput> = {},
+	): ThreadResolveGateInput {
+		return {
+			request: { discussionId: THREAD, headRevision: HEAD },
+			contract: { ok: true },
+			autonomy: "permissive",
+			permittedWrites: ["implementation", "thread-resolve"],
+			change: { state: "open", revisions: { head: HEAD } },
+			discussions: {
+				headRevision: HEAD,
+				discussions: [{ id: THREAD, resolved: false, notes: notes() }],
+			},
+			evidence: threadEvidence(),
+			trustedAuthors: ["operator-bo", "factory-bot"],
+			...overrides,
+		};
+	}
+
+	function reasons(input: ThreadResolveGateInput): string {
+		const result = decideThreadResolve(input);
+		expect(result.decision).toBe("stop");
+		return result.reasons.join("\n");
+	}
+
+	test("a permissive run with a verified fix and two clean passes at the head resolves", () => {
+		expect(decideThreadResolve(gate())).toEqual({
+			decision: "resolve",
+			reasons: [],
+		});
+	});
+
+	test("strict autonomy refuses even when every review is green", () => {
+		expect(reasons(gate({ autonomy: "strict" }))).toMatch(/This run is strict/);
+	});
+
+	test("permissive autonomy without the thread-resolve write stops", () => {
+		expect(reasons(gate({ permittedWrites: ["implementation"] }))).toMatch(
+			/does not permit the 'thread-resolve' write/,
+		);
+	});
+
+	test("a run contract that does not check stops", () => {
+		expect(
+			reasons(gate({ contract: { ok: false, reason: "ticket is outside" } })),
+		).toMatch(/does not allow resolving threads: ticket is outside/);
+	});
+
+	test("a moved head, stale discussions, or a closed change stop", () => {
+		expect(
+			reasons(
+				gate({
+					change: { state: "open", revisions: { head: "d".repeat(40) } },
+				}),
+			),
+		).toMatch(/new commits/);
+		expect(
+			reasons(
+				gate({
+					discussions: {
+						headRevision: OLD_HEAD,
+						discussions: [{ id: THREAD, resolved: false, notes: notes() }],
+					},
+				}),
+			),
+		).toMatch(/not read at the head/);
+		expect(
+			reasons(gate({ change: { state: "merged", revisions: { head: HEAD } } })),
+		).toMatch(/not open/);
+	});
+
+	test("a missing or already resolved thread stops", () => {
+		expect(
+			reasons(gate({ discussions: { headRevision: HEAD, discussions: [] } })),
+		).toMatch(/not on the change/);
+		expect(
+			reasons(
+				gate({
+					discussions: {
+						headRevision: HEAD,
+						discussions: [{ id: THREAD, resolved: true, notes: notes() }],
+					},
+				}),
+			),
+		).toMatch(/already resolved/);
+	});
+
+	test("missing, mismatched, or stale evidence stops", () => {
+		expect(reasons(gate({ evidence: undefined }))).toMatch(/no valid evidence/);
+		expect(
+			reasons(gate({ evidence: threadEvidence({ discussionId: "thread-8" }) })),
+		).toMatch(/different thread/);
+		expect(
+			reasons(gate({ evidence: threadEvidence({ headRevision: OLD_HEAD }) })),
+		).toMatch(/recorded at a different head/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						addressed: {
+							kind: "fix",
+							revision: OLD_HEAD,
+							noteId: "note-2",
+							at: REPLY_AT,
+						},
+					}),
+				}),
+			),
+		).toMatch(/addressed at a different commit/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						addressed: {
+							kind: "fix",
+							revision: HEAD,
+							noteId: "note-9",
+							at: REPLY_AT,
+						},
+					}),
+				}),
+			),
+		).toMatch(/no reply that addressed it/);
+	});
+
+	test("a disputed reply or a later human reply keeps the thread open", () => {
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						addressed: {
+							kind: "dispute",
+							revision: HEAD,
+							noteId: "note-2",
+							at: REPLY_AT,
+						},
+					}),
+				}),
+			),
+		).toMatch(/disputes the comment/);
+		const disputedBody = notes().map((note) =>
+			note.id === "note-2"
+				? { ...note, body: "Not a bug. disputed, human decides" }
+				: note,
+		);
+		expect(
+			reasons(
+				gate({
+					discussions: {
+						headRevision: HEAD,
+						discussions: [{ id: THREAD, resolved: false, notes: disputedBody }],
+					},
+				}),
+			),
+		).toMatch(/disputes the comment/);
+		const pushedBack = [
+			...notes(),
+			{
+				id: "note-3",
+				author: "reviewer-ann",
+				body: "Still broken on retry.",
+				system: false,
+				createdAt: "2026-12-30T10:30:00.000Z",
+			},
+		];
+		expect(
+			reasons(
+				gate({
+					discussions: {
+						headRevision: HEAD,
+						discussions: [{ id: THREAD, resolved: false, notes: pushedBack }],
+					},
+				}),
+			),
+		).toMatch(/A person replied after the fix/);
+	});
+
+	test("a later note from a trusted author or the system is not a dispute", () => {
+		const followUps = [
+			...notes(),
+			{
+				id: "note-3",
+				author: "factory-bot",
+				body: "Review passed.",
+				system: false,
+			},
+			{ id: "note-4", author: "forge", body: "pushed", system: true },
+		];
+		expect(
+			decideThreadResolve(
+				gate({
+					discussions: {
+						headRevision: HEAD,
+						discussions: [{ id: THREAD, resolved: false, notes: followUps }],
+					},
+				}),
+			).decision,
+		).toBe("resolve");
+	});
+
+	test("both review passes must run at the head after the reply", () => {
+		expect(
+			reasons(
+				gate({ evidence: threadEvidence({ reviews: [review("mr-review")] }) }),
+			),
+		).toMatch(/No code-review-max pass/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({ reviews: [review("code-review-max")] }),
+				}),
+			),
+		).toMatch(/No mr-review pass/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						reviews: [
+							review("code-review-max", { headRevision: OLD_HEAD }),
+							review("mr-review"),
+						],
+					}),
+				}),
+			),
+		).toMatch(/No code-review-max pass/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						reviews: [
+							review("code-review-max"),
+							review("mr-review", { at: "2026-12-30T09:30:00.000Z" }),
+						],
+					}),
+				}),
+			),
+		).toMatch(/No mr-review pass ran at this head after the reply/);
+	});
+
+	test("a forge reply newer than the recorded time still needs later reviews", () => {
+		const lateReply = notes().map((note) =>
+			note.id === "note-2"
+				? { ...note, createdAt: "2026-12-30T12:00:00.000Z" }
+				: note,
+		);
+		expect(
+			reasons(
+				gate({
+					discussions: {
+						headRevision: HEAD,
+						discussions: [{ id: THREAD, resolved: false, notes: lateReply }],
+					},
+				}),
+			),
+		).toMatch(/No code-review-max pass/);
+	});
+
+	test("not-ready verdicts, blocking findings, and safety floors stop", () => {
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						reviews: [
+							review("code-review-max", { verdict: "not-ready" }),
+							review("mr-review"),
+						],
+					}),
+				}),
+			),
+		).toMatch(/code-review-max pass at this head is not ready/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						reviews: [
+							review("code-review-max"),
+							review("mr-review", { blockingFindings: 1 }),
+						],
+					}),
+				}),
+			),
+		).toMatch(/mr-review pass at this head has blocking findings/);
+		expect(
+			reasons(
+				gate({
+					evidence: threadEvidence({
+						reviews: [
+							review("code-review-max", { safetyFloorViolations: 1 }),
+							review("mr-review"),
+						],
+					}),
+				}),
+			),
+		).toMatch(/safety-floor violation/);
+	});
+
+	const CONTRACT = ".delivery/runs/WORK-1.run-contract.json";
+	const EVIDENCE = ".review/change-1/thread-7.resolve.json";
+
+	function contractDraft(autonomy?: "strict" | "permissive") {
+		return {
+			version: 1,
+			runId: "WORK-1",
+			planVersion: 1,
+			goal: "Ship the panel",
+			scope: ["Add the panel"],
+			nonGoals: [],
+			tickets: [
+				{
+					key: "WORK-1",
+					title: "Add the panel",
+					acceptance: ["Given costs, when the page loads, then spend shows"],
+					blockedBy: [],
+				},
+			],
+			permittedWrites: [
+				"implementation",
+				"tests",
+				"gates",
+				"review-notes",
+				"routing-artifacts",
+				...(autonomy === "permissive" ? ["thread-resolve"] : []),
+			],
+			humanOwned: [...HumanOwnedAction.options],
+			approval: {
+				who: "operator",
+				words: "ship it",
+				at: "2026-12-29T00:00:00.000Z",
+			},
+			...(autonomy ? { autonomy } : {}),
+		};
+	}
+
+	async function resolveSetup(
+		root: string,
+		options: {
+			autonomy?: "strict" | "permissive";
+			receipt?: Record<string, unknown>;
+		} = {},
+	) {
+		await mkdir(join(root, ".delivery", "runs"), { recursive: true });
+		await mkdir(join(root, ".review", "change-1"), { recursive: true });
+		await writeFile(
+			join(root, CONTRACT),
+			JSON.stringify(
+				freezeAgainstLiveConstitution(contractDraft(options.autonomy)),
+			),
+		);
+		await writeFile(join(root, EVIDENCE), JSON.stringify(threadEvidence()));
+		const responses = {
+			read: change({
+				draft: false,
+				revisions: { head: HEAD },
+				author: "operator-bo",
+			}),
+			discussions: evidence({
+				headRevision: HEAD,
+				discussions: [
+					{
+						id: THREAD,
+						resolved: false,
+						notes: notes().map((note) => ({ ...note, resolved: false })),
+					},
+				],
+			}),
+			"resolve-thread": options.receipt ?? {
+				version: 1,
+				provider: "sample-forge",
+				ref: "change-1",
+				operation: "resolve-thread",
+				discussionId: THREAD,
+				url: "https://example.invalid/changes/change-1",
+			},
+		};
+		const log = join(root, "adapter.log");
+		const executable = await fakeAdapter(
+			root,
+			"adapter",
+			`import { appendFile } from "node:fs/promises";
+const operation = process.argv[2];
+const stdin = await Bun.stdin.text();
+await appendFile(${JSON.stringify(log)}, JSON.stringify({ operation, stdin }) + "\\n");
+const responses = ${JSON.stringify(responses)};
+process.stdout.write(JSON.stringify(responses[operation]));`,
+		);
+		return { log, manifest: runtime({ forge: `exec:${executable}` }) };
+	}
+
+	async function calls(log: string) {
+		const text = await readFile(log, "utf8").catch(() => "");
+		return text
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => JSON.parse(line) as { operation: string; stdin: string });
+	}
+
+	function resolveInput(extra: Record<string, unknown> = {}) {
+		return {
+			ref: "change-1",
+			discussionId: THREAD,
+			headRevision: HEAD,
+			ticketKey: "WORK-1",
+			runContractPath: CONTRACT,
+			evidencePath: EVIDENCE,
+			...extra,
+		};
+	}
+
+	test("a legacy contract without autonomy runs strict and never asks the adapter to resolve", async () => {
+		await withRoot(async (root) => {
+			const { log, manifest } = await resolveSetup(root);
+			const result = await runForgeOperation({
+				operation: "resolve-thread",
+				repositoryRoot: root,
+				runtime: manifest,
+				input: resolveInput({ approved: true }),
+			});
+			expect(result).toMatchObject({
+				operation: "resolve-thread",
+				decision: "stop",
+			});
+			expect(JSON.stringify(result)).toMatch(/This run is strict/);
+			expect((await calls(log)).map((call) => call.operation)).not.toContain(
+				"resolve-thread",
+			);
+		});
+	});
+
+	test("a permissive contract resolves the verified thread through the adapter", async () => {
+		await withRoot(async (root) => {
+			const { log, manifest } = await resolveSetup(root, {
+				autonomy: "permissive",
+			});
+			const result = await runForgeOperation({
+				operation: "resolve-thread",
+				repositoryRoot: root,
+				runtime: manifest,
+				input: resolveInput({ approved: true }),
+			});
+			expect(result).toEqual({
+				version: 1,
+				provider: "sample-forge",
+				ref: "change-1",
+				operation: "resolve-thread",
+				discussionId: THREAD,
+				decision: "resolved",
+				reasons: [],
+				url: "https://example.invalid/changes/change-1",
+			});
+			const resolveCall = (await calls(log)).find(
+				(call) => call.operation === "resolve-thread",
+			);
+			expect(JSON.parse(resolveCall?.stdin ?? "{}").input).toEqual({
+				ref: "change-1",
+				discussionId: THREAD,
+				headRevision: HEAD,
+				approved: true,
+			});
+		});
+	});
+
+	test("a dry run decides but resolves nothing", async () => {
+		await withRoot(async (root) => {
+			const { log, manifest } = await resolveSetup(root, {
+				autonomy: "permissive",
+			});
+			const result = await runForgeOperation({
+				operation: "resolve-thread",
+				repositoryRoot: root,
+				runtime: manifest,
+				input: resolveInput({ dryRun: true }),
+			});
+			expect(ForgeDryRun.parse(result).operation).toBe("resolve-thread");
+			expect((await calls(log)).map((call) => call.operation)).not.toContain(
+				"resolve-thread",
+			);
+		});
+	});
+
+	test("a receipt for another thread fails closed", async () => {
+		await withRoot(async (root) => {
+			const { manifest } = await resolveSetup(root, {
+				autonomy: "permissive",
+				receipt: {
+					version: 1,
+					provider: "sample-forge",
+					ref: "change-1",
+					operation: "resolve-thread",
+					discussionId: "thread-8",
+				},
+			});
+			await expect(
+				runForgeOperation({
+					operation: "resolve-thread",
+					repositoryRoot: root,
+					runtime: manifest,
+					input: resolveInput({ approved: true }),
+				}),
+			).rejects.toThrow(/different thread/);
+		});
+	});
+
+	test("an unapproved request is refused before any adapter runs", async () => {
+		await withRoot(async (root) => {
+			const { log, manifest } = await resolveSetup(root, {
+				autonomy: "permissive",
+			});
+			await expect(
+				runForgeOperation({
+					operation: "resolve-thread",
+					repositoryRoot: root,
+					runtime: manifest,
+					input: resolveInput(),
+				}),
+			).rejects.toThrow(/approved: true/);
+			expect(await calls(log)).toEqual([]);
+		});
+	});
+
+	test("session tools never resolve threads and raw resolve stays human-owned", async () => {
+		await withRoot(async (root) => {
+			const base = defaultRuntimeManifest(true);
+			const sessionOnly = parseRuntimeManifest({
+				version: 1,
+				capabilities: {
+					...base.capabilities,
+					"forge.change": { available: false, mode: "adapter" },
+				},
+			});
+			await expect(
+				planForgeOperation({
+					operation: "resolve-thread",
+					repositoryRoot: root,
+					runtime: sessionOnly,
+					input: resolveInput({ approved: true }),
+				}),
+			).rejects.toThrow(/session tools never resolve threads/);
+			expect(() =>
+				normalizeForgeSessionResult({
+					operation: "resolve-thread",
+					provider: "sample-forge",
+					raw: {},
+				}),
+			).toThrow(/Session tools never resolve threads/);
+			for (const operation of ["resolve"]) {
+				await expect(
+					runForgeOperation({
+						operation,
+						repositoryRoot: root,
+						runtime: sessionOnly,
+						input: {},
+					}),
+				).rejects.toThrow(/stay with a human/);
+			}
+		});
+	});
+});
+
+test("a queued land result is distinct from a landed one and never carries a merged revision", () => {
+	const base = {
+		version: 1,
+		provider: "sample-forge",
+		ref: "12",
+		operation: "land",
+	};
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: false,
+			queued: true,
+		}),
+	).not.toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: true,
+			queued: true,
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: false,
+			queued: true,
+			mergedRevision: "c".repeat(40),
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "landed",
+			reasons: [],
+			mergedRevision: "c".repeat(40),
+		}),
+	).not.toThrow();
+});
+
+test("a queued land receipt needs no merged revision, a plain one still does", () => {
+	const base = {
+		version: 1,
+		provider: "sample-forge",
+		ref: "12",
+		operation: "land",
+	};
+	expect(() =>
+		parseForgeOperationResult("land", { ...base, queued: true }),
+	).not.toThrow();
+	expect(() => parseForgeOperationResult("land", base)).toThrow();
+	expect(() =>
+		parseForgeOperationResult("land", {
+			...base,
+			queued: true,
+			mergedRevision: "c".repeat(40),
+		}),
+	).toThrow();
+	expect(() =>
+		parseForgeOperationResult("note", {
+			...base,
+			operation: "note",
+			queued: true,
+			noteId: "n",
+		}),
+	).toThrow();
 });

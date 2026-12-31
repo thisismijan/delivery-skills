@@ -3,7 +3,11 @@ import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
 import { parseUnifiedDiff } from "./diff-scan";
-import type { ReviewBreadth } from "./levels";
+import type { DeliveryLevel, ReviewBreadth } from "./levels";
+import {
+	type ProofByRunEligibility,
+	shouldEnableProofByRun,
+} from "./proof-by-run";
 import { safeGitArgv } from "./safe-git";
 
 export const REVIEW_LENSES = [
@@ -43,6 +47,8 @@ export const ReviewFanoutInput = z.object({
 		.default([]),
 	// Paths the diff scan placed in an owner-drawn red zone.
 	redZones: z.array(z.string().min(1)).default([]),
+	// Operator opt-in for the worktree-isolated proof-by-run pass.
+	proofByRunOptIn: z.boolean().optional(),
 });
 
 export type ReviewFanoutInput = z.input<typeof ReviewFanoutInput>;
@@ -58,6 +64,8 @@ export interface ReviewFanoutPlan {
 	mode: "empty" | "small" | "contained" | "full";
 	lenses: (typeof REVIEW_LENSES)[number][];
 	reason: string;
+	// Present only when the input opted in, so plans without it are unchanged.
+	proofByRun?: ProofByRunEligibility;
 }
 
 export const READINESS_LENSES = [
@@ -140,11 +148,35 @@ export function planReadinessFanout(
 	};
 }
 
+const BREADTH_LEVEL: Readonly<Record<ReviewBreadth, DeliveryLevel>> = {
+	"size-trimmed": "min",
+	measured: "standard",
+	"every-lens": "max",
+};
+
 export function planReviewFanout(
 	input: ReviewFanoutInput,
 	breadth: ReviewBreadth = "measured",
 ): ReviewFanoutPlan {
 	const parsed = ReviewFanoutInput.parse(input);
+	const plan = planLenses(parsed, breadth);
+	if (parsed.proofByRunOptIn !== true) return plan;
+	const proofByRun: ProofByRunEligibility =
+		plan.mode === "empty"
+			? { enabled: false, reasons: [plan.reason] }
+			: shouldEnableProofByRun({
+					optIn: true,
+					level: BREADTH_LEVEL[breadth],
+					redZone: parsed.redZones.length > 0,
+					surfaces: parsed.surfaces,
+				});
+	return { ...plan, proofByRun };
+}
+
+function planLenses(
+	parsed: ParsedFanoutInput,
+	breadth: ReviewBreadth,
+): ReviewFanoutPlan {
 	const sensitive = sensitiveSurfaces(parsed);
 	if (emptyChange(parsed, sensitive)) {
 		return {

@@ -50,6 +50,7 @@ export const GITLAB_FORGE_OPERATIONS = [
 	"land",
 	"failures",
 	"retry",
+	"resolve-thread",
 	"recent-merged",
 	"branch-protection",
 ] as const;
@@ -479,12 +480,14 @@ function receipt(options: {
 	mergedRevision?: string;
 	retriedJobIds?: string[];
 	mergeTrain?: true;
+	queued?: true;
 }): Record<string, unknown> {
 	return {
 		version: PROTOCOL_VERSION,
 		provider: PROVIDER_ID,
 		operation: options.operation,
 		ref: options.ref,
+		...(options.queued ? { queued: true } : {}),
 		...(options.noteId ? { noteId: options.noteId } : {}),
 		...(options.discussionId ? { discussionId: options.discussionId } : {}),
 		...(options.url ? { url: options.url } : {}),
@@ -858,6 +861,22 @@ async function handleLand(
 		apiUrl(target, `/merge_requests/${iid}/merge`),
 		{ sha: headRevision, squash: true, should_remove_source_branch: true },
 	);
+	if (isRecord(merged) && asString(merged.state) !== "merged") {
+		const state = asString(merged.state);
+		if (
+			state === "queued" ||
+			merged.merge_when_pipeline_succeeds === true ||
+			merged.merge_train === true ||
+			(isRecord(merged.merge_train_car) && state !== "closed")
+		) {
+			return receipt({
+				operation: "land",
+				ref,
+				url: asString(merged.web_url),
+				queued: true,
+			});
+		}
+	}
 	if (!isRecord(merged) || asString(merged.state) !== "merged") {
 		fail("GitLab did not merge the change.");
 	}
@@ -870,6 +889,52 @@ async function handleLand(
 		ref,
 		url: asString(merged.web_url),
 		mergedRevision,
+	});
+}
+
+// Only forge-provider.ts resolve-thread calls this, after its gate holds.
+async function handleResolveThread(
+	envelope: unknown,
+	deps: GitLabForgeDeps,
+): Promise<unknown> {
+	const { input, target, token } = await withContext(envelope, deps);
+	requireApproved(input);
+	const ref = requireText(input, "ref");
+	const headRevision = requireText(input, "headRevision");
+	const iid = gitlabIidFromRef(ref);
+	const discussionRef = requireText(input, "discussionId");
+	const current = await loadMergeRequest(deps, token, target, iid, ref);
+	if (headRevisionOf(current) !== headRevision) {
+		fail("The change has new commits; the thread was not resolved.");
+	}
+	const updated = await gitlabCall(
+		deps,
+		token,
+		"PUT",
+		apiUrl(
+			target,
+			`/merge_requests/${iid}/discussions/${encodeURIComponent(discussionRef)}`,
+		),
+		{ resolved: true },
+	);
+	const notes =
+		isRecord(updated) && Array.isArray(updated.notes) ? updated.notes : [];
+	const resolvable = notes.filter(
+		(note) => isRecord(note) && note.resolvable === true,
+	);
+	if (
+		!isRecord(updated) ||
+		asString(updated.id) !== discussionRef ||
+		resolvable.length === 0 ||
+		resolvable.some((note) => isRecord(note) && note.resolved !== true)
+	) {
+		fail("GitLab did not resolve the discussion.");
+	}
+	return receipt({
+		operation: "resolve-thread",
+		ref,
+		discussionId: discussionRef,
+		url: asString(current.url),
 	});
 }
 
@@ -1656,6 +1721,8 @@ export async function runGitLabForge(
 			return handleFailures(envelope, deps);
 		case "retry":
 			return handleRetry(envelope, deps);
+		case "resolve-thread":
+			return handleResolveThread(envelope, deps);
 		case "create":
 			return handleCreate(envelope, deps);
 		case "set-draft":

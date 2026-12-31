@@ -191,6 +191,12 @@ reads over 350 lines, and host tool listings per session. It counts characters
 of tool output, not billed tokens, because a transcript does not record the
 system prompt, thinking, or the model's own output.
 
+With `--required-file <path>` (repeatable, or `--required-files <json-or-csv>`)
+it also reports which required skill or reference files each session opened,
+and with `--arm <name> [--own-root <path>] [--forbidden-root <path>]` which
+reads touched another evaluation arm's artifacts. `--strict-adherence` and any
+cross-arm read exit 1. Without these flags the output is unchanged.
+
 `sessions.ts` supports `/delivery sessions [KEY | all]`. `start`, `finish`, and
 `record` persist one atomic JSON file per subagent dispatch under
 `<state-root>/runs/<run-id>/sessions/` (recording SDLC stage, subagent role,
@@ -944,7 +950,7 @@ for every operation's input shape.
 
 Operations: `find`, `read`, `pipeline`, `files`, `diff`, `commits`, `discussions`,
 `anchors`, `approvals`, `create`, `set-draft`, `note`, `reply`, `land`, `failures`, `retry`,
-`recent-merged`, `branch-protection`. Also `plan` and `normalize` for session-tool transport. `land` and `retry` are adapter-only: `plan`
+`resolve-thread`, `recent-merged`, `branch-protection`. Also `plan` and `normalize` for session-tool transport. `land`, `retry`, and `resolve-thread` are adapter-only: `plan`
 refuses them when no executable adapter is advertised, and `normalize` never accepts them.
 
 `recent-merged` is strictly read-only, takes `{ "limit": 50 }` (default `50`,
@@ -980,6 +986,16 @@ already been retried. Train jobs cannot be retried, so a failed train is
 re-added to the merge train instead. It returns `decision` `retried` or `stop`
 with plain reasons, and exits 0 or 1 to match. An adapter that does not offer
 `failures` or `retry` makes the run stop for the operator.
+
+`resolve-thread` takes `ref`, `discussionId`, `headRevision`, `ticketKey`,
+`runContractPath`, `evidencePath`, and `approved: true`. It resolves one review
+thread only when the frozen run contract sets `autonomy: "permissive"` and
+permits `thread-resolve`, the thread was fixed or answered at that head, later
+`code-review-max` and `mr-review` passes at that head are ready with no
+blocking finding or safety-floor violation, and no person disputed it since.
+It returns `decision` `resolved` or `stop` with plain reasons, and exits 0 or 1
+to match. Strict runs, the default, always stop. See
+`skills/delivery/reference/permissive-autonomy.md`.
 
 `pipeline` takes `{ "revision": "<sha>" }` and returns evidence bound to that
 exact revision. Delivery uses normalized pipeline evidence from `read` for the
@@ -1079,14 +1095,17 @@ or incomplete input is a `clarify`.
 ## Structured view exports
 
 ```text
-bun "$FACTORY_ROOT/scripts/view-export.ts" <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>]
+bun "$FACTORY_ROOT/scripts/view-export.ts" <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>] [--format <json|tsv>]
 ```
 
 `view-export.ts` prints one JSON snapshot for a visual artifact surface. It
 reads the run ledger under `.delivery/runs/` and the pinned artifacts under
 `.review/mr-<iid>/<full-head-sha>/`, validates the snapshot against its schema,
 and writes no file. Equal files give byte-identical output. Disk files stay the
-source of truth; the snapshot is a derived copy.
+source of truth; the snapshot is a derived copy. `--format tsv` prints the same
+snapshot as a `path` and `value` table. A cell that starts with `=`, `+`, `-`,
+`@`, a tab, a carriage return, or a double quote gets a leading apostrophe, and
+tabs and line breaks inside a cell are escaped.
 
 | View | Reads | Needs |
 |------|-------|-------|
@@ -1112,6 +1131,23 @@ carries a secret is replaced by `[withheld: may carry a secret]`.
 How a surface should present the snapshot is in
 `skills/delivery/reference/artifact-views.md`. The localhost session monitor is
 a separate tool and is not changed by it.
+
+## Decision-trail audit
+
+```text
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" check <ledger.md> <transcript.json> [--json]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" attention-plan <worker-model> <inventory.json> [--auditor <model>]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" attention <ledger.md> <transcript.json> <worker-model> <inventory.json> [--auditor <model>] [--tsv-pointer <text>]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" append-superseding <root> <id> <expected-generation> <transcript.json> [--host <host>] [--model <model>] [--manifest <runtime-manifest.json>]
+```
+
+`check` compares the ledger Decisions and Verdicts with the tool calls in an
+exported transcript (exit 0 when they agree, 3 when they differ).
+`append-superseding` records each new discrepancy as a `superseding audit:`
+Decisions line and never edits an earlier line. `attention-plan` chooses a fast
+or standard auditor model from a different family than the worker and fails
+closed (exit 3) when it cannot. `attention` prints the `### Attention` section
+for the handback. See `skills/delivery/reference/ledger-extensions.md`.
 
 ## Agent session monitor
 
@@ -1226,6 +1262,7 @@ bun "$FACTORY_ROOT/scripts/worktree-files.ts" propose <repoRoot>
 bun "$FACTORY_ROOT/scripts/worktree-files.ts" confirm <repoRoot> <worktree-files.json>
 bun "$FACTORY_ROOT/scripts/worktree-files.ts" copy <repoRoot> <worktree-path>
 bun "$FACTORY_ROOT/scripts/worktree-close.ts" <worktree-path> [--dry-run]
+bun "$FACTORY_ROOT/scripts/worktree-fleet.ts" <repoRoot> [--apply] [--dispatch <dispatch.json>] [--sessions <sessions.json>] [--base <ref>]
 bun "$FACTORY_ROOT/scripts/worker-watch.ts" <workers-dir> <dispatch.json>
 bun "$FACTORY_ROOT/scripts/idle-recovery.ts" check <repoRoot> <runId> <KEY> <find-result.json> [--worktree <path>] [--dispatch <dispatch.json>]
 bun "$FACTORY_ROOT/scripts/idle-recovery.ts" apply <repoRoot> <runId> <expected-generation> <KEY> <find-result.json> --who <who> --words <words> [--worktree <path>] [--dispatch <dispatch.json>]
@@ -1239,6 +1276,10 @@ places those files in it, and stops that key without writing anything if one
 is missing or already present. `worktree-close.ts` removes a worker's
 worktree only when nothing is uncommitted or untracked and its last commit is
 on a remote branch; otherwise it keeps the folder and says why.
+`worktree-fleet.ts` audits every linked worktree (dry run by default, `--apply`
+to close) and hands only clean, merged worktrees with no active session or
+live worker to `worktree-close.ts`. It is operator-run; the monitor never
+invokes it.
 `worker-watch.ts` reports each dispatched worker as active or idle from its
 journal's last write and exits 3 when any is idle. For an idle worker,
 `idle-reconcile.ts <KEY> <journal.md> <find-result.json> [green-gate.json...]`

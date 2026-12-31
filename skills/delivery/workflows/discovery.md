@@ -1,9 +1,8 @@
 # Discovery
 
 Stage 0 of the delivery conductor. It turns a vague idea into a one-page brief
-that groom can work from. Groom asks how to slice and build an idea; discovery
-asks whether it is the right idea, what has been tried before, and what done
-looks like.
+for groom. Groom asks how to slice and build an idea; discovery asks whether it
+is the right idea, what was tried before, and what done looks like.
 
 It ends with a one-pager the operator approves with an explicit yes. It never
 creates tickets, writes production code, or pushes branches.
@@ -32,8 +31,7 @@ Write one sentence: "We believe <who> needs <outcome> because <evidence>. We
 will know it worked when <signal>." Give your confidence as a percentage. Under
 70%, say what would raise it.
 
-Show it to the operator before going further. It is the first thing they can
-correct.
+Show it to the operator first; they can correct it.
 
 ### 2. Search for prior work
 
@@ -41,8 +39,7 @@ Create `.delivery/runs/<ledger-id>-discovery/`. Run one read-only subagent per
 source, in parallel. Each searches by the idea's domain terms, not just its
 wording, and writes a named evidence file (`code.md`, `tracker.md`,
 `confluence.md`, `openspec.md`, or `adrs.md`). A
-search that finds nothing is reported as a finding: "searched <where> for
-<terms>, found nothing".
+search that finds nothing is reported as a finding.
 
 | Source | Look for |
 |--------|----------|
@@ -72,8 +69,8 @@ then the withheld recommendation after they answer.
 - Never ask for a fact you can look up. Look it up.
 - A question you could answer by running something is not the operator's to
   answer. Write a throwaway probe in a scratch directory outside the repo, run
-  it, and report the result. Probes are never committed or pushed.
-- Cover, in whatever order the conversation needs: who it is for, the outcome
+  it, and report the result.
+- Cover, in any order: who it is for, the outcome
   they need, why now, the success signal, constraints, and what is out of scope.
 
 Stop when the operator confirms you understand the idea, not when you run out of
@@ -93,10 +90,12 @@ Do this step only if more than one direction is still credible.
    step needs interpretation, ambiguous input, or a tradeoff that rules cannot
    settle. Give each deterministic step to plain code or an existing capability.
    Keep only the judgment steps for an agent workflow.
-4. Present those directions through `SKILL.md`'s **Human decision brief**,
+4. If a throwaway build can settle a UX or architecture choice, follow
+   `reference/discovery-prototyping.md`.
+5. Present those directions through `SKILL.md`'s **Human decision brief**,
    including the relevant DSA and system-design lenses and the result of the
    solution-shape check.
-5. After they choose, reveal your recommendation, why the others lost, its
+6. After they choose, reveal your recommendation, why the others lost, its
    assumptions, and what would change it.
 
 ### 5. Check the size
@@ -115,14 +114,13 @@ If not, write a **map** into the discovery one-pager:
 
 Resolve one interview or probe item per session. Research items can run in
 parallel as background read-only subagents. Run discovery again to continue the
-map; the ledger says where it got to.
+map; the ledger shows where it got to.
 
 ### 5a. Check external build readiness
 
-Check that the chosen direction can start. Look up what you can in the repo,
-tracker, and docs. Ask the operator only for what they alone know. Do not probe
-an external system from discovery. Record each item as ready, a gap, or
-unknown.
+Look up what you can in the repo,
+tracker, and docs. Ask the operator only for what they alone know. Never probe
+an external system. Record each item as ready, a gap, or unknown.
 
 - **Systems and credentials**: source systems, APIs, network paths, and the
   credentials to reach them.
@@ -143,8 +141,8 @@ risk, with the operator's words.
 
 Save it as `.delivery/runs/<ledger-id>-discovery/one-pager.md` and link the
 directory from the ledger header's `Discovery:` line. Later sessions may reuse
-these files as hints after verifying referenced paths; they are never proof that
-the live code or ticket is unchanged.
+these files as hints after verifying referenced paths, never as proof the
+live code or ticket is unchanged.
 
 ```markdown
 # <destination>
@@ -157,6 +155,8 @@ the live code or ticket is unchanged.
 ## Baseline
 <current volume, cycle time, error rate, or quality measure — or "gap: <what is
 missing and who can supply it>">
+A measured baseline answers all seven questions in
+`reference/benchmark-checklist.md`; any missing one is `[UNVERIFIED]`.
 ## Direction
 <chosen direction and why the others lost>
 ## Not doing, and why

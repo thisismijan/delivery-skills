@@ -23,7 +23,7 @@ Add no scope outside the frozen plan.
 - **Tests first.** Write tests before implementation and prove they fail (red gate), unless `apply-mechanical-edit.ts` reports `apply` is `script`, when the existing suite plus green, lint, and typecheck is the proof. Never modify tests to make them pass.
 - **No pressure bypass.** Time pressure never permits skipping the red gate (except a scripted mechanical-edit unit), the green gate, `bar-guard.ts`, or an operator-owned action.
 - **Local gates first, then a non-draft MR.** Push and open a non-draft MR (`draft: false`) as soon as green, lint, typecheck, `plan-drift.ts`, `risk-zones.ts check-diff`, `bar-guard.ts`, and any required runtime verification pass; never hold it back for pre-MR review loops. Stage 3 waits up to `MR_COMMENT_WAIT_MINUTES` (default 30) via `scripts/mr-comment-wait.ts` for external MR comments, then runs `/code-review-max` + `/mr-review`, one batched `/address-comments` round, and one delta pass.
-- **Gated writes only:** the branch commit and push, the post-approval change, and notes on it and the selected work item. **The factory NEVER merges, closes, or resolves threads.** It moves the ticket only forward, only through `board-status.ts sync`; humans own those and every other status change.
+- **Gated writes only:** the branch commit and push, the post-approval change, and notes on it and the selected work item. **The factory NEVER merges, closes, or resolves threads** here. It moves the ticket only forward, only through `board-status.ts sync`; humans own those and every other status change.
 - **Fail closed:** a missing spec, several matching specs, a gate that never ran, or a gate still red once attempts run out means stop + escalate. Code that is not green never gets an MR.
 - **Confirmed provider.** Never infer one.
 
@@ -45,7 +45,7 @@ Add no scope outside the frozen plan.
    allows it (`continuous-delivery: yes` and invoking this command do not). Exit
    1 (unreadable map) → stop + escalate.
 
-3. **Check out** the spec branch `<changeName>`, resolve `<repoRoot>` with `git rev-parse --show-toplevel`, and `mkdir -p` `<reviewDir>` (`<repoRoot>/.review/<changeName>`), gitignored scratch for append-only evidence, never committed. Move the ticket to `in-progress`:
+3. **Check out** the spec branch `<changeName>`, resolve `<repoRoot>` with `git rev-parse --show-toplevel`, and `mkdir -p` `<reviewDir>` (`<repoRoot>/.review/<changeName>`), gitignored scratch for append-only evidence. Move the ticket to `in-progress`:
    ```
    bun "${FACTORY_ROOT}/scripts/board-status.ts" sync "<repoRoot>" "${FACTORY_ROOT}/runtime-manifest.json" <work-item-key> in-progress
    ```
@@ -88,7 +88,7 @@ Add no scope outside the frozen plan.
    ```
    bun "${FACTORY_ROOT}/scripts/test-gate.ts" "<reviewDir>/red-command.json" red --out "<reviewDir>/red-gate-<test-commit>.json"
    ```
-   Only that exit code decides. Non-zero → follow `reference/red-gate.md`.
+   Non-zero → follow `reference/red-gate.md`.
 
 6. **Select the implementation model.** **Never re-judge complexity**; `/draft` already did. Read it with
    `bun "${FACTORY_ROOT}/scripts/change-meta.ts" read <changeDir>`
@@ -119,7 +119,7 @@ Add no scope outside the frozen plan.
    Otherwise dispatch the `implementer` with the packet as its starting input
    and the exact model from step 6, overriding the prompt's static model (a
    host that cannot override it uses `implementer-opus` only for the semantic
-   frontier case).    Capture its compact handoff verbatim to
+   frontier case). Capture its compact handoff verbatim to
    `<reviewDir>/implementer-handoff.md` (audit and summary input only: never
    pass it, the implementer's plan, or implementation reasoning to the holdout
    reviewer).
@@ -177,7 +177,8 @@ Add no scope outside the frozen plan.
    `reference/execution-edge-cases.md`; exit 1 → stop + escalate.
 
 9a. **Runtime verification.** On `User-facing` or `Contract` changes, follow
-   `reference/runtime-verify.md` to record `<reviewDir>/runtime-verify.json`.
+   `reference/runtime-verify.md` to record `<reviewDir>/runtime-verify.json`
+   (stale feature map: `reference/runtime-verify-upkeep.md`).
 
 10. **Push and open a non-draft change.** Once steps 9 and 9a pass, push the branch (`git push -u origin <changeName>`) and **build the title, which always opens with the work-item reference** (Rule 3):
     ```
@@ -199,4 +200,4 @@ Add no scope outside the frozen plan.
     ```
     bun "${FACTORY_ROOT}/scripts/forge-provider.ts" note "<reviewDir>/note-input.json"
     ```
-    Never bypass it with a provider-native helper or raw forge API. It checks the body first; a refused body is a terminal stop. **STOP at MR_OPENED.** Never run `/openspec-archive`; it belongs after the human's merge.
+    Never bypass it with a provider-native helper or raw forge API. A refused body is a terminal stop. **STOP at MR_OPENED.** Never run `/openspec-archive`; it belongs after the human's merge.

@@ -60,3 +60,34 @@ test("auto dispatches the conflict resolver and stops on anything it could not k
 		"When its handoff lists anything under **Could not keep**, or a conflict marker remains, abort the rebase and stop for a person.",
 	);
 });
+
+test("the conflict resolver gets the caller sweep and reports every hit instead of rewriting it", () => {
+	const text = flat(brief);
+	expect(text).toContain("The caller sweep:");
+	expect(text).toContain("Never rewrite a target caller the sweep names");
+	expect(text).toContain("and each sweep hit");
+	expect(Buffer.byteLength(brief)).toBeLessThanOrEqual(2384);
+	const ceilings = JSON.parse(
+		readFileSync(join(root, "factory/skill-size-ceilings.json"), "utf8"),
+	);
+	expect(ceilings["factory/agents/conflict-resolver.md"]).toBe(2384);
+});
+
+test("auto passes the trunk caller sweep into the brief and stops on a surfaced caller", () => {
+	const landRef = flat(
+		readFileSync(
+			join(root, "skills/delivery/reference/auto-land-and-conflicts.md"),
+			"utf8",
+		),
+	);
+	expect(landRef).toContain("scripts/trunk-impact.ts");
+	expect(landRef).toContain("plus the caller sweep from `trunk-impact.ts`");
+	expect(landRef).toContain(
+		"That includes any newly added target caller of a deleted or renamed symbol: surface it and never push it.",
+	);
+	expect(landRef).toContain(
+		"`disjoint`, `lockfile-only`, `overlapping-or-ci-config`, or `caller-or-dependency`",
+	);
+	expect(landRef).toContain("default 3");
+	expect(landRef).toContain("never set `[merged !N]` or start archive");
+});

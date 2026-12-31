@@ -114,7 +114,7 @@ For a comment classified `question`, the command SHALL post a reply and SHALL ch
 - **THEN** it is skipped, with no reply and no code change
 
 ### Requirement: Every assessed thread gets a reply
-When N comments are assessed, the command SHALL post exactly N replies, each one an action, an answer, or a dispute, so that no comment is quietly ignored. Each reply SHALL carry the `auditComment` prefix. The factory SHALL never mark a thread resolved.
+When N comments are assessed, the command SHALL post exactly N replies, each one an action, an answer, or a dispute, so that no comment is quietly ignored. Each reply SHALL carry the `auditComment` prefix. The round itself SHALL never mark a thread resolved; under a run contract with `autonomy: "permissive"` only the gated `forge-provider.ts resolve-thread` may resolve a thread, after later review passes verify it.
 
 #### Scenario: One reply per assessed thread
 - **WHEN** N comments are assessed

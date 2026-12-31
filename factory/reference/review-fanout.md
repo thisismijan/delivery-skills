@@ -24,6 +24,9 @@ which leaves out OpenSpec and delivery artefacts.
 lens candidates: nobody when there are none, one standard-tier subagent when
 all are Low, and the main conversation when any is Medium or above.
 `review-fanout.ts --help` prints every input shape.
+The optional `proofByRunOptIn` adds a `proofByRun` eligibility field to the
+plan and leaves the lenses unchanged; without it the plan has no such field.
+`proof-by-run.ts` plans, validates, and adjudicates that opt-in pass.
 
 Surfaces, one-way signals, and lowered-bar hits start from
 `bun "$FACTORY_ROOT/scripts/diff-scan.ts" <base> <head>`, used by

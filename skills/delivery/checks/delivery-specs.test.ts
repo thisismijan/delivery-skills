@@ -2300,7 +2300,7 @@ describe("comments on an open change", () => {
 		);
 	});
 
-	test("address-comments batches open comments, replies as the operator, and never resolves", () => {
+	test("address-comments batches open comments, replies as the operator, and resolves only through the permissive gate", () => {
 		expect(ADDRESS_COMMENTS).toMatch(
 			/Every open comment on the change, from people or automated reviewers, is handled in this one round/,
 		);
@@ -2315,7 +2315,10 @@ describe("comments on an open change", () => {
 		expect(SKILL).toMatch(
 			/After the MR opens, check back on it\. No GO, and no queueing, while a comment/,
 		);
-		expect(SKILL).toMatch(/threads are\s+never resolved/);
+		expect(SKILL).toMatch(/strict runs never resolve threads/);
+		expect(ADDRESS_COMMENTS).toMatch(
+			/Resolving a thread is never done here[^\n]*permissive runs: gated `resolve-thread`/,
+		);
 	});
 });
 
@@ -3533,5 +3536,68 @@ describe("cold-start merged-change and revert mining in retro", () => {
 		expect(coldStart).not.toMatch(
 			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
 		);
+	});
+});
+
+describe("permissive autonomy stays opt-in and gated", () => {
+	const PERMISSIVE = readFileSync(
+		join(ROOT, "reference", "permissive-autonomy.md"),
+		"utf8",
+	);
+	const STAGE_RULES = readFileSync(
+		join(ROOT, "reference", "auto-stage-rules.md"),
+		"utf8",
+	);
+	const CONSTITUTION = readFileSync(join(ROOT, "SDLC-CONSTITUTION.md"), "utf8");
+	const flat = (text: string) => text.replace(/\s+/g, " ");
+
+	test("the constitution keeps strict as the default and names the one gated write", () => {
+		const text = flat(CONSTITUTION);
+		expect(text).toContain("`strict` is the default");
+		expect(text).toContain('only `autonomy: "permissive"`');
+		expect(text).toContain("`forge-provider.ts resolve-thread`");
+		expect(text).toContain("`thread-resolve`");
+	});
+
+	test("the reference names the gated command and every check it needs at one head", () => {
+		const text = flat(PERMISSIVE);
+		expect(PERMISSIVE).toContain(
+			'bun "${FACTORY_ROOT}/scripts/forge-provider.ts" resolve-thread',
+		);
+		expect(text).toContain("`strict` is the default");
+		for (const check of [
+			/sets `autonomy: "permissive"`, and permits `thread-resolve`/,
+			/head equals `headRevision`/,
+			/A reply that disputes the comment never resolves/,
+			/`code-review-max` pass and an `mr-review` pass ran at that head after the reply/,
+			/zero blocking findings and zero safety-floor violations/,
+			/No person other than the operator or a factory author replied after the fix/,
+			/raw shell or API resolution stays blocked/,
+		]) {
+			expect(text).toMatch(check);
+		}
+	});
+
+	test("unattended continuation still stops on gates, safety floors, and unapproved merges", () => {
+		for (const doc of [flat(PERMISSIVE), flat(STAGE_RULES)]) {
+			expect(doc).toMatch(/failed deterministic gate \(Commandment 7\)/);
+			expect(doc).toMatch(/Commandment 10 safety floor/);
+			for (const floor of [
+				"security",
+				"auth",
+				"crypto",
+				"validation",
+				"data protection",
+				"red zone",
+			]) {
+				expect(doc).toContain(floor);
+			}
+			expect(doc).toMatch(
+				/`land` still needs a person's approval on the forge/,
+			);
+			expect(doc).toMatch(/Decision/);
+		}
+		expect(AUTO).toContain("`autonomy`");
+		expect(STAGE_RULES).toContain("`reference/permissive-autonomy.md`");
 	});
 });

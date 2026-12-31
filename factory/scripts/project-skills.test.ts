@@ -10,6 +10,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	BENCHMARK_CONTEXTS,
+	BENCHMARK_FORCED_VERDICTS,
+	BENCHMARK_QUESTION_IDS,
+	type BenchmarkContext,
+	type BenchmarkQuestionId,
+	ENFORCEMENT_MECHANISMS,
 	PROJECT_SKILL_NAMES,
 	checkProjectSkills,
 	discoverProjectSkills,
@@ -18,12 +24,15 @@ import {
 	formatProjectSkillsInitLine,
 	loadDefaultBranchProjectSkills,
 	parseProjectSkillSelection,
+	parseRuleEnforcementTable,
 	parseScorecardRows,
 	projectSkillRelativePath,
 	renderProjectSkillTemplate,
 	runProjectSkillsCli,
 	scaffoldProjectSkills,
+	validateBenchmarkChecklist,
 	validateResearchMemo,
+	validateRuleEnforcementTable,
 } from "./project-skills";
 import { skillMetadataIssues } from "./skill-metadata";
 
@@ -337,6 +346,243 @@ describe("research decision memo validation", () => {
 	});
 });
 
+const FULL_BENCHMARK: Record<BenchmarkQuestionId, string> = {
+	limiter: "JSON parsing on one core, 98% CPU in an unreported profile run",
+	tuning: "both sides release build, same pool size, same warm cache",
+	ceiling: "saves 12% of a 40% slice, under the 66% Amdahl bound",
+	errors: "0 errors, 0 timeouts, 0 retries",
+	runs: "7 alternating runs, median 33 ms, range 32-35 ms",
+	e2e: "slice is 40% of end-to-end request latency",
+	ran: "60000 rows written, verified by count query",
+};
+
+const BENCHMARK_LABELS: Record<BenchmarkQuestionId, string> = {
+	limiter: "Limiter",
+	tuning: "Tuning",
+	ceiling: "Ceiling",
+	errors: "Errors",
+	runs: "Runs",
+	e2e: "E2E",
+	ran: "Ran",
+};
+
+function benchmarkBlock(
+	omit?: BenchmarkQuestionId,
+	override: Partial<Record<BenchmarkQuestionId, string>> = {},
+): string {
+	return BENCHMARK_QUESTION_IDS.filter((id) => id !== omit)
+		.map(
+			(id) => `${BENCHMARK_LABELS[id]}: ${override[id] ?? FULL_BENCHMARK[id]}`,
+		)
+		.join("\n");
+}
+
+const BENCHMARK_MEMO = [
+	"SHIP: p50 down 41 ms to 33 ms on the real fixture.",
+	"Principle fit: honors Simplicity and the latency goal.",
+	"Measured delta: -19% versus baseline.",
+	"Risk/cost: one extra cache path.",
+].join("\n");
+
+describe("benchmark checklist validation", () => {
+	test("forced verdicts are SPIKE MORE, [UNVERIFIED], and Inconclusive", () => {
+		expect(BENCHMARK_FORCED_VERDICTS).toEqual({
+			research: "SPIKE MORE",
+			discovery: "[UNVERIFIED]",
+			verify: "Inconclusive",
+		});
+		expect(BENCHMARK_QUESTION_IDS).toHaveLength(7);
+	});
+
+	for (const context of BENCHMARK_CONTEXTS) {
+		test(`complete evidence passes in the ${context} context (text and structured)`, () => {
+			for (const answers of [benchmarkBlock(), FULL_BENCHMARK]) {
+				const result = validateBenchmarkChecklist({ context, answers });
+				expect(result).toEqual({
+					complete: true,
+					context,
+					forcedVerdict: null,
+					missing: [],
+					issues: [],
+				});
+			}
+		});
+
+		for (const id of BENCHMARK_QUESTION_IDS) {
+			test(`${context}: missing ${id} forces ${BENCHMARK_FORCED_VERDICTS[context]}`, () => {
+				const fromText = validateBenchmarkChecklist({
+					context,
+					answers: benchmarkBlock(id),
+				});
+				const { [id]: _dropped, ...rest } = FULL_BENCHMARK;
+				const fromObject = validateBenchmarkChecklist({
+					context,
+					answers: rest,
+				});
+				for (const result of [fromText, fromObject]) {
+					expect(result.complete).toBe(false);
+					expect(result.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+					expect(result.missing).toEqual([id]);
+					expect(result.issues).toHaveLength(1);
+				}
+			});
+		}
+	}
+
+	test("empty and placeholder answers count as missing", () => {
+		for (const placeholder of [
+			"",
+			"   ",
+			"TBD",
+			"n/a",
+			"unknown",
+			"[UNVERIFIED]",
+			"-",
+			"unmeasured",
+		]) {
+			const result = validateBenchmarkChecklist({
+				context: "discovery",
+				answers: benchmarkBlock(undefined, { limiter: placeholder }),
+			});
+			expect(result.complete).toBe(false);
+			expect(result.missing).toEqual(["limiter"]);
+			expect(result.forcedVerdict).toBe("[UNVERIFIED]");
+		}
+	});
+
+	test("an empty input misses all seven questions", () => {
+		for (const context of BENCHMARK_CONTEXTS) {
+			const result = validateBenchmarkChecklist({ context, answers: "" });
+			expect(result.missing).toEqual([...BENCHMARK_QUESTION_IDS]);
+			expect(result.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+		}
+	});
+
+	test("fewer than 5 runs, no median, or no range fails the runs question", () => {
+		for (const runs of [
+			"3 alternating runs, median 33 ms, range 32-35 ms",
+			"7 alternating runs, range 32-35 ms",
+			"7 alternating runs, median 33 ms",
+			"alternating runs, median 33 ms, range 32-35 ms",
+		]) {
+			const result = validateBenchmarkChecklist({
+				context: "verify",
+				answers: benchmarkBlock(undefined, { runs }),
+			});
+			expect(result.missing).toEqual(["runs"]);
+			expect(result.forcedVerdict).toBe("Inconclusive");
+		}
+		expect(
+			validateBenchmarkChecklist({
+				context: "verify",
+				answers: benchmarkBlock(undefined, {
+					runs: "5 alternating runs, median 10 s, min 9 s max 12 s",
+				}),
+			}).complete,
+		).toBe(true);
+	});
+
+	test("an error answer without a count fails the errors question", () => {
+		const result = validateBenchmarkChecklist({
+			context: "research",
+			answers: benchmarkBlock(undefined, { errors: "looked fine" }),
+		});
+		expect(result.missing).toEqual(["errors"]);
+		expect(
+			validateBenchmarkChecklist({
+				context: "research",
+				answers: benchmarkBlock(undefined, { errors: "zero" }),
+			}).complete,
+		).toBe(true);
+	});
+
+	test("accepts list, numbered, and bold label styles and label aliases", () => {
+		const styled = [
+			"1. **Limiter:** disk I/O wait",
+			"- Tuning: both tuned",
+			"* `Ceiling`: under Amdahl bound of 25%",
+			"4) Error count: 0 errors",
+			"Runs: 6 alternating runs, median 2 s, range 1.9 to 2.2 s",
+			"End-to-end share: 30% of request",
+			"Work ran: 1000 requests reached the server",
+		].join("\n");
+		expect(
+			validateBenchmarkChecklist({ context: "research", answers: styled })
+				.complete,
+		).toBe(true);
+	});
+
+	test("rejects an unknown context", () => {
+		expect(() =>
+			validateBenchmarkChecklist({
+				context: "ship" as BenchmarkContext,
+				answers: benchmarkBlock(),
+			}),
+		).toThrow(/unknown benchmark context/);
+	});
+});
+
+describe("research memo with benchmark checklist", () => {
+	test("without a benchmark the result shape is unchanged", () => {
+		const result = validateResearchMemo(BENCHMARK_MEMO);
+		expect(result.valid).toBe(true);
+		expect("benchmark" in result).toBe(false);
+		expect(result.lineCount).toBe(4);
+	});
+
+	test("a complete benchmark keeps the memo valid and the verdict", () => {
+		const result = validateResearchMemo(BENCHMARK_MEMO, {
+			benchmark: benchmarkBlock(),
+		});
+		expect(result.valid).toBe(true);
+		expect(result.verdict).toBe("SHIP");
+		expect(result.lineCount).toBe(4);
+		expect(result.benchmark?.complete).toBe(true);
+	});
+
+	for (const id of BENCHMARK_QUESTION_IDS) {
+		test(`a benchmark missing ${id} forces SPIKE MORE on a SHIP memo`, () => {
+			const result = validateResearchMemo(BENCHMARK_MEMO, {
+				benchmark: benchmarkBlock(id),
+			});
+			expect(result.valid).toBe(false);
+			expect(result.verdict).toBe("SPIKE MORE");
+			expect(result.benchmark?.missing).toEqual([id]);
+			expect(result.issues.join(" ")).toContain("forced to SPIKE MORE");
+		});
+	}
+
+	test("a REJECT memo is also forced to SPIKE MORE by an incomplete benchmark", () => {
+		const reject = BENCHMARK_MEMO.replace("SHIP", "REJECT");
+		const result = validateResearchMemo(reject, { benchmark: "" });
+		expect(result.valid).toBe(false);
+		expect(result.verdict).toBe("SPIKE MORE");
+	});
+
+	test("a SPIKE MORE memo stays valid with an incomplete benchmark", () => {
+		const spike = BENCHMARK_MEMO.replace("SHIP", "SPIKE MORE");
+		const result = validateResearchMemo(spike, {
+			benchmark: benchmarkBlock("ran"),
+		});
+		expect(result.valid).toBe(true);
+		expect(result.verdict).toBe("SPIKE MORE");
+		expect(result.benchmark?.missing).toEqual(["ran"]);
+	});
+
+	test("the 6-line memo cap still applies with a benchmark", () => {
+		const tooLong = Array.from({ length: 7 }, (_, i) => `Line ${i + 1}`).join(
+			"\n",
+		);
+		const result = validateResearchMemo(tooLong, {
+			benchmark: benchmarkBlock(),
+		});
+		expect(result.valid).toBe(false);
+		expect(result.issues).toContain(
+			"decision memo has 7 non-empty lines; maximum allowed is 6",
+		);
+	});
+});
+
 describe("CLI interface", () => {
 	test("runs discover, scaffold, check, and check-memo end to end", async () => {
 		await withTempDir(async (root) => {
@@ -374,6 +620,102 @@ describe("CLI interface", () => {
 			const memoCheck = await runProjectSkillsCli(["check-memo", memoPath]);
 			expect(memoCheck.exitCode).toBe(0);
 			expect(JSON.parse(memoCheck.stdout).verdict).toBe("REJECT");
+		});
+	});
+
+	test("check-benchmark exits 0 for complete evidence and 1 with the forced verdict otherwise", async () => {
+		await withTempDir(async (root) => {
+			const full = join(root, "full.md");
+			await writeFile(full, benchmarkBlock(), "utf8");
+			const partial = join(root, "partial.md");
+			await writeFile(partial, benchmarkBlock("e2e"), "utf8");
+
+			for (const context of BENCHMARK_CONTEXTS) {
+				const ok = await runProjectSkillsCli([
+					"check-benchmark",
+					full,
+					"--context",
+					context,
+				]);
+				expect(ok.exitCode).toBe(0);
+				expect(JSON.parse(ok.stdout).complete).toBe(true);
+
+				const bad = await runProjectSkillsCli([
+					"check-benchmark",
+					partial,
+					"--context",
+					context,
+				]);
+				expect(bad.exitCode).toBe(1);
+				const parsed = JSON.parse(bad.stdout);
+				expect(parsed.forcedVerdict).toBe(BENCHMARK_FORCED_VERDICTS[context]);
+				expect(parsed.missing).toEqual(["e2e"]);
+			}
+
+			const defaulted = await runProjectSkillsCli(["check-benchmark", partial]);
+			expect(JSON.parse(defaulted.stdout).forcedVerdict).toBe("SPIKE MORE");
+		});
+	});
+
+	test("check-benchmark rejects missing path, bad context, and symlinks", async () => {
+		await withTempDir(async (root) => {
+			expect((await runProjectSkillsCli(["check-benchmark"])).exitCode).toBe(2);
+			const file = join(root, "b.md");
+			await writeFile(file, benchmarkBlock(), "utf8");
+			const badContext = await runProjectSkillsCli([
+				"check-benchmark",
+				file,
+				"--context",
+				"ship",
+			]);
+			expect(badContext.exitCode).toBe(1);
+			expect(badContext.stderr).toContain("--context must be one of");
+			const link = join(root, "link.md");
+			await symlink(file, link);
+			const linked = await runProjectSkillsCli(["check-benchmark", link]);
+			expect(linked.exitCode).toBe(1);
+			expect(linked.stderr).toContain("symlinked");
+		});
+	});
+
+	test("check-memo --benchmark forces SPIKE MORE on incomplete evidence and keeps plain check-memo unchanged", async () => {
+		await withTempDir(async (root) => {
+			const memo = join(root, "memo.md");
+			await writeFile(memo, BENCHMARK_MEMO, "utf8");
+			const full = join(root, "full.md");
+			await writeFile(full, benchmarkBlock(), "utf8");
+			const partial = join(root, "partial.md");
+			await writeFile(partial, benchmarkBlock("limiter"), "utf8");
+
+			const plain = await runProjectSkillsCli(["check-memo", memo]);
+			expect(plain.exitCode).toBe(0);
+			expect(JSON.parse(plain.stdout).verdict).toBe("SHIP");
+
+			const complete = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+				full,
+			]);
+			expect(complete.exitCode).toBe(0);
+			expect(JSON.parse(complete.stdout).verdict).toBe("SHIP");
+
+			const incomplete = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+				partial,
+			]);
+			expect(incomplete.exitCode).toBe(1);
+			expect(JSON.parse(incomplete.stdout).verdict).toBe("SPIKE MORE");
+
+			const noPath = await runProjectSkillsCli([
+				"check-memo",
+				memo,
+				"--benchmark",
+			]);
+			expect(noPath.exitCode).toBe(1);
+			expect(noPath.stderr).toContain("--benchmark requires");
 		});
 	});
 
@@ -526,6 +868,165 @@ describe("default-branch-only project skills ingestion", () => {
 			expect(loaded.ok).toBe(false);
 			if (loaded.ok) return;
 			expect(loaded.reason).toMatch(/non-regular or symlinked/i);
+		});
+	});
+});
+
+const TABLE_HEAD = `| Rule | Mechanism | Owner / Check Command | Promotion Criteria |
+|------|-----------|-----------------------|--------------------|`;
+
+function enforcementDoc(...rows: string[]): string {
+	return `## Rule-to-enforcement map\n\n${TABLE_HEAD}\n${rows.join("\n")}\n`;
+}
+
+describe("rule-to-enforcement table", () => {
+	test("exports the five mechanisms in order", () => {
+		expect([...ENFORCEMENT_MECHANISMS]).toEqual([
+			"type",
+			"test",
+			"lint",
+			"gate",
+			"prose",
+		]);
+	});
+
+	test("scaffolded design-principles template carries a valid table", async () => {
+		const body = renderProjectSkillTemplate("design-principles");
+		expect(body).toContain("## 6. Rule-to-enforcement map");
+		const validation = validateRuleEnforcementTable(body);
+		expect(validation.errors).toEqual([]);
+		expect(validation.valid).toBe(true);
+		const mechanisms = new Set(validation.rows.map((row) => row.mechanism));
+		for (const mechanism of ENFORCEMENT_MECHANISMS) {
+			expect(mechanisms.has(mechanism)).toBe(true);
+		}
+		expect(renderProjectSkillTemplate("project-goals")).not.toContain(
+			"Rule-to-enforcement",
+		);
+
+		await withTempDir(async (root) => {
+			await scaffoldProjectSkills(root, { confirmed: true });
+			const discovery = await discoverProjectSkills(root);
+			const dp = discovery.skills["design-principles"];
+			expect(dp.status).toBe("uncalibrated");
+			expect(dp.missingHeadings).toEqual([]);
+			expect(dp.metadataIssues).toEqual([]);
+			const written = await readFile(
+				join(root, ".agents", "skills", "design-principles", "SKILL.md"),
+				"utf8",
+			);
+			expect(validateRuleEnforcementTable(written).valid).toBe(true);
+		});
+	});
+
+	test("calibrated design-principles without the table stays valid and is never overwritten", async () => {
+		await withTempDir(async (root) => {
+			const dir = join(root, ".agents", "skills", "design-principles");
+			await mkdir(dir, { recursive: true });
+			const path = join(dir, "SKILL.md");
+			await writeFile(path, CALIBRATED_DESIGN_PRINCIPLES, "utf8");
+
+			const discovery = await discoverProjectSkills(root);
+			const dp = discovery.skills["design-principles"];
+			expect(dp.status).toBe("calibrated");
+			expect(dp.missingHeadings).toEqual([]);
+
+			const result = await scaffoldProjectSkills(root, {
+				confirmed: true,
+				skills: ["design-principles"],
+			});
+			expect(result.written).toEqual([]);
+			expect(result.skipped).toEqual([
+				".agents/skills/design-principles/SKILL.md",
+			]);
+			expect(await readFile(path, "utf8")).toBe(CALIBRATED_DESIGN_PRINCIPLES);
+			expect(
+				validateRuleEnforcementTable(CALIBRATED_DESIGN_PRINCIPLES).valid,
+			).toBe(false);
+		});
+	});
+
+	test("accepts every mechanism with its required cells", () => {
+		const doc = enforcementDoc(
+			"| Strict typing | type | typecheck command | n/a |",
+			"| CAS ledger writes | `test` | ledger test and test command | n/a |",
+			"| No silent fallbacks | LINT | lint command | n/a |",
+			"| Zero regression | gate | CI gate | n/a |",
+			"| Naming tone | prose | maintainer | promote to lint after 2 recurrences |",
+		);
+		const result = validateRuleEnforcementTable(doc);
+		expect(result.errors).toEqual([]);
+		expect(result.valid).toBe(true);
+		expect(parseRuleEnforcementTable(doc)).toHaveLength(5);
+	});
+
+	test("rejects unknown and empty mechanisms", () => {
+		const unknown = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A | vibes | owner | n/a |"),
+		);
+		expect(unknown.valid).toBe(false);
+		expect(unknown.errors.join(" ")).toContain("unknown mechanism 'vibes'");
+
+		const empty = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A |  | owner | n/a |"),
+		);
+		expect(empty.valid).toBe(false);
+		expect(empty.errors.join(" ")).toContain("mechanism is empty");
+	});
+
+	test("rejects missing check commands, missing promotion criteria, and duplicates", () => {
+		const noCheck = validateRuleEnforcementTable(
+			enforcementDoc("| Rule A | test |  | n/a |"),
+		);
+		expect(noCheck.valid).toBe(false);
+		expect(noCheck.errors.join(" ")).toContain("owner / check command");
+
+		const prose = validateRuleEnforcementTable(
+			enforcementDoc(
+				"| Rule A | prose | owner | n/a |",
+				"| Rule B | prose | owner |  |",
+			),
+		);
+		expect(
+			prose.errors.filter((e) => e.includes("promotion criteria")),
+		).toHaveLength(2);
+
+		const dup = validateRuleEnforcementTable(
+			enforcementDoc(
+				"| Rule A | test | cmd | n/a |",
+				"| rule a | lint | cmd | n/a |",
+			),
+		);
+		expect(dup.errors.join(" ")).toContain("duplicate rule");
+	});
+
+	test("rejects a missing section or a table with no rows", () => {
+		const missing = validateRuleEnforcementTable(
+			"## Other\n\n| a | b | c | d |\n",
+		);
+		expect(missing.valid).toBe(false);
+		expect(missing.errors.join(" ")).toContain("missing");
+
+		const noRows = validateRuleEnforcementTable(enforcementDoc());
+		expect(noRows.valid).toBe(false);
+		expect(noRows.errors.join(" ")).toContain("no rows");
+	});
+
+	test("check-enforcement CLI exits 0 for a valid table and 1 otherwise", async () => {
+		await withTempDir(async (root) => {
+			const good = join(root, "good.md");
+			const bad = join(root, "bad.md");
+			await writeFile(good, renderProjectSkillTemplate("design-principles"));
+			await writeFile(bad, CALIBRATED_DESIGN_PRINCIPLES);
+			expect(
+				(await runProjectSkillsCli(["check-enforcement", good])).exitCode,
+			).toBe(0);
+			const failed = await runProjectSkillsCli(["check-enforcement", bad]);
+			expect(failed.exitCode).toBe(1);
+			expect(JSON.parse(failed.stdout).valid).toBe(false);
+			expect((await runProjectSkillsCli(["check-enforcement"])).exitCode).toBe(
+				2,
+			);
 		});
 	});
 });

@@ -25,7 +25,7 @@ import {
 } from "./stage3-readiness";
 
 // biome-ignore format: the workflow contract reads each invocation as one double-quoted literal
-export const VIEW_EXPORT_INVOCATION = "scripts/view-export.ts <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>]";
+export const VIEW_EXPORT_INVOCATION = "scripts/view-export.ts <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>] [--format <json|tsv>]";
 
 export const VIEW_EXPORT_EXIT_INCOMPLETE = 3;
 
@@ -211,12 +211,15 @@ export type ViewSnapshot = z.infer<typeof ViewSnapshot>;
 
 export type ViewName = "status" | "review" | "readiness";
 
+export type ExportFormat = "json" | "tsv";
+
 export interface ExportOptions {
 	view: ViewName;
 	repoRoot: string;
 	runId?: string;
 	mr?: string;
 	head?: string;
+	format?: ExportFormat;
 	env?: Record<string, string | undefined>;
 }
 
@@ -792,6 +795,83 @@ export function renderSnapshot(snapshot: ViewSnapshot): string {
 	return `${JSON.stringify(snapshot, null, 2)}\n`;
 }
 
+const TSV_LINE_BREAK = /\r\n|[\r\n\u0085\u2028\u2029]/g;
+const TSV_DANGEROUS_START = new Set(["=", "+", "-", "@", '"']);
+
+function isBlankCode(code: number): boolean {
+	return code <= 0x20 || code === 0x7f || code === 0xa0;
+}
+
+function startsDangerously(value: string): boolean {
+	if (value.startsWith("\t") || value.startsWith("\r")) return true;
+	for (const char of value) {
+		if (isBlankCode(char.codePointAt(0) as number) || /\s/.test(char)) continue;
+		return TSV_DANGEROUS_START.has(char);
+	}
+	return false;
+}
+
+function dropControls(value: string): string {
+	let out = "";
+	for (const char of value) {
+		const code = char.codePointAt(0) as number;
+		out += code < 0x20 || code === 0x7f ? " " : char;
+	}
+	return out;
+}
+
+// One TSV cell that is safe to open in a spreadsheet. A cell whose first
+// non-blank character is `=`, `+`, `-`, or `@`, or that begins with a tab or
+// carriage return, would run as a formula, so it gets a leading apostrophe. A
+// leading double quote would open a quoted field that swallows the next tabs,
+// so it is guarded the same way. Backslash, tab, and line breaks are then
+// written as two-character escapes, so a cell can never end its column or row.
+export function escapeTsvCell(value: string): string {
+	const guarded = startsDangerously(value) ? `'${value}` : value;
+	return dropControls(
+		guarded
+			.replace(/\\/g, "\\\\")
+			.replace(/\t/g, "\\t")
+			.replace(TSV_LINE_BREAK, (match) => (match === "\r" ? "\\r" : "\\n")),
+	);
+}
+
+function tsvValue(value: unknown): string {
+	if (value === null || value === undefined) return "";
+	if (typeof value === "string") return value;
+	return String(value);
+}
+
+function tsvRows(value: unknown, path: string, rows: string[][]): void {
+	if (Array.isArray(value)) {
+		if (value.length === 0) rows.push([path, "[]"]);
+		for (const [index, item] of value.entries()) {
+			tsvRows(item, `${path}[${index}]`, rows);
+		}
+		return;
+	}
+	if (typeof value === "object" && value !== null) {
+		const entries = Object.entries(value);
+		if (entries.length === 0) rows.push([path, "{}"]);
+		for (const [key, item] of entries) {
+			tsvRows(item, path === "" ? key : `${path}.${key}`, rows);
+		}
+		return;
+	}
+	rows.push([path, tsvValue(value)]);
+}
+
+// A flat `path` and `value` table of the snapshot. It is derived from the same
+// validated snapshot as the JSON export, so withheld text stays withheld.
+export function renderSnapshotTsv(snapshot: ViewSnapshot): string {
+	const checked = ViewSnapshot.parse(snapshot);
+	const rows: string[][] = [["path", "value"]];
+	tsvRows(checked, "", rows);
+	return `${rows
+		.map((row) => row.map((cell) => escapeTsvCell(cell)).join("\t"))
+		.join("\n")}\n`;
+}
+
 function parseArgs(argv: string[]): ExportOptions | string {
 	const [view, repoRoot, ...rest] = argv;
 	if (view !== "status" && view !== "review" && view !== "readiness") {
@@ -799,7 +879,9 @@ function parseArgs(argv: string[]): ExportOptions | string {
 	}
 	if (repoRoot === undefined || repoRoot.startsWith("--")) return USAGE;
 	const allowed =
-		view === "status" ? new Set(["--run"]) : new Set(["--mr", "--head"]);
+		view === "status"
+			? new Set(["--run", "--format"])
+			: new Set(["--mr", "--head", "--format"]);
 	const values = new Map<string, string>();
 	for (let i = 0; i < rest.length; i += 2) {
 		const flag = rest[i] as string;
@@ -809,12 +891,17 @@ function parseArgs(argv: string[]): ExportOptions | string {
 		}
 		values.set(flag, value);
 	}
+	const format = values.get("--format");
+	if (format !== undefined && format !== "json" && format !== "tsv") {
+		return `${USAGE}\nunknown format: ${format}`;
+	}
 	return {
 		view,
 		repoRoot,
 		...(values.has("--run") ? { runId: values.get("--run") } : {}),
 		...(values.has("--mr") ? { mr: values.get("--mr") } : {}),
 		...(values.has("--head") ? { head: values.get("--head") } : {}),
+		...(format !== undefined ? { format } : {}),
 	};
 }
 
@@ -829,7 +916,11 @@ if (import.meta.main) {
 			console.error(result.error);
 			process.exitCode = 1;
 		} else {
-			process.stdout.write(renderSnapshot(result.snapshot));
+			process.stdout.write(
+				options.format === "tsv"
+					? renderSnapshotTsv(result.snapshot)
+					: renderSnapshot(result.snapshot),
+			);
 			process.exitCode = result.complete ? 0 : VIEW_EXPORT_EXIT_INCOMPLETE;
 		}
 	}

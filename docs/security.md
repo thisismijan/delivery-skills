@@ -6,7 +6,8 @@ Delivery may create draft changes, post review notes, and (after plan
 approval) create or link work items and attach audit notes. It must never:
 
 - merge, close, approve, or delete a change
-- resolve review threads
+- resolve review threads, except through the gated `resolve-thread` when a
+  run contract opts into `autonomy: "permissive"`
 - force-push or hard-reset
 - transition or delete work items
 - override a failed gate

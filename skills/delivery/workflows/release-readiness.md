@@ -31,13 +31,11 @@ Check these in order. The first one that fails is a terminal stop.
    against the pinned max-pass and approach-pass artifacts for this iid and
    the live head. Stay-draft (missing, stale, malformed, or blocking
    artifacts) is a terminal stop: "dual review is missing or stale; run
-   `/delivery review <iid>`". A conductor-written review row alone is not
-   enough and cannot stand in for those artifacts. Operator approval can
+   `/delivery review <iid>`".
+   A conductor-written review row cannot stand in for those artifacts. Operator approval can
    accept a named release risk, but can never synthesize a code-review
    verdict. Recompute the patch-id (`delivery-ledger.md`, Verdict freshness)
    after the helper returns ready.
-   - Helper stay-draft → stop: "dual review is missing or stale; run
-     `/delivery review <iid>`".
    - Patch-id differs → stop: "the change moved since review at <short head>;
      run `/delivery review <iid>` again".
 4. **Pipeline is finished at the current head.** The normalized pipeline must
@@ -263,13 +261,14 @@ Write the plan from how the target repo actually deploys (step 1).
   when it names none). Exit 1 prints the open items, and each one is a NO-GO
   reason. Exit 2 stops the stage with "the review has an incomplete
   needs-validation item; run `/delivery review <iid>`". An item is not a
-  finding: it has no severity, it is not a comment blocker or an unanswered
-  comment, and it is never sent to `/address-comments`. Only an Approvals line
-  scoped to this merge request clears it, and it is written as the checkpoint
-  below says. A risk acceptance does not clear an item, and
-  `continuous-delivery: yes` does not either. A worker that has
+  finding: it has no severity, is not a comment blocker, and is never sent to
+  `/address-comments`. Only an Approvals line scoped to this merge request
+  clears it, as the checkpoint below says. A risk acceptance does not clear an
+  item, and `continuous-delivery: yes` does not either. A worker that has
   `DELIVERY_WORKER_JOURNAL` set gets every item as open, because the command
-  reads no ledger for it.
+  reads no ledger for it. A blast-radius fact on rung 1 or 2, or with an
+  unchecked grep blind spot, is such an item; cite a rung 3 to 5 fact instead
+  (`reference/blast-radius-ladder.md`).
 
 Otherwise **GO**. A GO always carries a rollback plan. A one-way door's rollback
 plan says what cannot be undone and how the damage is limited instead.
@@ -396,9 +395,8 @@ cannot override the gate.
 To acknowledge a needs-validation item, the operator names its id in their own
 words. Write one Approvals line, only on those words, in the form the Approvals rules
 of `delivery-ledger.md` give for `acknowledged needs-validation`. The scope is the merge request, not a head, so the line still counts after a
-push. An acknowledgement records that the owner saw the fact and the check. It
-does not show the risk is gone, so the brief says "acknowledged by", never
-"resolved". In an isolated worker, stop at an open item and report its id,
+push. An acknowledgement records that the owner saw the fact and the check, not
+that the risk is gone, so the brief says "acknowledged by", never "resolved". In an isolated worker, stop at an open item and report its id,
 missing fact, and owner check; the coordinator records the line.
 
 ## Ledger writes

@@ -61,6 +61,21 @@ export const ConstitutionPrecedence = z.enum([
 ]);
 export type ConstitutionPrecedence = z.infer<typeof ConstitutionPrecedence>;
 
+// A run is strict unless its frozen contract opts into permissive autonomy.
+export const Autonomy = z.enum(["strict", "permissive"]);
+export type Autonomy = z.infer<typeof Autonomy>;
+export const DEFAULT_AUTONOMY: Autonomy = "strict";
+export const THREAD_RESOLVE_WRITE = "thread-resolve";
+
+export const AutonomyPolicy = z
+	.object({
+		default: z.literal(DEFAULT_AUTONOMY),
+		permissiveWrites: z.record(z.string(), z.array(z.string().min(1))),
+		alwaysStop: z.array(z.string().min(1)).nonempty(),
+	})
+	.strict();
+export type AutonomyPolicy = z.infer<typeof AutonomyPolicy>;
+
 export const Commandment = z
 	.object({
 		id: z.string().regex(/^[a-z][a-z0-9-]*$/),
@@ -93,6 +108,7 @@ export const ConstitutionDocument = z
 		humanOwned: z.array(HumanOwnedAction).nonempty(),
 		commandments: z.array(Commandment).min(1),
 		stages: z.record(z.string(), StageContract),
+		autonomy: AutonomyPolicy,
 	})
 	.strict()
 	.superRefine((doc, ctx) => {
@@ -125,6 +141,35 @@ export const ConstitutionDocument = z
 						code: "custom",
 						path: ["stages", stage, "writes"],
 						message: `stage '${stage}' cannot write human-owned action '${write}'`,
+					});
+				}
+			}
+		}
+		for (const [stage, writes] of Object.entries(
+			doc.autonomy.permissiveWrites,
+		)) {
+			const contract = doc.stages[stage];
+			if (!contract) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["autonomy", "permissiveWrites", stage],
+					message: `permissive writes name unknown stage '${stage}'`,
+				});
+				continue;
+			}
+			for (const write of writes) {
+				if ((HumanOwnedAction.options as string[]).includes(write)) {
+					ctx.addIssue({
+						code: "custom",
+						path: ["autonomy", "permissiveWrites", stage],
+						message: `permissive autonomy cannot grant human-owned action '${write}'`,
+					});
+				}
+				if (contract.writes.includes(write)) {
+					ctx.addIssue({
+						code: "custom",
+						path: ["autonomy", "permissiveWrites", stage],
+						message: `permissive write '${write}' must not be a default write of '${stage}'`,
 					});
 				}
 			}
@@ -176,6 +221,8 @@ const RunContractFields = {
 		.object({ infrastructure: z.union([z.literal(0), z.literal(1)]) })
 		.strict()
 		.optional(),
+	// Absent means strict. Omitted rather than defaulted so older contract hashes still hold.
+	autonomy: Autonomy.optional(),
 };
 
 function refineRunContract(
@@ -186,9 +233,20 @@ function refineRunContract(
 		supersedesHash?: string;
 		reason?: string;
 		affectedInvariant?: string;
+		autonomy?: Autonomy;
 	},
 	ctx: z.RefinementCtx,
 ): void {
+	if (
+		draft.permittedWrites.includes(THREAD_RESOLVE_WRITE) &&
+		effectiveAutonomy(draft) !== "permissive"
+	) {
+		ctx.addIssue({
+			code: "custom",
+			path: ["permittedWrites"],
+			message: `'${THREAD_RESOLVE_WRITE}' is permitted only with autonomy "permissive"`,
+		});
+	}
 	const keys = draft.tickets.map((ticket) => ticket.key);
 	if (new Set(keys).size !== keys.length) {
 		ctx.addIssue({
@@ -454,6 +512,25 @@ export function assertMarkdownMatches(
 			);
 		}
 	}
+	if (!collapsed.includes(`\`${document.autonomy.default}\` is the default`)) {
+		throw new Error(
+			"constitution markdown must state that strict autonomy is the default",
+		);
+	}
+	if (!collapsed.includes('`autonomy: "permissive"`')) {
+		throw new Error(
+			"constitution markdown must name the permissive autonomy opt-in",
+		);
+	}
+	for (const writes of Object.values(document.autonomy.permissiveWrites)) {
+		for (const write of writes) {
+			if (!markdown.includes(`\`${write}\``)) {
+				throw new Error(
+					`constitution markdown is missing permissive write ${write}`,
+				);
+			}
+		}
+	}
 }
 
 export function freezeRunContract(
@@ -554,6 +631,41 @@ export function checkRunContract(input: {
 	}
 	if (input.proposal) {
 		return checkProposal(input.frozen, input.proposal, input.constitution.hash);
+	}
+	return { ok: true };
+}
+
+export function effectiveAutonomy(contract: { autonomy?: Autonomy }): Autonomy {
+	return contract.autonomy === "permissive" ? "permissive" : DEFAULT_AUTONOMY;
+}
+
+// A permissive write is never a stage default: the stage may perform it only
+// when the frozen contract opted into permissive autonomy and names the write.
+export function checkPermissiveWrite(input: {
+	frozen: FrozenRunContract;
+	constitution: ConstitutionBundle;
+	stage: string;
+	write: string;
+}): ContractCheckResult {
+	if (effectiveAutonomy(input.frozen) !== "permissive") {
+		return {
+			ok: false,
+			reason: `this run is strict; '${input.write}' needs a run contract approved with autonomy "permissive"`,
+		};
+	}
+	const granted =
+		input.constitution.document.autonomy.permissiveWrites[input.stage] ?? [];
+	if (!granted.includes(input.write)) {
+		return {
+			ok: false,
+			reason: `stage '${input.stage}' may not perform '${input.write}' even under permissive autonomy`,
+		};
+	}
+	if (!input.frozen.permittedWrites.includes(input.write)) {
+		return {
+			ok: false,
+			reason: `stage '${input.stage}' write '${input.write}' is outside the frozen run contract`,
+		};
 	}
 	return { ok: true };
 }

@@ -1,6 +1,6 @@
 # Auto stage rules
 
-Read this reference when freezing a run contract, tracking review rounds past `maxReviewRounds`, publishing an archive change, or handling needs-validation worker boundaries.
+Read this reference when freezing a run contract, tracking review rounds past `maxReviewRounds`, publishing an archive change, handling needs-validation worker boundaries, or running under permissive autonomy.
 
 ## Frozen run contract input
 
@@ -11,10 +11,15 @@ The freeze input for `scripts/sdlc-constitution.ts freeze <draft.json>` is versi
 - every `humanOwned` boundary
 - `approval` (`who`, exact `words`, ISO `at`)
 - `level` when the invocation named `min` or `max` (see `reference/levels.md`)
+- `autonomy: "permissive"` only when the operator opts in; absent means `strict`, and `thread-resolve` in `permittedWrites` needs it (see `reference/permissive-autonomy.md`)
 
 A later plan also records `supersedesHash`, `reason`, and `affectedInvariant`. For an existing approved run without `.delivery/runs/<id>.run-contract.json`, reconstruct the draft from durable ticket, dependency, acceptance, approval, and ledger artifacts, then freeze it before progressing; stop if those artifacts do not prove the exact scope.
 
 When the plan is approved, ask once whether an infrastructure CI failure may be retried once. Record the answer as `ciRetry: { "infrastructure": 1 }` or `{ "infrastructure": 0 }`. A contract without `ciRetry` allows no retry, so every CI failure goes to the operator. A test failure is never retried, whatever the answer.
+
+## Permissive autonomy
+
+Under `autonomy: "permissive"`, follow `reference/permissive-autonomy.md`. Auto resolves a verified thread only through `forge-provider.ts resolve-thread`, and may pass a reversible, non-blocking pause after appending a Decision that names it. It still stops fail-closed on a failed deterministic gate (Commandment 7), a Commandment 10 safety floor (security, auth, crypto, validation, data protection, or a red zone), and an unapproved merge: `land` still needs a person's approval on the forge.
 
 ## Review rounds and model escalation
 

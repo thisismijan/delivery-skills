@@ -70,6 +70,7 @@ describe("parseUnifiedDiff", () => {
 				binary: false,
 				added: [],
 				removed: [],
+				addedRuns: [],
 			},
 			{
 				path: "img/logo.png",
@@ -77,8 +78,29 @@ describe("parseUnifiedDiff", () => {
 				binary: true,
 				added: [],
 				removed: [],
+				addedRuns: [],
 			},
 		]);
+	});
+
+	test("groups added lines into runs that context lines and hunks end", () => {
+		const [file] = parseUnifiedDiff(
+			[
+				"diff --git a/a.ts b/a.ts",
+				"--- a/a.ts",
+				"+++ b/a.ts",
+				"@@ -1,5 +1,7 @@",
+				"+one",
+				"-gone",
+				"+two",
+				" kept",
+				"+three",
+				"@@ -20,2 +22,3 @@",
+				"+four",
+			].join("\n"),
+		);
+		expect(file?.addedRuns).toEqual([["one", "two"], ["three"], ["four"]]);
+		expect(file?.added).toEqual(["one", "two", "three", "four"]);
 	});
 
 	test("refuses hunk lines with no file header", () => {
@@ -609,6 +631,489 @@ describe("lowered bar", () => {
 				}),
 			),
 		).toEqual([]);
+	});
+});
+
+describe("comment smells", () => {
+	function smells(diff: string) {
+		return scanDiff(diff).loweredBar.filter(
+			(hit) => hit.kind === "comment-smell",
+		);
+	}
+
+	function hunk(path: string, ...lines: string[]): string {
+		return [
+			`diff --git a/${path} b/${path}`,
+			"index 1111111..2222222",
+			`--- a/${path}`,
+			`+++ b/${path}`,
+			"@@ -1,10 +1,10 @@",
+			...lines,
+		].join("\n");
+	}
+
+	const addedComment = (path: string, comment: string) =>
+		smells(diffOf({ path, added: [comment] }));
+
+	test("flags each workaround and plea scent on an added comment line", () => {
+		const scents = [
+			"// do not remove",
+			"// Don't remove this guard",
+			"// do not touch",
+			"// leave this alone",
+			"// IMPORTANT: keep the order",
+			"// workaround for the parser",
+			"// this is a hack",
+			"// fine for now",
+			"// temporary fix until the rewrite",
+			"// magic number tuned by hand",
+			"// kludge",
+			"// bandaid",
+			"// band-aid",
+		];
+		for (const comment of scents) {
+			expect([comment, addedComment("src/app.ts", comment).length]).toEqual([
+				comment,
+				1,
+			]);
+		}
+	});
+
+	test("flags scents behind every comment marker", () => {
+		const cases: [string, string][] = [
+			["src/a.ts", "\t// workaround for x"],
+			["scripts/a.py", "# workaround for x"],
+			["scripts/a.sh", "  # hack"],
+			["src/a.ts", "/* workaround for x */"],
+			["src/a.java", " * workaround for x"],
+			["db/a.sql", "-- workaround for x"],
+			["src/a.html", "<!-- workaround for x -->"],
+		];
+		for (const [path, comment] of cases) {
+			expect([path, addedComment(path, comment).length]).toEqual([path, 1]);
+		}
+	});
+
+	test("reports the path and the trimmed comment in the detail", () => {
+		const [hit] = addedComment("src/app.ts", "\t// workaround for the parser");
+		expect(hit?.path).toBe("src/app.ts");
+		expect(hit?.detail).toContain("// workaround for the parser");
+	});
+
+	test("never flags a pre-existing context line or a removed line", () => {
+		const diff = hunk(
+			"src/app.ts",
+			" // do not remove",
+			" // workaround for the parser",
+			"-// hack",
+			"-// fine for now",
+			"-// important: keep",
+			"+const total = 1;",
+		);
+		expect(smells(diff)).toEqual([]);
+	});
+
+	test("flags only the added line when old and new comments share a hunk", () => {
+		const diff = hunk(
+			"src/app.ts",
+			" // workaround for the old parser",
+			"-// hack",
+			"+// hack, still",
+			"+const total = 1;",
+		);
+		const hits = smells(diff);
+		expect(hits).toHaveLength(1);
+		expect(hits[0]?.detail).toContain("hack, still");
+	});
+
+	test("does not flag code or strings that only contain a scent word", () => {
+		const lines = [
+			'const note = "workaround for the parser";',
+			"const hack = 1;",
+			'log("do not remove");',
+			"const url = `http://example.test/#important:`;",
+			"workaroundCount += 1;",
+			'x = 1; y = "a // hack b";',
+			"const important = true;",
+		];
+		expect(smells(diffOf({ path: "src/app.ts", added: lines }))).toEqual([]);
+	});
+
+	test("does not mistake non-comment lines that start like a marker", () => {
+		const cases: [string, string][] = [
+			["src/a.c", "#include <stdio.h> // ok"],
+			["src/a.c", "#define HACK 1"],
+			["scripts/a.sh", "#!/usr/bin/env bash"],
+			["src/a.rs", "#[derive(Debug)]"],
+			["scripts/a.sh", "--workaround-flag=1"],
+			["src/a.ts", "*workaround = 1;"],
+			["src/a.css", "#hack { color: red; }"],
+		];
+		for (const [path, line] of cases) {
+			expect([path, addedComment(path, line)]).toEqual([path, []]);
+		}
+	});
+
+	test("ignores prose files where markers are headings and bullets", () => {
+		for (const path of ["README.md", "docs/guide.mdx", "notes.txt", "a.rst"]) {
+			expect([
+				path,
+				smells(
+					diffOf({
+						path,
+						added: ["# Workaround guide", "* hack", "-- fine for now"],
+					}),
+				),
+			]).toEqual([path, []]);
+		}
+	});
+
+	test("matches case-insensitively on word boundaries only", () => {
+		expect(addedComment("src/a.ts", "// WORKAROUND")).toHaveLength(1);
+		expect(addedComment("src/a.ts", "// the hackathon schedule")).toEqual([]);
+		expect(addedComment("src/a.ts", "// shacking up")).toEqual([]);
+		expect(addedComment("src/a.ts", "// this is important")).toEqual([]);
+	});
+
+	test("emits one hit per smelly added comment line", () => {
+		const hits = smells(
+			diffOf({
+				path: "src/app.ts",
+				added: ["// hack", "const a = 1;", "// workaround", "// plain note"],
+			}),
+		);
+		expect(hits).toHaveLength(2);
+	});
+
+	test("scans test files too", () => {
+		expect(addedComment("src/app.test.ts", "// hack")).toHaveLength(1);
+	});
+
+	describe("long justification blocks", () => {
+		const prose = (count: number) =>
+			Array.from({ length: count }, (_, i) => `// reason line ${i + 1}`);
+
+		test("flags a contiguous added comment block of six lines", () => {
+			const hits = smells(
+				diffOf({ path: "src/app.ts", added: [...prose(6), "run();"] }),
+			);
+			expect(hits).toHaveLength(1);
+			expect(hits[0]?.detail).toMatch(/6 lines/);
+			expect(hits[0]?.detail).toContain("reason line 1");
+		});
+
+		test("does not flag a block of five lines", () => {
+			expect(
+				smells(diffOf({ path: "src/app.ts", added: [...prose(5), "run();"] })),
+			).toEqual([]);
+		});
+
+		test("does not join comment runs split by code", () => {
+			const added = [...prose(3), "run();", ...prose(3)];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toEqual([]);
+		});
+
+		test("does not join added comments split by a context line", () => {
+			const diff = hunk(
+				"src/app.ts",
+				...prose(3).map((l) => `+${l}`),
+				" // old comment",
+				...prose(3).map((l) => `+${l}`),
+			);
+			expect(smells(diff)).toEqual([]);
+		});
+
+		test("does not count context comment lines toward the block", () => {
+			const diff = hunk(
+				"src/app.ts",
+				...prose(4).map((l) => ` ${l}`),
+				...prose(2).map((l) => `+${l}`),
+			);
+			expect(smells(diff)).toEqual([]);
+		});
+
+		test("joins added comments across removed lines", () => {
+			const diff = hunk(
+				"src/app.ts",
+				...prose(3).map((l) => `+${l}`),
+				"-old();",
+				...prose(3).map((l) => `+${l}`),
+			);
+			expect(smells(diff)).toHaveLength(1);
+		});
+
+		test("counts a block comment body as one run", () => {
+			const added = [
+				"/*",
+				" * reason one",
+				" * reason two",
+				" * reason three",
+				" * reason four",
+				" */",
+				"run();",
+			];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toHaveLength(1);
+		});
+
+		test("flags a long hash comment block", () => {
+			const added = prose(6).map((l) => l.replace("//", "#"));
+			expect(smells(diffOf({ path: "scripts/a.py", added }))).toHaveLength(1);
+		});
+
+		test("does not double-report a long block that already has a scent line", () => {
+			const added = [...prose(5), "// workaround for the parser"];
+			const hits = smells(diffOf({ path: "src/app.ts", added }));
+			expect(hits).toHaveLength(1);
+			expect(hits[0]?.detail).toContain("workaround");
+		});
+
+		test("excludes license and copyright headers", () => {
+			const added = [
+				"/*",
+				" * Copyright (c) Example Corp",
+				" * Licensed under the Apache License, Version 2.0",
+				" * you may not use this file except in compliance",
+				" * with the License.",
+				" */",
+				"run();",
+			];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toEqual([]);
+			const spdx = [
+				"# SPDX-License-Identifier: MIT",
+				...prose(6).map((l) => l.replace("//", "#")),
+			];
+			expect(smells(diffOf({ path: "scripts/a.py", added: spdx }))).toEqual([]);
+		});
+
+		test("excludes JSDoc blocks with tags", () => {
+			const added = [
+				"/**",
+				" * Computes the total.",
+				" * @param items the line items",
+				" * @param tax the tax rate",
+				" * @returns the total in cents",
+				" */",
+				"export function total() {}",
+			];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toEqual([]);
+		});
+
+		test("excludes plain doc blocks of prose", () => {
+			const added = [
+				"/**",
+				" * Computes the total.",
+				" * Rounds half up.",
+				" * Never negative.",
+				" * Uses cents.",
+				" */",
+				"export function total() {}",
+			];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toEqual([]);
+		});
+
+		test("excludes triple slash doc comments", () => {
+			const added = Array.from({ length: 7 }, (_, i) => `/// doc line ${i}`);
+			expect(smells(diffOf({ path: "src/lib.rs", added }))).toEqual([]);
+		});
+
+		test("still flags a scent line inside a JSDoc block", () => {
+			const added = [
+				"/**",
+				" * Computes the total.",
+				" * Workaround for the rounding bug.",
+				" * @returns the total in cents",
+				" */",
+				"export function total() {}",
+			];
+			expect(smells(diffOf({ path: "src/app.ts", added }))).toHaveLength(1);
+		});
+	});
+
+	describe("classification", () => {
+		const classify = (comment: string, path = "src/app.ts") => {
+			const [hit] = addedComment(path, comment);
+			return {
+				kind: hit?.commentConstraintKind,
+				hint: hit?.encodingHint,
+				guidance: hit?.guidance ?? "",
+			};
+		};
+
+		test("marks external signals as external constraints", () => {
+			const comments = [
+				"// workaround for RFC 7230 header folding",
+				"// hack: the spec requires a trailing slash",
+				"// workaround for an upstream API quirk",
+				"// workaround: Safari drops the cookie",
+				"// workaround for a Windows path limit",
+				"// workaround for the vendor SDK",
+				"// workaround for issue #482",
+				"// workaround for bug 1234",
+				"// workaround for PROJ-123",
+				"// workaround for CVE-2024-12345",
+				"// workaround, see https://example.test/bug",
+				"// hack: the wire protocol truncates names",
+				"// workaround: the vendor caps payloads at 1 MB",
+				"// do not remove, third-party library needs it",
+			];
+			for (const comment of comments) {
+				expect([comment, classify(comment).kind]).toEqual([
+					comment,
+					"external-constraint",
+				]);
+			}
+		});
+
+		test("marks comments with no external boundary as internal surprises", () => {
+			const comments = [
+				"// do not remove",
+				"// workaround for the parser",
+				"// hack",
+				"// fine for now",
+				"// important: keep this before the flush",
+				"// magic number",
+				"// kludge to make the loop work",
+			];
+			for (const comment of comments) {
+				expect([comment, classify(comment).kind]).toEqual([
+					comment,
+					"internal-surprise",
+				]);
+			}
+		});
+
+		test("hints a regression test for bug, quirk, and platform constraints", () => {
+			for (const comment of [
+				"// workaround for issue #482",
+				"// workaround: Safari drops the cookie",
+				"// workaround for a Windows quirk",
+				"// workaround for CVE-2024-12345",
+				"// workaround for an upstream bug",
+			]) {
+				expect([comment, classify(comment).hint]).toEqual([comment, "test"]);
+			}
+		});
+
+		test("hints a type for spec, protocol, and API shape constraints", () => {
+			for (const comment of [
+				"// workaround for RFC 7230 header folding",
+				"// hack: the spec requires a trailing slash",
+				"// workaround: the SDK wants a string id",
+				"// hack: the wire protocol wants lowercase names",
+			]) {
+				expect([comment, classify(comment).hint]).toEqual([comment, "type"]);
+			}
+		});
+
+		test("hints a runtime check for vendor limits", () => {
+			for (const comment of [
+				"// workaround: the vendor caps payloads at 1 MB",
+				"// hack for the API rate limit",
+				"// workaround: max length 255 per the vendor",
+			]) {
+				expect([comment, classify(comment).hint]).toEqual([
+					comment,
+					"runtime-check",
+				]);
+			}
+		});
+
+		test("hints a lint rule for style and import constraints", () => {
+			for (const comment of [
+				"// do not remove: unused import keeps the side effect",
+				"// workaround for the banned API",
+				"// hack: the linter wants this order",
+			]) {
+				expect([comment, classify(comment).hint]).toEqual([comment, "lint"]);
+			}
+		});
+
+		test("hints a named type for an internal magic number", () => {
+			expect(classify("// magic number").hint).toBe("type");
+		});
+
+		test("pins other internal surprises with a test", () => {
+			for (const comment of [
+				"// do not remove",
+				"// hack",
+				"// fine for now",
+			]) {
+				expect([comment, classify(comment).hint]).toEqual([comment, "test"]);
+			}
+		});
+
+		test("guidance keeps a pointer for external constraints", () => {
+			const { guidance } = classify("// workaround for issue #482");
+			expect(guidance).toMatch(/pointer/i);
+			expect(guidance).toMatch(/regression test/i);
+		});
+
+		test("guidance says to reshape the code for internal surprises", () => {
+			const { guidance } = classify("// do not remove");
+			expect(guidance).toMatch(/reshape/i);
+			expect(guidance).not.toMatch(/pointer/i);
+		});
+
+		test("guidance names the matching structural form for each hint", () => {
+			expect(
+				classify("// workaround: the SDK wants a string").guidance,
+			).toMatch(/\btype\b/);
+			expect(
+				classify("// workaround: the vendor caps payloads at 1 MB").guidance,
+			).toMatch(/runtime check/);
+			expect(classify("// workaround for the banned API").guidance).toMatch(
+				/lint rule/,
+			);
+		});
+
+		test("classifies from the whole added comment block", () => {
+			const added = [
+				"// do not remove",
+				"// the vendor API rejects empty bodies",
+				"send(body);",
+			];
+			const [hit] = smells(diffOf({ path: "src/app.ts", added }));
+			expect(hit?.commentConstraintKind).toBe("external-constraint");
+		});
+
+		test("classifies a long justification block that names an external system", () => {
+			const added = [
+				"// the browser drops",
+				"// the header when",
+				"// the request is",
+				"// sent from a worker",
+				"// so the value is",
+				"// repeated here",
+				"send();",
+			];
+			const [hit] = smells(diffOf({ path: "src/app.ts", added }));
+			expect(hit?.commentConstraintKind).toBe("external-constraint");
+		});
+
+		test("classifies a long block with no external signal as internal", () => {
+			const added = Array.from({ length: 6 }, (_, i) => `// step ${i} of why`);
+			const [hit] = smells(diffOf({ path: "src/app.ts", added }));
+			expect(hit?.commentConstraintKind).toBe("internal-surprise");
+			expect(hit?.encodingHint).toBe("test");
+		});
+
+		test("leaves other bar hits without comment classification", () => {
+			const [hit] = scanDiff(
+				diffOf({ path: "src/a.ts", added: ["// @ts-ignore"] }),
+			).loweredBar;
+			expect(hit?.kind).toBe("suppression");
+			expect(hit?.commentConstraintKind).toBeUndefined();
+			expect(hit?.encodingHint).toBeUndefined();
+			expect(hit?.guidance).toBeUndefined();
+		});
+	});
+
+	test("a scent comment adds no surface mark and no one-way signal", () => {
+		const scan = scanDiff(
+			diffOf({ path: "src/app.ts", added: ["// workaround"] }),
+		);
+		expect(scan.marks).toEqual([]);
+		expect(scan.oneWay).toEqual([]);
 	});
 });
 

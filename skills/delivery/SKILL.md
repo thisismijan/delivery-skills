@@ -61,6 +61,7 @@ go on; a `prose` reply to a `clarify` asks again. `natural`: use its `args`.
 | `^quick\s+.+` | Quick | `workflows/quick.md` |
 | `^debug\s+.+` | Debug | `workflows/debug.md` (read-only) |
 | `^research\s+.+` | Research | `workflows/empirical-research.md` (read-only) |
+| `^hillclimb\s+.+` | Hillclimb | `workflows/hillclimb.md` (opt-in) |
 | `^review\s+\d+(\s+\S+)?$` | Review | Stage 3 |
 | `^address\s+\S+$` | Address comments | Stage 3, address-comments only |
 | `^ship\s+\d+$` | Release readiness | Stage 4 |
@@ -252,7 +253,7 @@ read `reference/async-answers.md`.
   the ledger.
 - After the MR opens, check back on it. No GO, and no queueing, while a comment
   on the change is unanswered: answer all open comments in one batched
-  `/address-comments` round by the operator's forge identity; threads are never resolved.
+  `/address-comments` round as the operator; strict runs never resolve threads.
 - The delivery skill changes only through `improve.md`, from an isolated,
   passing candidate, after explicit approval of its exact id and baseline;
   `/delivery auto` and retro never install changes.

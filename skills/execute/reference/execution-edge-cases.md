@@ -58,8 +58,8 @@ This applies at step 9 when `bar-guard.ts` exits 3 (an undeclared `loweredBar` h
 
 Count the failure against the `maxFixAttempts` repair budget. Rebuild the
 implementer's packet with `<reviewDir>/bar-guard.json` as evidence and dispatch
-the `implementer` to restore the weakened tests or remove the suppression or
-stub. Never permit the implementer to add or edit `### Bar exemptions` in
+the `implementer` to restore the weakened tests, remove the suppression or
+stub, or reshape or structurally encode a flagged `comment-smell`. Never permit the implementer to add or edit `### Bar exemptions` in
 `design.md`. Re-run the green gates (step 8) and `bar-guard.ts` (step 9). When
 the repair budget is exhausted, or when a legitimate exemption needs operator
 approval in `design.md`, stop and escalate (NEEDS_HUMAN) before opening the MR.

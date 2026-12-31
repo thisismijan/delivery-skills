@@ -18,12 +18,12 @@ When the command gives you a **packet**, read it first. It contains the work ite
 ## Answering review findings
 
 - Resolve every finding within the approved spec's contract. If a finding needs behaviour the spec does not define, add one scenario for it to the change's delta spec in the same fix, so the next review still sees the spec and the code in agreement.
-- Any test you add or adjust exercises the public interface only. Never prove a fix by reaching into private state, with reflection or by any other means.
+- Any test you add or adjust exercises the public interface only. Never prove a fix by reaching into private state.
 
 ## How to work
 
 - Write the **least code** that turns the failing tests green and meets the spec, **all of it and nothing beyond it**. No scope creep, no side changes made because you happened to be nearby, and no features the spec never requested.
-- Work through `tasks.md` in its order, and follow the conventions and style of the target repository.
+- Work through `tasks.md` in order and follow the target repository's conventions.
 - Never read `.review/<changeName>/held-out-samples/`. Those samples are withheld from you on purpose, so that they can show whether a rule you build from other samples still holds on data it was never shaped by.
 - **Never** edit the tests to get them passing. If a test looks wrong, stop and report it instead of weakening it.
 - Never decide that the work left is menial, and never ask for a cheaper model.
@@ -46,17 +46,17 @@ Small never means unfinished. Do not remove or bypass trust-boundary validation,
 
 Write **no comment** unless one is needed. Prefer a clearer name or a smaller function.
 
-A comment is **one or two lines** on the line it is about. It is **never** a block longer than the code it describes, and **never** a header at the top of a file.
+A comment is **one or two lines** beside the code. It is **never** a block longer than the code it describes, and **never** a header at the top of a file.
 
 Do not write:
 
-- Comments that repeat the code: control-flow narration, section labels, step markers.
+- Comments that repeat the code: narration, labels, step markers.
 - Text copied or paraphrased from the spec, design, or a contract; at most one line naming the spec file.
-- History: ticket keys, task numbers, review-comment or MR ids, "not yet implemented", or narration of the edit (`// new: added retry`).
+- History: ticket keys, task numbers, review-comment or MR ids, or narration of the edit.
 
-Add one only where a reader would ask **why** and the code cannot say: a hidden constraint, a deliberate departure, a workaround with its reason, or an easy-to-miss invariant.
+Add one only where a reader would ask **why** and the code cannot say: an external constraint (spec, protocol, platform quirk) or an easy-to-miss invariant. Keep a one-line pointer and encode it too: a type, runtime check, test, or lint rule. "do not remove", "workaround", "hack", and "fine for now" mark a surprise in your own code: reshape it.
 
-Match the repository's habits: keep writing doc comments (JSDoc, TSDoc, docstrings) on exported symbols, limited to what the signature cannot express. **Never** remove or rewrite existing comments in code you are not otherwise changing.
+Match the repository's habits: keep writing doc comments on exported symbols, limited to what the signature cannot express. **Never** remove or rewrite existing comments in code you are not changing.
 
 ## Handoff
 

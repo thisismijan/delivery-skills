@@ -16,11 +16,11 @@ Read-only-first structured root-cause investigation for a concrete bug or failin
 
 ### 1. Capture the reproduction
 
-Run a read-only reproduction command (such as a targeted test run, log inspection, or read-only repro script) and record the exact command, exit code, and verbatim observed output in the investigation notes (`.review/debug-<slug>/report.md` if `.review/` is gitignored, or in the response). Verify: the reproduction command, exit code, and observed failure output are recorded before forming any hypothesis.
+Run a read-only reproduction command (a targeted test run, log inspection, or repro script) and record the exact command, exit code, and verbatim observed output in the investigation notes (`.review/debug-<slug>/report.md` if `.review/` is gitignored, or in the response). Then check recent commit and change discussion history for the failing paths (`reference/history-grounding.md`, read-only) and note any past decision that explains the behavior. Verify: the reproduction command, exit code, and failure output are recorded, and history findings (or none found) are noted, before forming any hypothesis.
 
 ### 2. Rank up to 3 hypotheses
 
-Draft a structured hypothesis table with at most 3 ranked, falsifiable root-cause hypotheses:
+Draft a hypothesis table with at most 3 ranked, falsifiable root-cause hypotheses:
 
 | # | Hypothesis | Prediction if true | Discriminating observation | Result |
 |---|------------|--------------------|----------------------------|--------|
@@ -29,7 +29,7 @@ Verify: at most 3 hypotheses are listed and each names a concrete discriminating
 
 ### 3. Run one discriminating read-only observation per hypothesis
 
-Execute one read-only observation (`git log`, `git blame`, targeted read-only test, code trace, or log query) for the top hypothesis. Record the verbatim result in the hypothesis table. If the observation disproves the hypothesis, record exactly what disproved it before testing the next hypothesis. Verify: the observation result and any disproving evidence are recorded before advancing.
+Execute one read-only observation (`git log`, `git blame`, targeted read-only test, code trace, or log query) for the top hypothesis. Record the verbatim result in the hypothesis table. If the observation disproves the hypothesis, record what disproved it before testing the next one. Verify: the result and any disproving evidence are recorded before advancing.
 
 ### 4. Enforce the 3-hypothesis stop
 
@@ -37,11 +37,11 @@ Continue Step 3 only until one hypothesis is confirmed by direct evidence or 3 h
 
 ### 5. Deliver the root-cause report and optional handoff
 
-Present a concise, evidence-backed root-cause report containing:
+Present a concise root-cause report containing:
 - Captured reproduction command and output
 - Completed hypothesis table including disproved hypotheses and what disproved them
 - Verified root cause with exact file paths and line numbers (or the 3-hypothesis evidence stop)
-- Explicit optional handoff commands for the operator to choose:
+- Optional handoff commands for the operator to choose:
   - `/delivery quick <fix description>` for a small, reversible fix (`<= 6` code files, `< 400` lines, no sensitive surfaces or red zones)
   - `/delivery triage <BUG-KEY>` to route a tracked bug through intake, or `/delivery <fix description>` for sensitive/larger work
 
@@ -51,23 +51,23 @@ Verify: the report names the next command as an option only and makes zero sourc
 
 | Failure | Fix |
 |---------|-----|
-| Symptom cannot be reproduced locally | Record the exact commands tried and environment facts, ask the operator for a minimal reproduction or failing log, and stop |
-| Read-only observation command is blocked or times out | Record the blocked command and error, fall back to static code/history inspection (`git log`, `git blame`), or ask the operator for the command output |
-| All 3 hypotheses are disproved | Stop immediately with the evidence table, ruled-out causes, and concrete next diagnostic data needed; never guess a fourth unverified fix |
+| Symptom cannot be reproduced locally | Record the commands tried and environment facts, ask the operator for a minimal reproduction or failing log, and stop |
+| Read-only observation command is blocked or times out | Record the blocked command and error, fall back to static code and history inspection, or ask the operator for the command output |
+| All 3 hypotheses are disproved | Stop with the evidence table, ruled-out causes, and the next diagnostic data needed; never guess a fourth fix |
 | Verified root cause touches a sensitive surface (`auth`, `crypto`, `data`, `contract`, `config`, `infra`, `dependencies`) or a `.delivery/zones` red zone | Recommend full `/delivery` or `/delivery triage <BUG-KEY>` in the handoff instead of `/delivery quick` |
 
 ## Never
 
 - Never edit tracked repository files, commit, push, or mutate tracker or forge state during `/delivery debug`.
-- Never run a fourth speculative hypothesis after 3 hypotheses have been disproved.
+- Never run a fourth hypothesis after 3 are disproved.
 - Never start `/delivery quick` or `/delivery triage` automatically without the operator invoking it.
 
 ## Terminal stops
 
-- Symptom cannot be reproduced locally and no failing log or minimal reproduction is available.
-- Three ranked hypotheses have been disproved by discriminating observations without isolating the root cause.
+- Symptom cannot be reproduced and no failing log or minimal reproduction exists.
+- Three ranked hypotheses are disproved without isolating the root cause.
 - Verified root cause is delivered with optional handoff commands for the operator.
 
 ## Ledger writes
 
-- None. `/delivery debug` is strictly read-only and never creates or mutates a run ledger or `.delivery/` state.
+- None. `/delivery debug` never creates or mutates a run ledger or `.delivery/` state.

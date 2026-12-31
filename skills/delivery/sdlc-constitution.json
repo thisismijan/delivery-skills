@@ -193,6 +193,14 @@
 			"stops": ["invariant-conflict", "non-goal-conflict", "memo-invalid"],
 			"humanApprovals": []
 		},
+		"hillclimb": {
+			"inputs": ["metric-target"],
+			"writes": ["implementation", "tests", "gates"],
+			"outputs": ["locked-win"],
+			"next": [],
+			"stops": ["failed-gate", "benchmark-incomplete"],
+			"humanApprovals": []
+		},
 		"review": {
 			"inputs": ["change-request", "run-contract"],
 			"writes": ["review-artifacts", "review-notes"],
@@ -292,5 +300,12 @@
 				"skill-install"
 			]
 		}
+	},
+	"autonomy": {
+		"default": "strict",
+		"permissiveWrites": {
+			"address-comments": ["thread-resolve"]
+		},
+		"alwaysStop": ["failed-gate", "safety-floors", "unapproved-merge"]
 	}
 }

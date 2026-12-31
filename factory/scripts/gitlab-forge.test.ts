@@ -1084,3 +1084,154 @@ test("branch-protection reads GitLab protected branch and project gates strictly
 	});
 	expect(unauth.requests).toHaveLength(0);
 });
+
+test("resolve-thread resolves one discussion with the head guard", async () => {
+	const { deps, requests } = recordingDeps((request) => {
+		if (request.method === "PUT") {
+			return {
+				id: "abc",
+				notes: [
+					{ id: 1, resolvable: true, resolved: true },
+					{ id: 2, resolvable: false, system: true },
+				],
+			};
+		}
+		return loadFixture("merge-request.json");
+	});
+	const result = (await runGitLabForge(
+		"resolve-thread",
+		envelope({
+			approved: true,
+			ref: "42",
+			discussionId: "abc",
+			headRevision: HEAD,
+		}),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({
+		operation: "resolve-thread",
+		ref: "42",
+		discussionId: "abc",
+	});
+	expect(() =>
+		parseForgeOperationResult("resolve-thread", result),
+	).not.toThrow();
+	const puts = requests.filter((request) => request.method === "PUT");
+	expect(puts.map((request) => resource(request.url))).toEqual([
+		"/merge_requests/42/discussions/abc",
+	]);
+	expect(puts[0]?.body).toEqual({ resolved: true });
+});
+
+test("resolve-thread refuses a moved head, an unapproved request, or an unresolved response", async () => {
+	const { deps, requests } = recordingDeps((request) =>
+		request.method === "PUT"
+			? { id: "abc", notes: [{ id: 1, resolvable: true, resolved: false }] }
+			: loadFixture("merge-request.json"),
+	);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({
+				approved: true,
+				ref: "42",
+				discussionId: "abc",
+				headRevision: "b".repeat(40),
+			}),
+			deps,
+		),
+	).rejects.toThrow(/new commits/);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({ ref: "42", discussionId: "abc", headRevision: HEAD }),
+			deps,
+		),
+	).rejects.toThrow(/approved/);
+	expect(requests.some((request) => request.method === "PUT")).toBe(false);
+	await expect(
+		runGitLabForge(
+			"resolve-thread",
+			envelope({
+				approved: true,
+				ref: "42",
+				discussionId: "abc",
+				headRevision: HEAD,
+			}),
+			deps,
+		),
+	).rejects.toThrow(/did not resolve/);
+});
+
+test("land reports a merge train or pending-pipeline merge as queued, never as merged", async () => {
+	for (const queued of [
+		{ state: "opened", merge_when_pipeline_succeeds: true },
+		{ state: "opened", merge_train: true },
+		{ state: "opened", merge_train_car: { id: 7 } },
+		{ state: "queued" },
+	]) {
+		const { deps, requests } = recordingDeps((request) => {
+			if (request.method === "PUT") {
+				return {
+					...(loadFixture("merge-request.json") as Record<string, unknown>),
+					...queued,
+				};
+			}
+			return loadFixture("merge-request.json");
+		});
+		const result = (await runGitLabForge(
+			"land",
+			envelope({ approved: true, ref: "42", headRevision: HEAD }),
+			deps,
+		)) as Record<string, unknown>;
+		expect(result).toMatchObject({ operation: "land", queued: true });
+		expect(result).not.toHaveProperty("mergedRevision");
+		expect(() => parseForgeOperationResult("land", result)).not.toThrow();
+		const put = requests.find((request) => request.method === "PUT");
+		expect(put?.body).toEqual({
+			sha: HEAD,
+			squash: true,
+			should_remove_source_branch: true,
+		});
+	}
+});
+
+test("land treats state merged as landed even when a stale queue flag remains", async () => {
+	const merged = "f".repeat(40);
+	const { deps } = recordingDeps((request) =>
+		request.method === "PUT"
+			? {
+					...(loadFixture("merge-request.json") as Record<string, unknown>),
+					state: "merged",
+					merge_when_pipeline_succeeds: true,
+					squash_commit_sha: merged,
+				}
+			: loadFixture("merge-request.json"),
+	);
+	const result = (await runGitLabForge(
+		"land",
+		envelope({ approved: true, ref: "42", headRevision: HEAD }),
+		deps,
+	)) as Record<string, unknown>;
+	expect(result).toMatchObject({ mergedRevision: merged });
+	expect(result).not.toHaveProperty("queued");
+});
+
+test("a closed merge request is neither queued nor landed", async () => {
+	const { deps } = recordingDeps((request) =>
+		request.method === "PUT"
+			? {
+					...(loadFixture("merge-request.json") as Record<string, unknown>),
+					state: "closed",
+					merge_train_car: { id: 7 },
+				}
+			: loadFixture("merge-request.json"),
+	);
+	await expect(
+		runGitLabForge(
+			"land",
+			envelope({ approved: true, ref: "42", headRevision: HEAD }),
+			deps,
+		),
+	).rejects.toThrow(/did not merge/);
+});

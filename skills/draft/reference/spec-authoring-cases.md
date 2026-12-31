@@ -76,3 +76,38 @@ reflect them in `specs/` scenarios before running `generate-tasks.ts`:
   failure or rejection case without mocking internal collaborators.
 - **`example-unit` (default):** Cover each scenario through the narrowest
   stable public seam while keeping existing characterization pinning unchanged.
+
+### Opt-in formal verification
+
+Run `characterize.ts archetypes <repoRoot> <changeDir> --formal-verify` only when
+the operator opts in. Without the flag the output is exactly what it was before.
+With it, a change that touches a stateful safety-floor subsystem (concurrency,
+distributed state, retries, state machines, consensus, lock or lease or dedupe
+protocols, or idempotency) also returns **`formal-verification`**, added after
+the other archetypes; the primary archetype never changes. Plain UI or docs
+changes never trigger it.
+
+For a `formal-verification` change, keep a JSON artifact next to the model and
+check it with `bun "${FACTORY_ROOT}/scripts/formal-verify.ts" validate <artifact.json>`:
+
+- `modelPath` and `coveredPaths`: repo-relative paths with no traversal and no
+  symlinks; `coveredPaths` lists every source file the model abstracts.
+- `subsystem`: which stateful subsystem the model covers.
+- `redProof`: a **broken variant** of the design (`brokenVariantDescription`),
+  the `command` that checked it, `failedAsExpected: true`, and the
+  `observedCounterexample` the model produced. A model never seen to fail proves
+  nothing, so a missing red-proof, `failedAsExpected` other than true, or an
+  empty counterexample is rejected (fail closed).
+- `greenProof`: the `command` and `passed: true` on the real design.
+- `syncCommit`: the full 40-character SHA of the commit where the model last
+  matched the implementation.
+
+Run `bun "${FACTORY_ROOT}/scripts/formal-verify.ts" drift <repoRoot> <artifact.json>`
+before relying on a model. It lists the `coveredPaths` files changed between
+`syncCommit` and `HEAD` (exit 3 when any), so a model that lags the code is
+re-synced or re-proved instead of trusted. A `syncCommit` that is not a commit
+reachable from `HEAD` fails closed.
+
+Use the model-checking tool the repository already has. Never install a
+model-checking binary onto a machine; when none exists, record that gap in
+`design.md` and fall back to `property-based` coverage.

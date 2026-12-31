@@ -13,12 +13,17 @@ export interface Acceptance {
 	words: string;
 }
 
+export type ConfidenceRung = 1 | 2 | 3 | 4 | 5;
+
 export interface NeedsValidationItem {
 	id: string;
 	path: string;
 	title: string;
 	missingFact: string;
 	ownerCheck: string;
+	// Annotation only. It never enters the id, so an item keeps its id when a
+	// round adds or changes the rung.
+	confidenceRung?: ConfidenceRung;
 }
 
 export interface NeedsValidationAcknowledgement {

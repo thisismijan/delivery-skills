@@ -14,8 +14,8 @@ skill become later tickets or MRs; those targeting it feed approval-gated
 
 ## Inputs
 
-- A work-item key. A ticket key scopes the retro to that ticket. An epic key scopes it
-  to every key in the epic's ledger.
+- A work-item key. A ticket key scopes the retro to that ticket. An epic key
+  scopes it to every key in the epic's ledger.
 
 ## Preconditions
 
@@ -67,8 +67,7 @@ many review rounds, which verdicts were voided, and every terminal stop.
 ### 2. Reconstruct the engineering story
 
 Follow the evidence through commits, diffs, gate results, review findings, and
-operator decisions. Reconstruct the sequence rather than describing only the
-final code:
+operator decisions. Reconstruct the sequence, not only the final code:
 
 1. **The problem.** State the concrete input, required output, constraints, and
    why the obvious solution was not enough.
@@ -82,25 +81,24 @@ final code:
 5. **The final design.** Explain the representation, invariants, boundaries,
    and why this design survived cases that defeated the earlier attempts.
 
-Do not invent abandoned approaches when history is incomplete; label the gap.
+Do not invent abandoned approaches when history is thin; label the gap.
 Cite code or tests rather than private transcript reasoning.
 
 ### 3. Analyse DSA and system design
 
-Treat this as a compact case study for an engineer learning how to choose a
-model, not as a catalogue of terminology.
+Write a compact case study on choosing a model, not a terminology catalogue.
 
 #### Data structures and algorithms
 
-- Name the actual data representation and the operations that dominate.
+- Name the data representation and the operations that dominate.
 - State the invariant each important structure maintains.
 - Explain why it fits better than the nearest plausible alternative.
-- Give time and space complexity for the important path, including relevant
-  bounds such as files, comments, rows, graph nodes, or requests.
+- Give time and space complexity for the important path, with relevant
+  bounds such as files, rows, graph nodes, or requests.
 - Identify adversarial and boundary cases and the test that covers each.
 - If no meaningful algorithm or data-structure choice exists, write
   `No material DSA decision in this change` and explain why. Never retrofit a
-  textbook algorithm onto ordinary application plumbing.
+  textbook algorithm onto plain application plumbing.
 
 #### System design
 
@@ -109,8 +107,8 @@ model, not as a catalogue of terminology.
   idempotency, failure handling, retries, timeouts, and recovery.
 - Describe compatibility and rollout concerns: old/new versions, contracts,
   migrations, observability, and rollback.
-- Name the chosen trade-off in concrete terms, including what became cheaper
-  and what became more expensive.
+- Name the trade-off concretely: what became cheaper and
+  what became more expensive.
 - Separate current measured limits from hypothetical scale concerns.
 
 ### 4. Write the learning postmortem
@@ -145,15 +143,12 @@ Decisions section. Use this structure:
 
 Add numbered attempts supported by evidence. Every claim
 about an attempt or failure links to a commit, diff, test, gate artifact, review
-thread, or decision. Keep excerpts short. End with 2 to 5 questions varying a
-constraint, counterexample, or alternative.
-
-Write directly and chronologically without imitating any named author.
+thread, or decision. End with 2 to 5 questions varying a constraint,
+counterexample, or alternative.
 
 ### 5. Find the corrections
 
-A **correction** is any moment where something had to fix the work after a
-stage handed it on. Examples:
+A **correction** is any fix to the work after a stage handed it on. Examples:
 
 - A factory gate failed: green gate regression, honesty gate, coverage gate,
   holdout.
@@ -162,12 +157,12 @@ stage handed it on. Examples:
 - A readiness NO-GO.
 - A post-merge regression.
 
-For each correction, record what happened, which stage *should* have caught it,
-and which stage *did*.
+For each correction, record what happened, which stage *should* have caught
+it, and which *did*.
 
 ### 6. Group corrections into mistake classes
 
-Group corrections by root cause, named by mistake not symptom ("draft omits
+Group corrections by root cause, named by mistake, not symptom ("draft omits
 migration down path", not "migration review comment").
 
 A class **qualifies** at 2+ occurrences across this scope and prior Lessons (or
@@ -178,8 +173,8 @@ A class **qualifies** at 2+ occurrences across this scope and prior Lessons (or
 For each qualifying class, choose the highest level that would have stopped it:
 
 1. **Pipeline structure.** Stage order, a new stage, a new factory gate.
-2. **Schema or types.** For example the skill registry schema, the result
-   contract, or the OpenSpec templates, so the mistake cannot be expressed.
+2. **Schema or types.** For example the skill registry schema or the result
+   contract, so the mistake cannot be expressed.
 3. **Deterministic check.** A lint rule, hook, CI guard, or factory hook. Its
    error message names the fix.
 4. **Test.**
@@ -188,8 +183,12 @@ For each qualifying class, choose the highest level that would have stopped it:
    across files.
 6. **Docs or steering text.** Last, and only when nothing above applies.
 
-Also look for the opposite: steering text, rules, or gates that fired on nothing
-in this scope and earlier retros. Propose removing them.
+Record each class's rule-to-enforcement mapping
+(`type | test | lint | gate | prose`), preferring deterministic enforcement
+over `prose` whenever feasible. Format: `reference/rule-to-enforcement.md`.
+
+Also propose removing steering text, rules, or gates that never fired in this
+scope or earlier retros.
 
 ### 8. Prove each proposal
 
@@ -204,15 +203,16 @@ If the target repo tests its contributor rules, note it and keep that test green
 
 ### 9. Track dismissed findings
 
-For each review finding that was dismissed as not a problem, record its pattern
-with a confidence level:
+Record each dismissed review finding's pattern with a confidence:
 
 - `candidate`: dismissed once.
 - `recurring`: dismissed twice.
 - `strong`: dismissed three times or more.
 
-A `strong` pattern becomes a proposal: tell the reviewer not to raise it, with
-the dismissals as evidence.
+A `strong` pattern becomes a proposal, with the dismissals as evidence: tell
+the reviewer not to raise it, and for an automated reviewer add a bounded rule
+from `scripts/triage-memory.ts propose` (see
+`address-comments/reference/triage-memory.md`). Never edit the rubric itself.
 
 ### 10. Measure look-away
 
@@ -238,14 +238,13 @@ names:
   reached the limit the run used, the stretch is known and at least four hours,
   and nothing else argues against it. Otherwise it suggests hold.
 
-The figures cover the whole run. A single-ticket retro shows the same figures
-and says so when presenting them.
+The figures cover the whole run; a single-ticket retro shows them and says so.
 
 The suggestion is advice. Retro changes no setting, creates no work item for
 it, and adds no checkpoint, in single-step or continuous mode.
 
-When the script fails, report the figures as not measured, with the script's
-message. Estimate nothing, and carry on with the rest of the retro.
+When the script fails, report the figures as not measured, with its message.
+Estimate nothing and carry on.
 
 ### 11. Review token cost
 
@@ -259,15 +258,18 @@ the ledger found in Preconditions. It reads, for every key in the ledger:
 
 When the host can export the run's session transcripts, also run
 `bun "${FACTORY_ROOT}/scripts/transcript-cost.ts" <transcript.json>...` on
-them. It reads them after the fact, so it costs the run nothing. It reports
+them. It reports
 where each session's tool output went: file reads, searches, command and test
-output, re-reads of a file already read, reads of a factory script's source,
-and host tool listings. It counts characters of tool output, not billed
+output, re-reads, reads of a factory script's source, and host tool listings. It counts characters of tool output, not billed
 tokens. When no transcript can be exported, say so and skip it.
+
+Add `--required-file <path>` per skill or reference file the run had to open,
+and `--arm <name> --forbidden-root <path>` per evaluation arm. It lists
+unopened files and cross-arm reads (exit 1). See `reference/eval-hygiene.md`.
 
 Also run `bun "${FACTORY_ROOT}/scripts/cost-review.ts" trends <repoRoot>`. It is
 read-only. It lists the run ledgers under the state root's `runs/` folder,
-oldest first by their Created date, with each run's keys, review rounds, green
+oldest first by Created date, with each run's keys, review rounds, green
 gate repairs, papercuts, and measured tokens and cost per ticket, and the trend
 of each across runs.
 
@@ -290,8 +292,8 @@ Present it in plain words, with no field names:
   rounds, green gate repairs, papercuts, and measured cost per ticket are
   drifting up, down, or flat, as the script prints them, next to the single-run
   token cost. Say a run that recorded no token counts was not measured, and
-  show no token or cost figure for it. Never estimate a token figure. When fewer
-  than two runs can be compared, say a trend needs at least two runs. When the
+  show no token or cost figure for it. With fewer
+  than two comparable runs, say a trend needs at least two runs. When the
   script lists ledger files it could not read, name each unreadable ledger file
   with its reason and count nothing from it. A trend is evidence only: it is
   never a work item, a candidate, or a saving by itself, and a drift becomes a
@@ -300,9 +302,8 @@ Present it in plain words, with no field names:
 A saving becomes a proposal like any other: it needs a class, the evidence,
 the fix level, and a proof from steps 7 and 8. It may make a step cheaper; it
 may never remove or weaken a gate, a review, a holdout, or a quality check, and
-a cheaper model needs a paired benchmark first. When a script fails, report the
-cost as not reviewed, or the trends as not reviewed, with its message, and carry
-on.
+a cheaper model needs a paired benchmark first. When a script fails, report that
+part as not reviewed, with its message, and carry on.
 
 ### 11a. Sync SOPs and specs
 
@@ -332,8 +333,8 @@ List each candidate with:
 - the ruling or fact, in one sentence;
 - the suggested durable target: `openspec/specs/`, an ADR, a runbook, or `.agents/skills/{design-principles,project-goals}/SKILL.md`.
 
-When no candidates exist, report that no SOP or spec sync candidates were found.
-Say so plainly and do not invent one. A source that cannot be read is recorded
+When no candidates exist, report that no SOP or spec sync candidates were found;
+do not invent one. A source that cannot be read is recorded
 as a gap.
 
 Retro emits proposal or ticket text only. It never edits repository docs, ADRs,
@@ -402,8 +403,8 @@ and record all other proposals as backlog. This disposition prepares evidence
 or ticket text only. It never changes product code, creates a work item, or
 installs a skill candidate.
 
-For each accepted proposal, write the ticket text: a title and description the
-operator can paste into the tracker. The text follows the human-facing output rules.
+For each accepted proposal, write the ticket text: a title and description to
+paste into the tracker, following the human-facing output rules.
 For an accepted proposal whose target is the delivery skill or a bundled
 workflow, write instead:
 

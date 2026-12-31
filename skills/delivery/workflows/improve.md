@@ -230,6 +230,9 @@ before its scores count. Both runs must be scored the same way. A judge that
 ties or ranks the bad reference higher fails the evaluation with that reason,
 and model graduation refuses its scores the same way.
 
+Follow `reference/eval-hygiene.md`: blind judge-facing text, a second-family
+judge, order-flip ties, and a negative-control arm. Each fails closed.
+
 Generate the evidence instead of transcribing hashes, usage, timings, costs, or
 output sizes by hand:
 
