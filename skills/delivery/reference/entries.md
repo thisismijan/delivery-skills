@@ -245,18 +245,23 @@ tree, say they need committing; do not commit them.
 
 ## Entry S — Status
 
-Read-only. Read the ledger and the real state, then report:
+Read-only. Read the ledger and the real state, then report in this order. Use
+short sentences. Add no intro and no closing remark.
 
-- Every key with its status tag.
-- Every decision waiting on the operator: the options and what happens if
-  nobody answers. Show no recommendation before they choose.
-- The next command for each open key, from `reference/next-step-table.md`.
-- Every kept worker worktree that still exists, with the reasons recorded
-  when it was kept.
-- Where the run's resume packet is. Run
-  `bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>`,
-  report the path it prints, and say that no packet has been written yet when
-  it reports `"exists":false`. This mode writes nothing.
+1. **Decisions needed now.** List first every decision waiting on the operator:
+   the options and what happens if nobody answers. Show no recommendation
+   before they choose. A decision is a pending operator approval, an open
+   needs-validation item, or a stop. Give the exact command that unblocks each
+   one. Write "none" when nothing waits.
+2. **Verified state.** Every key with its status tag and merge request ref,
+   with the green or open verdict from the ledger and the real state. Add every
+   kept worker worktree that still exists, with the reasons recorded when it
+   was kept.
+3. **Next actions.** One command for each open key, from
+   `reference/next-step-table.md`. Then say where the run's resume packet is.
+   Run `bun "${FACTORY_ROOT}/scripts/resume-packet.ts" where <repo-root> <run-id>`,
+   report the path it prints, and say that no packet has been written yet when
+   it reports `"exists":false`. This mode writes nothing.
 
 ## Entry — Sessions
 

@@ -9,7 +9,7 @@ provider CI without contract approval, install an improvement candidate,
 override a failed gate, or expand scope. `SDLC-CONSTITUTION.md` wins on every
 conflict.
 
-Full-epic `/delivery <idea-or-file>` enters continuous mode automatically once
+Full-epic `/delivery <idea-or-file>` enters continuous mode once
 the groomed plan is approved. Explicit single-step verbs run one stage only and
 share `reference/next-step-table.md`.
 
@@ -87,8 +87,8 @@ The single source of truth is `reference/next-step-table.md`; do not copy rows h
 
 - Single key in scope: run it. Epic: run keys whose blockers are all merged and
   not done, stopped, or handed off.
-- Multiple ready keys: fan out the wave in isolated worktrees by reading and
-  following `reference/auto-fan-out.md` (serial execution only for recorded
+- Multiple ready keys: fan out the wave in isolated worktrees per
+  `reference/auto-fan-out.md` (serial execution only for recorded
   blocking edges). If isolated dispatch is unavailable, stop once with worktree
   commands. Do not silently run an independent ready wave sequentially.
 - Every ledger write uses generation compare-and-swap; stale generation is a
@@ -132,14 +132,14 @@ not an option. Agent-owned decisions go in the same log without asking.
 
 ## Context
 
-When a key finishes and context is long, end the turn and suggest a fresh chat
+When a key finishes with long context, end the turn and suggest a fresh chat
 with `/delivery auto <EPIC>`.
 
 ## Ending a turn
 
-State: (1) done by key, (2) waiting on, (3) single resume command.
+State: (1) decisions needed now, each with its unblock command, or `none`; (2) verified state by key (status, MR refs); (3) next commands, then the single resume command. Short sentences.
 
-When every key is done or stopped, run retro without another checkpoint. Accept evidence-backed delivery-skill proposals for investigation (others to backlog), follow `improve.md` to prepare/evaluate candidates, show the installation checkpoint, and end the turn. `/delivery auto` never answers that checkpoint. Otherwise present the closing brief.
+When every key is done or stopped, run retro without another checkpoint. Accept evidence-backed delivery-skill proposals for investigation (others to backlog), follow `improve.md` to prepare/evaluate candidates, show the installation checkpoint, and end the turn. `/delivery auto` never answers that checkpoint. Otherwise give the closing brief.
 
 ## Ledger writes
 
@@ -184,12 +184,11 @@ When worker journals exist under `<state-root>/workers/<run-id>/`, read
 
 ## Never
 
-- Merge any way except `forge-provider.ts land`, or enable auto-merge on green.
+- Merge except through `forge-provider.ts land`, or enable auto-merge on green.
 - Create work items outside approved groom drafts, or transition/label/close items.
-- Run independent ready tickets sequentially when isolated dispatch is available.
 - Treat continuous authorization as permission to merge without the land gate,
   accept risk, bypass a gate, or install/rollback a candidate.
-- Retry a failed stage or retry twice without filing a papercut.
+- Retry a failed stage, or retry twice with no papercut filed.
 - Create a work item, merge request, or forge note from a papercut alone.
 - Skip a correctness, security, test, review, or readiness gate.
 - Install or rollback a delivery-skill version; `auto` may prepare a candidate

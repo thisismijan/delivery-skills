@@ -32,4 +32,23 @@ describe("sanitizeHumanText", () => {
 	test("never leaves a long dash behind", () => {
 		expect(sanitizeHumanText("a—b–c — d")).not.toMatch(/[\u2013\u2014]/);
 	});
+
+	test("stays dash-only: hype, filler, and contractions pass through untouched", () => {
+		const text =
+			"It is worth noting that the seamless, cutting-edge gate can't delve into a game-changer.";
+		expect(sanitizeHumanText(text)).toBe(text);
+	});
+
+	test("changes only the dashes in prose that also holds filler", () => {
+		expect(
+			sanitizeHumanText(
+				"At the end of the day \u2014 it runs seamlessly \u2013 done",
+			),
+		).toBe("At the end of the day - it runs seamlessly - done");
+	});
+
+	test("does not import or run the unslop rules", async () => {
+		const source = await Bun.file(`${import.meta.dir}/human-text.ts`).text();
+		expect(source).not.toMatch(/ste-check|unslop|UNSLOP/i);
+	});
 });
