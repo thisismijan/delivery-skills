@@ -16,6 +16,8 @@ bun "${FACTORY_ROOT}/scripts/view-export.ts" readiness <repo-root> --mr <iid> [-
 - `review` reports the pinned max-pass and approach-pass for the head, and the same ready or stay-draft decision that the Stage 3 readiness helper gives.
 - `readiness` reports the GO or NO-GO brief for the head, with its sections. No workflow saves the brief to disk. To use this view, save the brief text at `.review/mr-<iid>/<full-head-sha>/readiness.md` first. Without that file the view reports the brief as missing.
 
+Add `--format tsv` to any view for a spreadsheet safe `path` and `value` table of the same snapshot. Cells that could run as a formula are prefixed with an apostrophe. The default format and the exit codes do not change.
+
 Without `--head`, the expected head is the head of the repository at `<repo-root>`. Pass `--head` when the live change head is known from the forge, because that head is the one that counts.
 
 ## Rules for the view

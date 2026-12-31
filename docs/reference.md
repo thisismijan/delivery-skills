@@ -1095,14 +1095,17 @@ or incomplete input is a `clarify`.
 ## Structured view exports
 
 ```text
-bun "$FACTORY_ROOT/scripts/view-export.ts" <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>]
+bun "$FACTORY_ROOT/scripts/view-export.ts" <status|review|readiness> <repo-root> [--run <id>] [--mr <iid>] [--head <sha>] [--format <json|tsv>]
 ```
 
 `view-export.ts` prints one JSON snapshot for a visual artifact surface. It
 reads the run ledger under `.delivery/runs/` and the pinned artifacts under
 `.review/mr-<iid>/<full-head-sha>/`, validates the snapshot against its schema,
 and writes no file. Equal files give byte-identical output. Disk files stay the
-source of truth; the snapshot is a derived copy.
+source of truth; the snapshot is a derived copy. `--format tsv` prints the same
+snapshot as a `path` and `value` table. A cell that starts with `=`, `+`, `-`,
+`@`, a tab, a carriage return, or a double quote gets a leading apostrophe, and
+tabs and line breaks inside a cell are escaped.
 
 | View | Reads | Needs |
 |------|-------|-------|
@@ -1128,6 +1131,23 @@ carries a secret is replaced by `[withheld: may carry a secret]`.
 How a surface should present the snapshot is in
 `skills/delivery/reference/artifact-views.md`. The localhost session monitor is
 a separate tool and is not changed by it.
+
+## Decision-trail audit
+
+```text
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" check <ledger.md> <transcript.json> [--json]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" attention-plan <worker-model> <inventory.json> [--auditor <model>]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" attention <ledger.md> <transcript.json> <worker-model> <inventory.json> [--auditor <model>] [--tsv-pointer <text>]
+bun "$FACTORY_ROOT/scripts/decision-trail-audit.ts" append-superseding <root> <id> <expected-generation> <transcript.json> [--host <host>] [--model <model>] [--manifest <runtime-manifest.json>]
+```
+
+`check` compares the ledger Decisions and Verdicts with the tool calls in an
+exported transcript (exit 0 when they agree, 3 when they differ).
+`append-superseding` records each new discrepancy as a `superseding audit:`
+Decisions line and never edits an earlier line. `attention-plan` chooses a fast
+or standard auditor model from a different family than the worker and fails
+closed (exit 3) when it cannot. `attention` prints the `### Attention` section
+for the handback. See `skills/delivery/reference/ledger-extensions.md`.
 
 ## Agent session monitor
 

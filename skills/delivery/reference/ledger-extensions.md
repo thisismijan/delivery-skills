@@ -1,6 +1,6 @@
 # Delivery ledger extensions
 
-Read this reference when a run uses multi-key parallel worker journals, records a rare approval template, or checks verdict freshness with `git patch-id`.
+Read this reference when a run uses multi-key parallel worker journals, records a rare approval template, checks verdict freshness with `git patch-id`, or audits its decision trail before handback.
 
 ## Parallel worker journals
 
@@ -51,3 +51,15 @@ An empty diff (`patch` is empty) is a terminal stop: the MR has nothing to judge
   - `bun "${FACTORY_ROOT}/scripts/ledger-store.ts" append-decision <root> <id> <expected-generation> <entry> [--host <host>] [--model <model>] [--manifest "${FACTORY_ROOT}/runtime-manifest.json"]`
 - Lock recovery (`scripts/ledger-store.ts recover <root> <id>`) clears only a lock whose owner is gone on this host; a live owner, foreign host, or unreadable owner record is left in place.
 
+## Decision-trail audit and Attention scan
+
+An unattended run can record a Decisions line or a Verdicts row that the transcript does not support. `scripts/decision-trail-audit.ts` reads the ledger and the exported transcript and compares them. It never edits or deletes a ledger line.
+
+- `check <ledger.md> <transcript.json> [--json]` prints each discrepancy. Exit 0 means the trail agrees. Exit 3 means at least one discrepancy.
+- `append-superseding <root> <id> <expected-generation> <transcript.json> [--host <host>] [--model <model>]` appends one `superseding audit: <detail>` line per new discrepancy through the attributed Decisions append. A stale generation exits 4 and writes nothing. A repeat run adds no line it already added.
+
+It reports a claimed file change with no matching write, a claimed passing gate or script run with no matching command or with a failing last run, a verdict row for a head the transcript never touched or that a blocking verdict contradicts, and a change in the transcript that no Decisions line records. Paths under `.delivery/` and `.review/` are not counted as unrecorded changes. The match is a cheap text check, so a superseding line marks a record as unverified. It does not prove the record false.
+
+Before handback, run the cheap cross-vendor scan. `attention-plan <worker-model> <inventory.json> [--auditor <model>]` picks a fast or standard model whose family differs from the worker's, using the model catalogue. It fails closed with exit 3 when the worker family is unknown, when a proposed auditor shares the worker's family or is not advertised, or when no other family is available. `attention <ledger.md> <transcript.json> <worker-model> <inventory.json> [--auditor <model>] [--tsv-pointer <text>]` prints a short `### Attention` section: discrepancies, unresolved stops, high-risk decisions, the auditor, and the export pointer. Put that section at the top of the handback. The auditor model only reads the section and the files it names. It records nothing.
+
+For a spreadsheet, `view-export.ts <view> <repo-root> --format tsv` prints the same snapshot as a `path` and `value` table. A cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage return, or with a double quote, gets a leading apostrophe. Tabs, backslashes, and line breaks inside a cell are written as `\t`, `\\`, and `\n`, so a cell never ends its column or row. Withheld text stays withheld, and JSON stays the default format. Files on disk remain the only source of truth.
