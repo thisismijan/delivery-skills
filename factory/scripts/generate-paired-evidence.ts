@@ -2,11 +2,14 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, win32 } from "node:path";
 import { z } from "zod";
-import { UtilityScoring } from "./judge-self-test";
+import { assertBlindingHygiene } from "./blinding-hygiene";
+import { UtilityScoring, judgeSeparationProblem } from "./judge-self-test";
 import {
+	type Blinding,
 	type EvalCase,
 	PairOrder,
 	PairedEvaluationEvidence,
+	PairwiseJudgment,
 	RepeatedPairedEvidence,
 } from "./paired-evaluation";
 import { Usage } from "./routing-observation";
@@ -66,7 +69,18 @@ const EvalCasesSchema = z
 		}
 	});
 
+const PlanBlinding = z
+	.object({
+		judgePrompts: z.array(z.string()).optional(),
+		judgePromptFiles: z.array(z.string().min(1)).optional(),
+		caseLabels: z.array(z.string()).optional(),
+		artifactLabels: z.array(z.string()).optional(),
+	})
+	.strict();
+
 const PlanShared = {
+	strictHygiene: z.boolean().optional(),
+	blinding: PlanBlinding.optional(),
 	candidateId: z.string().min(1),
 	intendedEffect: z.enum(["behaviour", "worker-selection"]),
 	model: z.string().min(1),
@@ -107,12 +121,14 @@ export const PairedEvidencePlan = z.object({
 	...PlanShared,
 	baseline: RunArtifacts,
 	candidate: RunArtifacts,
+	negativeControl: RunArtifacts.optional(),
 });
 export type PairedEvidencePlan = z.infer<typeof PairedEvidencePlan>;
 
 export const RepeatedPairedEvidencePlan = z.object({
 	version: z.literal(2),
 	...PlanShared,
+	pairwiseJudgments: z.array(PairwiseJudgment).min(1).optional(),
 	pairs: z
 		.array(
 			z.object({
@@ -121,6 +137,7 @@ export const RepeatedPairedEvidencePlan = z.object({
 				candidate: RunArtifacts,
 				ablation: RunArtifacts.optional(),
 				heldOut: RunArtifacts.optional(),
+				negativeControl: RunArtifacts.optional(),
 			}),
 		)
 		.min(1),
@@ -234,6 +251,93 @@ async function outputBytes(paths: string[]): Promise<number> {
 	return total;
 }
 
+// A judge-scored run must name its judge so separation can be checked. Under
+// strictHygiene, or once any vendor field is configured, a judge from the
+// worker's family is refused here, before the evidence is written.
+function hygienicScoring(
+	plan: { model: string; strictHygiene?: boolean },
+	scoring: z.infer<typeof UtilityScoring> | undefined,
+	selectedWorkerModel: string | undefined,
+): z.infer<typeof UtilityScoring> | undefined {
+	if (!scoring || scoring.scoredBy !== "judge") return scoring;
+	const configured =
+		plan.strictHygiene === true ||
+		scoring.requireCrossVendorJudge === true ||
+		scoring.judgeModel !== undefined ||
+		scoring.workerModel !== undefined ||
+		scoring.judgeVendor !== undefined ||
+		scoring.workerVendor !== undefined;
+	if (!configured) return scoring;
+	if (scoring.judgeModel === undefined && scoring.judgeVendor === undefined) {
+		throw new Error(
+			"a judge-scored run must record judgeModel (or judgeVendor) so judge separation can be checked; pick a judge from another family with `model-catalogue.ts second-family`",
+		);
+	}
+	const workerModel =
+		scoring.workerModel ??
+		(scoring.workerVendor === undefined
+			? (selectedWorkerModel ?? plan.model)
+			: undefined);
+	const strict = {
+		...scoring,
+		...(workerModel === undefined ? {} : { workerModel }),
+		requireCrossVendorJudge: true,
+	};
+	const problem = judgeSeparationProblem(strict);
+	if (problem) throw new Error(problem);
+	return strict;
+}
+
+async function buildBlinding(
+	plan: { blinding?: z.infer<typeof PlanBlinding>; evalCases?: EvalCase[] },
+	planDirectory: string,
+): Promise<Blinding | undefined> {
+	if (plan.evalCases) {
+		assertBlindingHygiene(
+			plan.evalCases.map((c) => c.id),
+			"evalCases ids",
+		);
+	}
+	if (!plan.blinding) return undefined;
+	const base = resolve(planDirectory);
+	const fromFiles: string[] = [];
+	for (const path of await resolvePaths(
+		base,
+		plan.blinding.judgePromptFiles ?? [],
+	)) {
+		fromFiles.push(await readFile(path, "utf8"));
+	}
+	const blinding: Blinding = {
+		...(plan.blinding.judgePrompts || fromFiles.length > 0
+			? { judgePrompts: [...(plan.blinding.judgePrompts ?? []), ...fromFiles] }
+			: {}),
+		...(plan.blinding.caseLabels
+			? { caseLabels: plan.blinding.caseLabels }
+			: {}),
+		...(plan.blinding.artifactLabels
+			? { artifactLabels: plan.blinding.artifactLabels }
+			: {}),
+	};
+	assertBlindingHygiene(blinding);
+	return blinding;
+}
+
+function assertStrictBlinding(
+	plan: { strictHygiene?: boolean },
+	runs: { scoring?: z.infer<typeof UtilityScoring> }[],
+	blinding: Blinding | undefined,
+): void {
+	if (
+		plan.strictHygiene &&
+		!blinding &&
+		runs.some((run) => run.scoring?.scoredBy === "judge")
+	) {
+		throw new Error(
+			"strictHygiene needs a blinding section recording the judge-facing prompts and case labels",
+		);
+	}
+}
+
 async function runBuilder(
 	plan: PairedEvidencePlan | RepeatedPairedEvidencePlan,
 	planDirectory: string,
@@ -281,6 +385,11 @@ async function runBuilder(
 			JSON.parse(await readFile(resultPath, "utf8")),
 		);
 		const outputs = await resolvePaths(base, artifacts.outputs);
+		const scoring = hygienicScoring(
+			plan,
+			result.scoring,
+			result.selectedWorkerModel,
+		);
 		return {
 			controls,
 			managedTreeHash: await hashArtifacts([managedTreePath]),
@@ -288,7 +397,7 @@ async function runBuilder(
 				? { selectedWorkerModel: result.selectedWorkerModel }
 				: {}),
 			utility: result.utility,
-			...(result.scoring ? { scoring: result.scoring } : {}),
+			...(scoring ? { scoring } : {}),
 			criticalMisses: result.criticalMisses,
 			checks: result.checks,
 			...(result.groundTruthVersion
@@ -312,13 +421,26 @@ export async function generatePairedEvidence(
 	planDirectory: string,
 ) {
 	const plan = PairedEvidencePlan.parse(input);
+	const blinding = await buildBlinding(plan, planDirectory);
 	const buildRun = await runBuilder(plan, planDirectory);
+	const baseline = await buildRun(plan.baseline);
+	const candidate = await buildRun(plan.candidate);
+	const negativeControl = plan.negativeControl
+		? await buildRun(plan.negativeControl)
+		: undefined;
+	assertStrictBlinding(
+		plan,
+		[baseline, candidate, ...(negativeControl ? [negativeControl] : [])],
+		blinding,
+	);
 	return PairedEvaluationEvidence.parse({
 		version: 1,
 		candidateId: plan.candidateId,
 		intendedEffect: plan.intendedEffect,
-		baseline: await buildRun(plan.baseline),
-		candidate: await buildRun(plan.candidate),
+		baseline,
+		candidate,
+		...(negativeControl ? { negativeControl } : {}),
+		...(blinding ? { blinding } : {}),
 		...(plan.groundTruthVersion
 			? { groundTruthVersion: plan.groundTruthVersion }
 			: {}),
@@ -333,6 +455,7 @@ export async function generateRepeatedPairedEvidence(
 	planDirectory: string,
 ) {
 	const plan = RepeatedPairedEvidencePlan.parse(input);
+	const blinding = await buildBlinding(plan, planDirectory);
 	const buildRun = await runBuilder(plan, planDirectory);
 	const pairs = [];
 	for (const pair of plan.pairs) {
@@ -342,8 +465,16 @@ export async function generateRepeatedPairedEvidence(
 			candidate: await buildRun(pair.candidate),
 			...(pair.ablation ? { ablation: await buildRun(pair.ablation) } : {}),
 			...(pair.heldOut ? { heldOut: await buildRun(pair.heldOut) } : {}),
+			...(pair.negativeControl
+				? { negativeControl: await buildRun(pair.negativeControl) }
+				: {}),
 		});
 	}
+	assertStrictBlinding(
+		plan,
+		pairs.flatMap((pair) => [pair.baseline, pair.candidate]),
+		blinding,
+	);
 	return RepeatedPairedEvidence.parse({
 		version: 2,
 		candidateId: plan.candidateId,
@@ -354,6 +485,10 @@ export async function generateRepeatedPairedEvidence(
 			? { groundTruthVersion: plan.groundTruthVersion }
 			: {}),
 		...(plan.evalCases ? { evalCases: plan.evalCases } : {}),
+		...(blinding ? { blinding } : {}),
+		...(plan.pairwiseJudgments
+			? { pairwiseJudgments: plan.pairwiseJudgments }
+			: {}),
 		pairs,
 	});
 }

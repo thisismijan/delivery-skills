@@ -1,9 +1,6 @@
 import { z } from "zod";
-import {
-	UtilityScoring,
-	judgeSelfTestProblem,
-	scoringKind,
-} from "./judge-self-test";
+import { checkBlindingProblems } from "./blinding-hygiene";
+import { UtilityScoring, judgeProblem, scoringKind } from "./judge-self-test";
 
 export const PAIRED_UTILITY_THRESHOLD = 0.9;
 
@@ -56,6 +53,68 @@ const EvalCases = z
 		}
 	});
 
+// Judge-facing text recorded for the blinding audit. Every string here is
+// scanned for leaks before any score counts.
+export const Blinding = z
+	.object({
+		judgePrompts: z.array(z.string()).optional(),
+		caseLabels: z.array(z.string()).optional(),
+		artifactLabels: z.array(z.string()).optional(),
+	})
+	.strict();
+export type Blinding = z.infer<typeof Blinding>;
+
+export const PairwiseWinner = z.enum(["baseline", "candidate", "tie"]);
+export type PairwiseWinner = z.infer<typeof PairwiseWinner>;
+
+export const PairwiseJudgment = z
+	.object({
+		caseId: z.string().min(1),
+		orderABWinner: PairwiseWinner,
+		orderBAWinner: PairwiseWinner,
+		baselineChars: z.number().finite().positive().optional(),
+		candidateChars: z.number().finite().positive().optional(),
+	})
+	.strict();
+export type PairwiseJudgment = z.infer<typeof PairwiseJudgment>;
+
+const PairwiseJudgments = z
+	.array(PairwiseJudgment)
+	.min(1)
+	.superRefine((judgments, ctx) => {
+		const ids = judgments.map((j) => j.caseId.trim());
+		if (new Set(ids).size !== ids.length) {
+			ctx.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: "pairwise judgment case ids must be unique",
+			});
+		}
+	});
+
+function addBlindingIssues(
+	evidence: {
+		blinding?: Blinding;
+		evalCases?: { id: string }[];
+		pairwiseJudgments?: { caseId: string }[];
+	},
+	context: z.RefinementCtx,
+): void {
+	const problems = [
+		...checkBlindingProblems(evidence.blinding, "blinding"),
+		...checkBlindingProblems(
+			evidence.evalCases?.map((c) => c.id),
+			"evalCases ids",
+		),
+		...checkBlindingProblems(
+			evidence.pairwiseJudgments?.map((j) => j.caseId),
+			"pairwiseJudgments case ids",
+		),
+	];
+	for (const message of problems) {
+		context.addIssue({ code: z.ZodIssueCode.custom, message });
+	}
+}
+
 const Usage = z.discriminatedUnion("unit", [
 	z.object({
 		unit: z.literal("tokens"),
@@ -94,7 +153,7 @@ const Run = z.object({
 });
 
 function checkArmShape(
-	label: "ablation" | "heldOut",
+	label: "ablation" | "heldOut" | "negativeControl",
 	baseline: z.infer<typeof Run>,
 	arm: z.infer<typeof Run>,
 	fail: (message: string) => void,
@@ -130,6 +189,7 @@ function validateGroundTruthVersion(
 		candidate: z.infer<typeof Run>;
 		ablation?: z.infer<typeof Run>;
 		heldOut?: z.infer<typeof Run>;
+		negativeControl?: z.infer<typeof Run>;
 		groundTruthVersion?: string;
 		evalCases?: z.infer<typeof EvalCases>;
 	},
@@ -140,6 +200,9 @@ function validateGroundTruthVersion(
 		["candidate", evidence.candidate],
 		...(evidence.ablation ? [["ablation", evidence.ablation] as const] : []),
 		...(evidence.heldOut ? [["heldOut", evidence.heldOut] as const] : []),
+		...(evidence.negativeControl
+			? [["negativeControl", evidence.negativeControl] as const]
+			: []),
 	] as const;
 
 	const topVersion = evidence.groundTruthVersion;
@@ -182,8 +245,10 @@ export const PairedEvaluationEvidence = z
 		candidate: Run,
 		ablation: Run.optional(),
 		heldOut: Run.optional(),
+		negativeControl: Run.optional(),
 		groundTruthVersion: z.string().min(1).optional(),
 		evalCases: EvalCases.optional(),
+		blinding: Blinding.optional(),
 		hiddenChecks: z.discriminatedUnion("available", [
 			z.object({ available: z.literal(true) }),
 			z.object({
@@ -293,6 +358,25 @@ export const PairedEvaluationEvidence = z
 				context.addIssue({ code: z.ZodIssueCode.custom, message }),
 			);
 		}
+		if (evidence.negativeControl) {
+			checkArmShape(
+				"negativeControl",
+				evidence.baseline,
+				evidence.negativeControl,
+				(message) => context.addIssue({ code: z.ZodIssueCode.custom, message }),
+			);
+			if (
+				evidence.negativeControl.managedTreeHash ===
+				evidence.candidate.managedTreeHash
+			) {
+				context.addIssue({
+					code: z.ZodIssueCode.custom,
+					message:
+						"the negative control must differ from the candidate managed tree",
+				});
+			}
+		}
+		addBlindingIssues(evidence, context);
 		validateGroundTruthVersion(evidence, context);
 		if (evidence.baseline.checks.some((check) => !check.passed)) {
 			context.addIssue({
@@ -357,6 +441,35 @@ export interface AblationVerdict extends AblationArmResult {
 	reason: string;
 }
 
+export interface NegativeControlResult {
+	relativeUtility: number;
+	beatsBaseline: boolean;
+	clearsBar: boolean;
+	broken: boolean;
+}
+
+function negativeControlVerdict(
+	utility: number,
+	baselineUtility: number,
+): NegativeControlResult {
+	const relativeUtility = utility / baselineUtility;
+	const beatsBaseline = utility > baselineUtility;
+	const clearsBar = relativeUtility >= PAIRED_UTILITY_THRESHOLD;
+	return {
+		relativeUtility,
+		beatsBaseline,
+		clearsBar,
+		broken: beatsBaseline || clearsBar,
+	};
+}
+
+function negativeControlReason(verdict: NegativeControlResult): string {
+	const detail = verdict.beatsBaseline
+		? `beat the baseline (relative utility ${verdict.relativeUtility.toFixed(3)})`
+		: `scored relative utility ${verdict.relativeUtility.toFixed(3)}, at or above ${PAIRED_UTILITY_THRESHOLD.toFixed(1)}`;
+	return `negative control ${detail}; the eval is broken or gameable`;
+}
+
 export interface PairedEvaluationResult {
 	candidateId: string;
 	passed: boolean;
@@ -368,6 +481,7 @@ export interface PairedEvaluationResult {
 	reasons: string[];
 	ablation: AblationArmResult | null;
 	heldOut: HeldOutArmResult | null;
+	negativeControl: NegativeControlResult | null;
 	efficiency: {
 		usageUnit: "tokens" | "characters";
 		inputDelta: number;
@@ -377,6 +491,10 @@ export interface PairedEvaluationResult {
 		repairAttemptsDelta: number;
 		deliveredCodeBytesDelta: number;
 	};
+}
+
+function workerOf(run: z.infer<typeof Run>): { workerModel: string } {
+	return { workerModel: run.selectedWorkerModel ?? run.controls.model };
 }
 
 export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
@@ -391,7 +509,7 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 		["baseline", evidence.baseline],
 		["candidate", evidence.candidate],
 	] as const) {
-		const problem = judgeSelfTestProblem(run.scoring);
+		const problem = judgeProblem(run.scoring, workerOf(run));
 		if (problem) reasons.push(`${arm} utility: ${problem}`);
 	}
 	if (relativeUtility < PAIRED_UTILITY_THRESHOLD) {
@@ -415,7 +533,7 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 	let ablation: AblationArmResult | null = null;
 	if (evidence.ablation) {
 		const arm = evidence.ablation;
-		const problem = judgeSelfTestProblem(arm.scoring);
+		const problem = judgeProblem(arm.scoring, workerOf(arm));
 		if (problem) reasons.push(`ablation utility: ${problem}`);
 		if (arm.criticalMisses > 0) {
 			reasons.push(`ablation has ${arm.criticalMisses} Critical miss(es)`);
@@ -437,7 +555,7 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 	let heldOut: HeldOutArmResult | null = null;
 	if (evidence.heldOut) {
 		const arm = evidence.heldOut;
-		const problem = judgeSelfTestProblem(arm.scoring);
+		const problem = judgeProblem(arm.scoring, workerOf(arm));
 		if (problem) reasons.push(`heldOut utility: ${problem}`);
 		if (arm.criticalMisses > 0) {
 			reasons.push(`heldOut has ${arm.criticalMisses} Critical miss(es)`);
@@ -461,6 +579,19 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 			checksTotal: arm.checks.length,
 		};
 	}
+	let negativeControl: NegativeControlResult | null = null;
+	if (evidence.negativeControl) {
+		const arm = evidence.negativeControl;
+		const problem = judgeProblem(arm.scoring, workerOf(arm));
+		if (problem) reasons.push(`negative control utility: ${problem}`);
+		negativeControl = negativeControlVerdict(
+			arm.utility,
+			evidence.baseline.utility,
+		);
+		if (negativeControl.broken) {
+			reasons.push(negativeControlReason(negativeControl));
+		}
+	}
 	const baselineUsage = evidence.baseline.metrics.usage;
 	const candidateUsage = evidence.candidate.metrics.usage;
 	return {
@@ -468,6 +599,7 @@ export function evaluatePairedEvidence(input: unknown): PairedEvaluationResult {
 		passed: reasons.length === 0,
 		ablation,
 		heldOut,
+		negativeControl,
 		relativeUtility,
 		criticalMisses: evidence.candidate.criticalMisses,
 		checksPassed: candidateChecksPassed,
@@ -520,6 +652,8 @@ export const RepeatedPairedEvidence = z
 		mutation: PairedEvaluationEvidence.innerType().shape.mutation,
 		groundTruthVersion: z.string().min(1).optional(),
 		evalCases: EvalCases.optional(),
+		blinding: Blinding.optional(),
+		pairwiseJudgments: PairwiseJudgments.optional(),
 		pairs: z
 			.array(
 				z.object({
@@ -528,6 +662,7 @@ export const RepeatedPairedEvidence = z
 					candidate: Run,
 					ablation: Run.optional(),
 					heldOut: Run.optional(),
+					negativeControl: Run.optional(),
 				}),
 			)
 			.refine(
@@ -555,6 +690,20 @@ export const RepeatedPairedEvidence = z
 					"the heldOut arm needs the same number of runs as every other arm",
 			});
 		}
+		const withNegativeControl = evidence.pairs.filter(
+			(pair) => pair.negativeControl,
+		).length;
+		if (
+			withNegativeControl !== 0 &&
+			withNegativeControl !== evidence.pairs.length
+		) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message:
+					"the negativeControl arm needs the same number of runs as every other arm",
+			});
+		}
+		addBlindingIssues(evidence, context);
 		evidence.pairs.forEach((pair, index) => {
 			if (pair.order !== expectedOrder(index)) {
 				context.addIssue({
@@ -577,6 +726,7 @@ export const RepeatedPairedEvidence = z
 				"candidate",
 				"ablation",
 				"heldOut",
+				"negativeControl",
 			] as const) {
 				const run = pair[arm];
 				const firstRun = first[arm];
@@ -616,6 +766,62 @@ export function signTestP(wins: number, n: number): number {
 	return total / 2 ** n;
 }
 
+export const PAIRWISE_VERBOSITY_RATIO = 1.5;
+
+export interface PairwiseSummary {
+	judgments: number;
+	baselineWins: number;
+	candidateWins: number;
+	ties: number;
+	orderFlipTies: string[];
+	medianCandidateLengthRatio: number | null;
+	verbosityBiasWarning: string | null;
+}
+
+// A preference that changes when the answers swap places is position bias, not
+// a preference, so a flipped pair is a tie and never a candidate win. Wins
+// that arrive with a large length inflation are flagged as verbosity bias.
+export function resolvePairwiseJudgments(
+	judgments: PairwiseJudgment[],
+): PairwiseSummary {
+	const summary: PairwiseSummary = {
+		judgments: judgments.length,
+		baselineWins: 0,
+		candidateWins: 0,
+		ties: 0,
+		orderFlipTies: [],
+		medianCandidateLengthRatio: null,
+		verbosityBiasWarning: null,
+	};
+	const winRatios: number[] = [];
+	for (const judgment of judgments) {
+		if (judgment.orderABWinner !== judgment.orderBAWinner) {
+			summary.ties += 1;
+			summary.orderFlipTies.push(judgment.caseId);
+			continue;
+		}
+		if (judgment.orderABWinner === "baseline") summary.baselineWins += 1;
+		else if (judgment.orderABWinner === "tie") summary.ties += 1;
+		else {
+			summary.candidateWins += 1;
+			if (
+				judgment.baselineChars !== undefined &&
+				judgment.candidateChars !== undefined
+			) {
+				winRatios.push(judgment.candidateChars / judgment.baselineChars);
+			}
+		}
+	}
+	if (winRatios.length > 0) {
+		const ratio = median(winRatios);
+		summary.medianCandidateLengthRatio = ratio;
+		if (ratio >= PAIRWISE_VERBOSITY_RATIO - 1e-9) {
+			summary.verbosityBiasWarning = `verbosity bias: candidate wins are ${ratio.toFixed(2)}x the baseline length (median over ${winRatios.length} win(s)), at or above ${PAIRWISE_VERBOSITY_RATIO.toFixed(1)}x; a length-controlled judgment is needed`;
+		}
+	}
+	return summary;
+}
+
 export interface HeldOutVerdict {
 	relativeUtility: number;
 	criticalMisses: number;
@@ -638,6 +844,8 @@ export interface RepeatedPairedResult {
 	reasons: string[];
 	ablation: AblationVerdict | null;
 	heldOut: HeldOutVerdict | null;
+	negativeControl: NegativeControlResult | null;
+	pairwise: PairwiseSummary | null;
 	efficiency: PairedEvaluationResult["efficiency"];
 	pairs: {
 		order: z.infer<typeof PairOrder>;
@@ -777,8 +985,10 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 			candidate: pair.candidate,
 			ablation: pair.ablation,
 			heldOut: pair.heldOut,
+			negativeControl: pair.negativeControl,
 			groundTruthVersion: evidence.groundTruthVersion,
 			evalCases: evidence.evalCases,
+			blinding: evidence.blinding,
 			hiddenChecks: evidence.hiddenChecks,
 			mutation: evidence.mutation,
 		}),
@@ -799,6 +1009,25 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 			),
 		),
 	];
+	const negativeControls = evidence.pairs.flatMap((pair) =>
+		pair.negativeControl ? [pair.negativeControl] : [],
+	);
+	let negativeControl: NegativeControlResult | null = null;
+	if (negativeControls.length > 0) {
+		negativeControl = negativeControlVerdict(
+			median(negativeControls.map((arm) => arm.utility)),
+			median(evidence.pairs.map((pair) => pair.baseline.utility)),
+		);
+		if (negativeControl.broken) {
+			reasons.push(negativeControlReason(negativeControl));
+		}
+	}
+	const pairwise = evidence.pairwiseJudgments
+		? resolvePairwiseJudgments(evidence.pairwiseJudgments)
+		: null;
+	if (pairwise?.verbosityBiasWarning) {
+		reasons.push(pairwise.verbosityBiasWarning);
+	}
 	const medianClears = relativeUtility >= PAIRED_UTILITY_THRESHOLD;
 	const majorityClears = pairsClearingBar * 2 > n;
 	// The epsilon keeps a ratio exactly one margin from the bar clear despite
@@ -850,6 +1079,8 @@ export function evaluateRepeatedPairs(input: unknown): RepeatedPairedResult {
 		reasons,
 		ablation,
 		heldOut: heldOutVerdict,
+		negativeControl,
+		pairwise,
 		efficiency: {
 			usageUnit: results[0]?.efficiency.usageUnit ?? "tokens",
 			inputDelta: medianOf((result) => result.efficiency.inputDelta),
