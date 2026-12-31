@@ -28,6 +28,7 @@ export const BAR_KINDS = [
 	"lowered-threshold",
 	"suppression",
 	"stub",
+	"comment-smell",
 ] as const;
 
 export type BarKind = (typeof BAR_KINDS)[number];
@@ -38,6 +39,9 @@ export interface DiffFile {
 	binary: boolean;
 	added: string[];
 	removed: string[];
+	// Added lines grouped by adjacency in the new file; a context line or a
+	// new hunk ends a run, a removed line does not.
+	addedRuns: string[][];
 }
 
 export interface SurfaceMark {
@@ -51,10 +55,30 @@ export interface OneWaySignal {
 	line: string;
 }
 
+export const COMMENT_CONSTRAINT_KINDS = [
+	"external-constraint",
+	"internal-surprise",
+] as const;
+
+export type CommentConstraintKind = (typeof COMMENT_CONSTRAINT_KINDS)[number];
+
+export const ENCODING_HINTS = [
+	"type",
+	"runtime-check",
+	"test",
+	"lint",
+] as const;
+
+export type EncodingHint = (typeof ENCODING_HINTS)[number];
+
 export interface BarHit {
 	kind: BarKind;
 	path: string;
 	detail: string;
+	// Set only on comment-smell hits.
+	commentConstraintKind?: CommentConstraintKind;
+	encodingHint?: EncodingHint;
+	guidance?: string;
 }
 
 export interface DiffScan {
@@ -113,6 +137,7 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
 	const files: DiffFile[] = [];
 	let current: DiffFile | undefined;
 	let inHunk = false;
+	let run: string[] | undefined;
 	for (const line of diff.split("\n")) {
 		if (line.startsWith("diff --git ")) {
 			const { from, to } = headerPaths(line);
@@ -122,9 +147,11 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
 				binary: false,
 				added: [],
 				removed: [],
+				addedRuns: [],
 			};
 			files.push(current);
 			inHunk = false;
+			run = undefined;
 			continue;
 		}
 		if (!current) {
@@ -133,6 +160,7 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
 		}
 		if (line.startsWith("@@")) {
 			inHunk = true;
+			run = undefined;
 			continue;
 		}
 		if (!inHunk) {
@@ -146,10 +174,18 @@ export function parseUnifiedDiff(diff: string): DiffFile[] {
 			}
 			continue;
 		}
-		if (line.startsWith("+")) current.added.push(line.slice(1));
-		else if (line.startsWith("-")) current.removed.push(line.slice(1));
-		else if (line.startsWith(" ") || line.startsWith("\\") || line === "") {
-			// context, "\ No newline at end of file", or trailing newline
+		if (line.startsWith("+")) {
+			if (!run) {
+				run = [];
+				current.addedRuns.push(run);
+			}
+			run.push(line.slice(1));
+			current.added.push(line.slice(1));
+		} else if (line.startsWith("-")) current.removed.push(line.slice(1));
+		else if (line.startsWith("\\")) {
+			// "\ No newline at end of file"
+		} else if (line.startsWith(" ") || line === "") {
+			run = undefined;
 		} else {
 			throw new Error(`unreadable hunk line in ${current.path}: ${line}`);
 		}
@@ -351,6 +387,148 @@ function countAssertions(lines: string[]): number {
 		.length;
 }
 
+const PROSE_FILE = /\.(md|mdx|rst|txt|adoc)$/i;
+
+const COMMENT_LINE = /^(?:\/\/|\/\*|\*(?=\s|\/|$)|#+(?=\s|$)|--(?=\s|$)|<!--)/;
+
+const COMMENT_SCENTS: [RegExp, string][] = [
+	[/\b(?:do\s+not|don['\u2019]?t)\s+remove\b/i, "do not remove"],
+	[/\b(?:do\s+not|don['\u2019]?t)\s+touch\b/i, "do not touch"],
+	[/\bleave\s+(?:this|it)\s+alone\b/i, "leave this alone"],
+	[/\bimportant:/i, "important:"],
+	[/\bwork[- ]?arounds?\b/i, "workaround"],
+	[/\bhack(?:s|y|ed)?\b/i, "hack"],
+	[/\bfine\s+for\s+now\b/i, "fine for now"],
+	[/\btemporary\s+fix\b/i, "temporary fix"],
+	[/\bmagic\s+numbers?\b/i, "magic number"],
+	[/\bkludges?\b/i, "kludge"],
+	[/\bband-?aids?\b/i, "bandaid"],
+];
+
+const LONG_COMMENT_BLOCK_LINES = 6;
+
+const DOC_COMMENT_LINE = /^(?:\/\*\*|\/\/\/|\/\/!)/;
+const DOC_TAG =
+	/@(?:param|returns?|throws|example|see|template|typedef|type)\b/;
+const LICENSE_TEXT =
+	/\b(?:copyright|licen[sc]e[ds]?|SPDX-License-Identifier)\b/i;
+
+const EXTERNAL_SIGNALS: RegExp[] = [
+	/\brfc\s?\d+/i,
+	/\bspec(?:ification)?s?\b/i,
+	/\bapis?\b/i,
+	/\bsdks?\b/i,
+	/\bprotocols?\b/i,
+	/\bupstream\b/i,
+	/\b(?:browsers?|safari|chrome|firefox|webkit|msie|ie\s?11)\b/i,
+	/\b(?:os|operating\s+system|windows|macos|linux|android|ios|posix)\b/i,
+	/\bplatforms?\b/i,
+	/\bquirk(?:s|y)?\b/i,
+	/\b(?:vendors?|third[- ]party|kernel|firmware|hardware|drivers?)\b/i,
+	/\bbug\s*#?\d+/i,
+	/\bissues?\s*#?\d+/i,
+	/#\d{2,}\b/,
+	/\b[A-Z][A-Z0-9]+-\d+\b/,
+	/\bcve-\d{4}-\d+/i,
+	/https?:\/\//i,
+];
+
+const LINT_SIGNAL =
+	/\b(?:lint(?:er|ing)?|unused|imports?|deprecated|banned|forbidden|naming|ordering)\b/i;
+const LIMIT_SIGNAL =
+	/\b(?:limits?|caps?|capped|quota|max(?:imum)?\s+(?:size|length|payload|\d+))\b/i;
+const REGRESSION_SIGNAL =
+	/\bbug\s*#?\d+|\bissues?\s*#?\d+|#\d{2,}\b|\b[A-Z][A-Z0-9]+-\d+\b|\bcve-\d{4}-\d+|\bquirk(?:s|y)?\b|\b(?:browsers?|safari|chrome|firefox|webkit|msie|ie\s?11)\b|\b(?:os|operating\s+system|windows|macos|linux|android|ios|posix)\b|\bplatforms?\b|\bupstream\b|\bthird[- ]party\b|https?:\/\//i;
+const SHAPE_SIGNAL =
+	/\b(?:rfc\s?\d+|specs?|specification|apis?|sdks?|protocols?)\b/i;
+
+const ENCODING_PHRASE: Record<EncodingHint, string> = {
+	type: "a type",
+	"runtime-check": "a runtime check",
+	test: "a regression test",
+	lint: "a lint rule",
+};
+
+interface CommentClass {
+	kind: CommentConstraintKind;
+	hint: EncodingHint;
+	guidance: string;
+}
+
+function classifyComment(text: string, scent: string): CommentClass {
+	const external = EXTERNAL_SIGNALS.some((signal) => signal.test(text));
+	let hint: EncodingHint = "test";
+	if (LINT_SIGNAL.test(text)) hint = "lint";
+	else if (external && LIMIT_SIGNAL.test(text)) hint = "runtime-check";
+	else if (external && REGRESSION_SIGNAL.test(text)) hint = "test";
+	else if (external && SHAPE_SIGNAL.test(text)) hint = "type";
+	else if (!external && scent === "magic number") hint = "type";
+	if (external) {
+		return {
+			kind: "external-constraint",
+			hint,
+			guidance: `External constraint: keep a one-line pointer to the source and also encode it as ${ENCODING_PHRASE[hint]} so a later edit cannot break it silently.`,
+		};
+	}
+	return {
+		kind: "internal-surprise",
+		hint,
+		guidance: `Internal surprise: reshape the code so the surprise goes away instead of explaining it in a comment; if it must stay, pin it with ${ENCODING_PHRASE[hint]}.`,
+	};
+}
+
+function commentSmellHits(file: DiffFile): BarHit[] {
+	if (PROSE_FILE.test(file.path)) return [];
+	const hits: BarHit[] = [];
+
+	const scanBlock = (block: string[]) => {
+		if (block.length === 0) return;
+		const text = block.join("\n");
+		let scented = false;
+		for (const line of block) {
+			const scent = COMMENT_SCENTS.find(([pattern]) => pattern.test(line));
+			if (!scent) continue;
+			scented = true;
+			const found = classifyComment(text, scent[1]);
+			hits.push({
+				kind: "comment-smell",
+				path: file.path,
+				detail: `${scent[1]}: ${line}`,
+				commentConstraintKind: found.kind,
+				encodingHint: found.hint,
+				guidance: found.guidance,
+			});
+		}
+		if (scented || block.length < LONG_COMMENT_BLOCK_LINES) return;
+		if (block.some((line) => DOC_COMMENT_LINE.test(line))) return;
+		if (DOC_TAG.test(text) || LICENSE_TEXT.test(text)) return;
+		const found = classifyComment(text, "");
+		hits.push({
+			kind: "comment-smell",
+			path: file.path,
+			detail: `long justification comment (${block.length} lines): ${block[0]}`,
+			commentConstraintKind: found.kind,
+			encodingHint: found.hint,
+			guidance: found.guidance,
+		});
+	};
+
+	for (const run of file.addedRuns) {
+		let block: string[] = [];
+		for (const raw of run) {
+			const line = raw.trim();
+			if (COMMENT_LINE.test(line)) {
+				block.push(line);
+				continue;
+			}
+			scanBlock(block);
+			block = [];
+		}
+		scanBlock(block);
+	}
+	return hits;
+}
+
 export function scanDiff(diff: string, zones: Zone[] | null = null): DiffScan {
 	const files = parseUnifiedDiff(diff);
 	const marks: SurfaceMark[] = [];
@@ -415,6 +593,7 @@ export function scanDiff(diff: string, zones: Zone[] | null = null): DiffScan {
 				detail: `${hit.label}: ${hit.line}`,
 			});
 		}
+		loweredBar.push(...commentSmellHits(file));
 		if (!isTest) {
 			for (const hit of firstMatch(file.added, STUBS)) {
 				loweredBar.push({

@@ -599,3 +599,166 @@ describe("execute workflow contract for bar-guard", () => {
 		);
 	});
 });
+
+describe("comment-smell bar kind", () => {
+	const changeDir = "openspec/changes/smelly";
+	const smellyLine = "// workaround for the parser";
+
+	function commitSmell(root: string, body: string): void {
+		write(root, "src/app.ts", body);
+		git(root, "add", "-A");
+		git(root, "commit", "-qm", "feat: change app");
+	}
+
+	function designWith(exemptions: string[]): string {
+		return ["# Design", "", "### Bar exemptions", "", ...exemptions, ""].join(
+			"\n",
+		);
+	}
+
+	test("parseBarExemptions accepts a comment-smell entry", () => {
+		expect(
+			parseBarExemptions(
+				designWith(["- comment-smell src/app.ts: vendor quirk pinned by test"]),
+			),
+		).toEqual([
+			{
+				kind: "comment-smell",
+				path: "src/app.ts",
+				reason: "vendor quirk pinned by test",
+			},
+		]);
+	});
+
+	test("parseBarExemptions still rejects an empty comment-smell reason", () => {
+		expect(() =>
+			parseBarExemptions(designWith(["- comment-smell src/app.ts:"])),
+		).toThrow(/empty reason|malformed/);
+	});
+
+	test("exits 3 on an undeclared comment smell and carries its classification", () => {
+		const root = initRepo({ "src/app.ts": "export const v = 1;\n" });
+		git(root, "checkout", "-q", "-b", "smelly");
+		write(root, `${changeDir}/design.md`, "# Design\n");
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "docs(openspec): draft");
+		commitSmell(root, `${smellyLine}\nexport const v = 2;\n`);
+
+		const outFile = join(root, ".review/bar-guard.json");
+		const res = runCli([root, changeDir, "main", "HEAD", "--out", outFile]);
+		expect(res.exitCode).toBe(3);
+		const report = JSON.parse(readFileSync(outFile, "utf8")) as BarGuardReport;
+		expect(report.ok).toBe(false);
+		expect(report.undeclared).toEqual([
+			expect.objectContaining({
+				kind: "comment-smell",
+				path: "src/app.ts",
+				commentConstraintKind: "internal-surprise",
+				encodingHint: "test",
+			}),
+		]);
+		expect(report.remedy).toMatch(/comment smell/);
+	});
+
+	test("exits 0 when the comment smell has an approved exemption", () => {
+		const root = initRepo({ "src/app.ts": "export const v = 1;\n" });
+		git(root, "checkout", "-q", "-b", "smelly");
+		write(
+			root,
+			`${changeDir}/design.md`,
+			designWith([
+				"- comment-smell src/app.ts: vendor quirk, pinned by a test",
+			]),
+		);
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "docs(openspec): draft");
+		commitSmell(root, `${smellyLine}\nexport const v = 2;\n`);
+
+		const res = runCli([root, changeDir, "main", "HEAD"]);
+		expect(res.exitCode, res.stderr).toBe(0);
+		const report = JSON.parse(res.stdout) as BarGuardReport;
+		expect(report.ok).toBe(true);
+		expect(report.undeclared).toEqual([]);
+		expect(report.matchedExemptions).toHaveLength(1);
+		expect(report.matchedExemptions[0]?.exemption).toEqual({
+			kind: "comment-smell",
+			path: "src/app.ts",
+			reason: "vendor quirk, pinned by a test",
+		});
+	});
+
+	test("an exemption for one path does not cover a smell in another path", () => {
+		const root = initRepo({
+			"src/app.ts": "export const v = 1;\n",
+			"src/other.ts": "export const w = 1;\n",
+		});
+		git(root, "checkout", "-q", "-b", "smelly");
+		write(
+			root,
+			`${changeDir}/design.md`,
+			designWith(["- comment-smell src/app.ts: pinned by a test"]),
+		);
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "docs(openspec): draft");
+		write(root, "src/other.ts", `${smellyLine}\nexport const w = 2;\n`);
+		git(root, "add", "-A");
+		git(root, "commit", "-qm", "feat: change other");
+
+		const res = runCli([root, changeDir, "main", "HEAD"]);
+		expect(res.exitCode).toBe(3);
+		const report = JSON.parse(res.stdout) as BarGuardReport;
+		expect(report.undeclared.map((hit) => hit.path)).toEqual(["src/other.ts"]);
+	});
+
+	test("refuses a comment-smell exemption added during implementation", () => {
+		const root = initRepo({ "src/app.ts": "export const v = 1;\n" });
+		git(root, "checkout", "-q", "-b", "smelly");
+		write(root, `${changeDir}/design.md`, "# Design\n");
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "docs(openspec): draft");
+		write(
+			root,
+			`${changeDir}/design.md`,
+			designWith(["- comment-smell src/app.ts: self-exempt"]),
+		);
+		commitSmell(root, `${smellyLine}\nexport const v = 2;\n`);
+
+		const res = runCli([root, changeDir, "main", "HEAD"]);
+		expect(res.exitCode).toBe(3);
+		const report = JSON.parse(res.stdout) as BarGuardReport;
+		expect(report.matchedExemptions).toEqual([]);
+		expect(report.rejectedExemptions).toEqual([
+			{
+				kind: "comment-smell",
+				path: "src/app.ts",
+				reason: "self-exempt",
+			},
+		]);
+		expect(report.undeclared).toHaveLength(1);
+	});
+
+	test("does not flag a smelly comment that already existed on the base", () => {
+		const root = initRepo({
+			"src/app.ts": `${smellyLine}\nexport const v = 1;\n`,
+		});
+		git(root, "checkout", "-q", "-b", "smelly");
+		write(root, `${changeDir}/design.md`, "# Design\n");
+		git(root, "add", ".");
+		git(root, "commit", "-qm", "docs(openspec): draft");
+		commitSmell(root, `${smellyLine}\nexport const v = 2;\n`);
+
+		const res = runCli([root, changeDir, "main", "HEAD"]);
+		expect(res.exitCode, res.stderr).toBe(0);
+		const report = JSON.parse(res.stdout) as BarGuardReport;
+		expect(report.hits).toEqual([]);
+	});
+
+	test("passes with --no-exemptions when added comments carry no smell", () => {
+		const root = initRepo({ "src/app.ts": "export const v = 1;\n" });
+		git(root, "checkout", "-q", "-b", "clean");
+		commitSmell(root, "// rounds half up\nexport const v = 2;\n");
+
+		const res = runCli([root, "--no-exemptions", "main", "HEAD"]);
+		expect(res.exitCode, res.stderr).toBe(0);
+	});
+});

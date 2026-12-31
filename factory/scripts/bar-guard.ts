@@ -335,7 +335,7 @@ export async function checkBarGuard(options: {
 	const remedyParts: string[] = [];
 	if (undeclared.length > 0) {
 		remedyParts.push(
-			"Restore weakened tests, removed assertions, lowered thresholds, suppressions, or stubs; never add ### Bar exemptions to design.md during build.",
+			"Restore weakened tests, removed assertions, lowered thresholds, suppressions, or stubs; reshape or structurally encode each flagged comment smell (type, runtime check, test, or lint rule) and keep only a one-line pointer for an external constraint; never add ### Bar exemptions to design.md during build.",
 		);
 	}
 	if (rejectedExemptions.length > 0) {
