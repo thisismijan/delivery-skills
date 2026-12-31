@@ -1,36 +1,71 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scanText } from "../../../factory/scripts/generic-boundary";
-import {
-	findPlaceholders,
-	scaffoldVerifyContract,
-} from "../../../factory/scripts/runtime-verify";
-import {
+
+const DELIVERY_ROOT = join(import.meta.dir, "..");
+const SKILLS_ROOT = join(import.meta.dir, "..", "..");
+const PACK_ROOT = join(import.meta.dir, "..", "..", "..");
+const FACTORY_SCRIPTS = join(PACK_ROOT, "factory", "scripts");
+const IN_CHECKOUT = ["README.md", "factory", "adapters"].every((name) =>
+	existsSync(join(PACK_ROOT, name)),
+);
+const CHECKOUT_ONLY_REASON =
+	"needs a delivery-skills checkout: README.md, factory/ and adapters/ are not installed";
+function checkoutOnly(name: string, body: () => void): void {
+	if (IN_CHECKOUT) describe(name, body);
+	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
+}
+
+type GenericBoundary = typeof import("../../../factory/scripts/generic-boundary");
+type RuntimeVerify = typeof import("../../../factory/scripts/runtime-verify");
+type RuntimeVerifyUpkeep =
+	typeof import("../../../factory/scripts/runtime-verify-upkeep");
+
+const genericBoundary = (
+	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "generic-boundary.ts")) : {}
+) as GenericBoundary;
+const runtimeVerify = (
+	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "runtime-verify.ts")) : {}
+) as RuntimeVerify;
+const runtimeVerifyUpkeep = (
+	IN_CHECKOUT
+		? await import(join(FACTORY_SCRIPTS, "runtime-verify-upkeep.ts"))
+		: {}
+) as RuntimeVerifyUpkeep;
+
+const { scanText } = genericBoundary;
+const { findPlaceholders, scaffoldVerifyContract } = runtimeVerify;
+const {
 	RUNTIME_VERIFY_UPKEEP_CHECK_INVOCATION,
 	RUNTIME_VERIFY_UPKEEP_PLAN_INVOCATION,
 	RUNTIME_VERIFY_UPKEEP_TRIAGE_INVOCATION,
 	UPKEEP_CLASSIFICATIONS,
-} from "../../../factory/scripts/runtime-verify-upkeep";
-
-const PACK_ROOT = join(import.meta.dir, "..", "..", "..");
+} = runtimeVerifyUpkeep;
 
 function spec(name: string): string {
-	return readFileSync(
-		join(PACK_ROOT, "skills", "delivery", "workflows", name),
-		"utf8",
-	);
+	return readFileSync(join(DELIVERY_ROOT, "workflows", name), "utf8");
 }
 
 describe("LOCAL-10 pre-MR runtime app verification", () => {
 	const executeSkill = readFileSync(
-		join(PACK_ROOT, "skills", "execute", "SKILL.md"),
+		join(SKILLS_ROOT, "execute", "SKILL.md"),
 		"utf8",
 	);
 	const executeRuntimeVerifyRef = () =>
 		readFileSync(
-			join(PACK_ROOT, "skills", "execute", "reference", "runtime-verify.md"),
+			join(SKILLS_ROOT, "execute", "reference", "runtime-verify.md"),
+			"utf8",
+		);
+	const executeUpkeepRef = () =>
+		readFileSync(
+			join(SKILLS_ROOT, "execute", "reference", "runtime-verify-upkeep.md"),
 			"utf8",
 		);
 
@@ -117,96 +152,28 @@ describe("LOCAL-10 pre-MR runtime app verification", () => {
 		}
 	});
 
-	test("runtime verification docs keep the generic boundary, avoid em and en dashes, and setup.md stays within its size ceiling", () => {
-		for (const doc of [spec("setup.md"), executeRuntimeVerifyRef()]) {
+	test("runtime verification docs keep the generic boundary and avoid em and en dashes", () => {
+		for (const doc of [
+			spec("setup.md"),
+			executeRuntimeVerifyRef(),
+			executeUpkeepRef(),
+		]) {
 			expect(doc).not.toMatch(/[\u2013\u2014]/);
 		}
 		for (const doc of [
 			spec("setup.md"),
 			executeRuntimeVerifyRef(),
+			executeUpkeepRef(),
 			spec("release-readiness.md"),
 		]) {
 			expect(doc).not.toMatch(
 				/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
 			);
 		}
-		const ceilings = JSON.parse(
-			readFileSync(
-				join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
-				"utf8",
-			),
-		) as Record<string, number>;
-		const setupBytes = readFileSync(
-			join(PACK_ROOT, "skills", "delivery", "workflows", "setup.md"),
-		).byteLength;
-		expect(setupBytes).toBeLessThanOrEqual(
-			ceilings["skills/delivery/workflows/setup.md"] as number,
-		);
 	});
 
-	test("generated contracts satisfy the same boundary and dash rules the docs follow", async () => {
-		const root = mkdtempSync(join(tmpdir(), "runtime-verify-specs-"));
-		try {
-			writeFileSync(
-				join(root, "package.json"),
-				JSON.stringify({
-					name: "demo",
-					scripts: { dev: "vite" },
-					dependencies: { vite: "^5.0.0" },
-				}),
-			);
-			const result = await scaffoldVerifyContract(root);
-			for (const rel of [
-				result.path,
-				result.featureMapPath,
-				...result.featurePaths,
-			]) {
-				const text = readFileSync(join(root, rel), "utf8");
-				expect(findPlaceholders(text), rel).toEqual([]);
-				expect(text, rel).not.toMatch(/[\u2013\u2014]/);
-				expect(scanText(text, rel), rel).toEqual([]);
-			}
-			const recipe = readFileSync(join(root, result.path), "utf8");
-			for (const heading of [
-				"## Boot / Start",
-				"## Happy-Path Check",
-				"## Expected-Failure Check",
-				"## Cleanup",
-				"## Self-proof",
-				"## Evidence survives cleanup",
-				"## Feature map",
-			]) {
-				expect(recipe).toContain(heading);
-			}
-		} finally {
-			rmSync(root, { recursive: true, force: true });
-		}
-	});
 	test("the upkeep reference documents parallel drift scan, serial live checks, strict triage, and no silent masking", () => {
-		const upkeepDoc = readFileSync(
-			join(
-				PACK_ROOT,
-				"skills",
-				"execute",
-				"reference",
-				"runtime-verify-upkeep.md",
-			),
-			"utf8",
-		);
-		for (const invocation of [
-			RUNTIME_VERIFY_UPKEEP_PLAN_INVOCATION,
-			RUNTIME_VERIFY_UPKEEP_TRIAGE_INVOCATION,
-			RUNTIME_VERIFY_UPKEEP_CHECK_INVOCATION,
-		]) {
-			const [script, subcommand] = invocation.split(" ");
-			expect(upkeepDoc).toContain(
-				`${(script as string).replace("scripts/", "")}" ${subcommand}`,
-			);
-		}
-		for (const label of UPKEEP_CLASSIFICATIONS) {
-			expect(upkeepDoc).toContain(`\`${label}\``);
-			expect(upkeepDoc).toContain(`\`${label.replace("-", " ")}\``);
-		}
+		const upkeepDoc = executeUpkeepRef();
 		expect(upkeepDoc).toContain('executionMode: "serial"');
 		expect(upkeepDoc).toMatch(/concurrently/);
 		expect(upkeepDoc).toMatch(/Never drive features in\s+parallel/);
@@ -220,35 +187,99 @@ describe("LOCAL-10 pre-MR runtime app verification", () => {
 		const refDoc = executeRuntimeVerifyRef();
 		expect(refDoc).toContain("runtime-verify-upkeep.md");
 		expect(refDoc).toMatch(/doc drift, harness gap, or product\s+regression/);
-
-		for (const doc of [upkeepDoc, refDoc]) {
-			expect(doc).not.toMatch(/[\u2013\u2014]/);
-			expect(doc).not.toMatch(
-				/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
-			);
-			expect(scanText(doc, "runtime-verify-upkeep.md")).toEqual([]);
-		}
 	});
 
-	test("the upkeep doc and its pointer keep the post-merge verify ceiling untouched", () => {
-		const ceilings = JSON.parse(
-			readFileSync(
-				join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
-				"utf8",
-			),
-		) as Record<string, number>;
-		const postMerge = readFileSync(
-			join(
-				PACK_ROOT,
-				"skills",
-				"delivery",
-				"workflows",
-				"post-merge-verify.md",
-			),
-		).byteLength;
-		expect(ceilings["skills/delivery/workflows/post-merge-verify.md"]).toBe(
-			8215,
-		);
-		expect(postMerge).toBeLessThanOrEqual(8215);
+	checkoutOnly("runtime verification checkout-only script checks", () => {
+		test("setup.md stays within its recorded size ceiling", () => {
+			const ceilings = JSON.parse(
+				readFileSync(
+					join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
+					"utf8",
+				),
+			) as Record<string, number>;
+			const setupBytes = readFileSync(
+				join(DELIVERY_ROOT, "workflows", "setup.md"),
+			).byteLength;
+			expect(setupBytes).toBeLessThanOrEqual(
+				ceilings["skills/delivery/workflows/setup.md"] as number,
+			);
+		});
+
+		test("generated contracts satisfy the same boundary and dash rules the docs follow", async () => {
+			const root = mkdtempSync(join(tmpdir(), "runtime-verify-specs-"));
+			try {
+				writeFileSync(
+					join(root, "package.json"),
+					JSON.stringify({
+						name: "demo",
+						scripts: { dev: "vite" },
+						dependencies: { vite: "^5.0.0" },
+					}),
+				);
+				const result = await scaffoldVerifyContract(root);
+				for (const rel of [
+					result.path,
+					result.featureMapPath,
+					...result.featurePaths,
+				]) {
+					const text = readFileSync(join(root, rel), "utf8");
+					expect(findPlaceholders(text), rel).toEqual([]);
+					expect(text, rel).not.toMatch(/[\u2013\u2014]/);
+					expect(scanText(text, rel), rel).toEqual([]);
+				}
+				const recipe = readFileSync(join(root, result.path), "utf8");
+				for (const heading of [
+					"## Boot / Start",
+					"## Happy-Path Check",
+					"## Expected-Failure Check",
+					"## Cleanup",
+					"## Self-proof",
+					"## Evidence survives cleanup",
+					"## Feature map",
+				]) {
+					expect(recipe).toContain(heading);
+				}
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
+		});
+
+		test("the upkeep reference matches script invocations, classifications, and generic boundary scanner", () => {
+			const upkeepDoc = executeUpkeepRef();
+			const refDoc = executeRuntimeVerifyRef();
+			for (const invocation of [
+				RUNTIME_VERIFY_UPKEEP_PLAN_INVOCATION,
+				RUNTIME_VERIFY_UPKEEP_TRIAGE_INVOCATION,
+				RUNTIME_VERIFY_UPKEEP_CHECK_INVOCATION,
+			]) {
+				const [script, subcommand] = invocation.split(" ");
+				expect(upkeepDoc).toContain(
+					`${(script as string).replace("scripts/", "")}" ${subcommand}`,
+				);
+			}
+			for (const label of UPKEEP_CLASSIFICATIONS) {
+				expect(upkeepDoc).toContain(`\`${label}\``);
+				expect(upkeepDoc).toContain(`\`${label.replace("-", " ")}\``);
+			}
+			for (const doc of [upkeepDoc, refDoc]) {
+				expect(scanText(doc, "runtime-verify-upkeep.md")).toEqual([]);
+			}
+		});
+
+		test("the upkeep doc and its pointer keep the post-merge verify ceiling untouched", () => {
+			const ceilings = JSON.parse(
+				readFileSync(
+					join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
+					"utf8",
+				),
+			) as Record<string, number>;
+			const postMerge = readFileSync(
+				join(DELIVERY_ROOT, "workflows", "post-merge-verify.md"),
+			).byteLength;
+			expect(ceilings["skills/delivery/workflows/post-merge-verify.md"]).toBe(
+				8215,
+			);
+			expect(postMerge).toBeLessThanOrEqual(8215);
+		});
 	});
 });

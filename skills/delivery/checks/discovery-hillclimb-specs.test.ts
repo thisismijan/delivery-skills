@@ -1,29 +1,54 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { scanText } from "../../../factory/scripts/generic-boundary";
-import {
-	SKILL_QUALITY_ALLOWLIST,
-	workflowQualityIssues,
-} from "../../../factory/scripts/skill-quality";
-import {
-	readCeilings,
-	runSkillSizeCli,
-} from "../../../factory/scripts/skill-size";
 
+const DELIVERY_ROOT = join(import.meta.dir, "..");
 const PACK_ROOT = join(import.meta.dir, "..", "..", "..");
-const read = (path: string) => readFileSync(join(PACK_ROOT, path), "utf8");
+const FACTORY_SCRIPTS = join(PACK_ROOT, "factory", "scripts");
+const IN_CHECKOUT = ["README.md", "factory", "adapters"].every((name) =>
+	existsSync(join(PACK_ROOT, name)),
+);
+const CHECKOUT_ONLY_REASON =
+	"needs a delivery-skills checkout: README.md, factory/ and adapters/ are not installed";
+function checkoutOnly(name: string, body: () => void): void {
+	if (IN_CHECKOUT) describe(name, body);
+	else test.skip(`${name} (${CHECKOUT_ONLY_REASON})`, () => {});
+}
+
+type GenericBoundary = typeof import("../../../factory/scripts/generic-boundary");
+type SkillQuality = typeof import("../../../factory/scripts/skill-quality");
+type SkillSize = typeof import("../../../factory/scripts/skill-size");
+
+const genericBoundary = (
+	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "generic-boundary.ts")) : {}
+) as GenericBoundary;
+const skillQuality = (
+	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-quality.ts")) : {}
+) as SkillQuality;
+const skillSize = (
+	IN_CHECKOUT ? await import(join(FACTORY_SCRIPTS, "skill-size.ts")) : {}
+) as SkillSize;
+
+const { scanText } = genericBoundary;
+const { SKILL_QUALITY_ALLOWLIST, workflowQualityIssues } = skillQuality;
+const { readCeilings, runSkillSizeCli } = skillSize;
+
+const readDelivery = (rel: string) =>
+	readFileSync(join(DELIVERY_ROOT, rel), "utf8");
+const readPack = (path: string) => readFileSync(join(PACK_ROOT, path), "utf8");
 const flat = (text: string) =>
 	text.replace(/[*`\n]+/g, " ").replace(/\s+/g, " ");
 const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
 const DISCOVERY = "skills/delivery/workflows/discovery.md";
 const HILLCLIMB = "skills/delivery/workflows/hillclimb.md";
-const AUTO = "skills/delivery/workflows/auto.md";
 const PROTOTYPING = "skills/delivery/reference/discovery-prototyping.md";
 const ENTRIES = "skills/delivery/reference/entries.md";
 const TOUCHED = [DISCOVERY, HILLCLIMB, PROTOTYPING];
-const DASH_FREE_FILES = [HILLCLIMB, PROTOTYPING];
+const DASH_FREE_FILES = [
+	"workflows/hillclimb.md",
+	"reference/discovery-prototyping.md",
+];
 
 const PRODUCT_NAMES =
 	/\b(github|gitlab|glab|jira|atlassian|linear|bitbucket|claude|cursor|codex|anthropic)\b|\b(PRs?|MRs?)\b/i;
@@ -39,12 +64,12 @@ function section(text: string, heading: string): string {
 }
 
 describe("LOCAL-18 discovery prototyping in Step 4", () => {
-	const discovery = read(DISCOVERY);
+	const discovery = readDelivery("workflows/discovery.md");
 	const step4 = section(discovery, "### 4. Widen, then narrow");
 
 	test("Step 4 points to the prototyping reference, which exists", () => {
 		expect(step4).toContain("`reference/discovery-prototyping.md`");
-		expect(() => read(PROTOTYPING)).not.toThrow();
+		expect(() => readDelivery("reference/discovery-prototyping.md")).not.toThrow();
 	});
 
 	test("the pointer sits before the decision brief and the recommendation reveal", () => {
@@ -60,15 +85,10 @@ describe("LOCAL-18 discovery prototyping in Step 4", () => {
 		expect(text).toMatch(/Group them into 2 or 3 real directions/);
 		expect(text).toMatch(/After they choose, reveal your recommendation/);
 	});
-
-	test("discovery.md stays under its byte ceiling and the ceiling is unchanged", () => {
-		expect(readCeilings()[DISCOVERY]).toBe(8748);
-		expect(bytes(discovery)).toBeLessThanOrEqual(8748);
-	});
 });
 
 describe("LOCAL-18 discovery prototyping reference", () => {
-	const text = read(PROTOTYPING);
+	const text = readDelivery("reference/discovery-prototyping.md");
 	const plain = flat(text);
 
 	test("builds 2 or 3 isolated variants behind an explicit switcher", () => {
@@ -100,7 +120,7 @@ describe("LOCAL-18 discovery prototyping reference", () => {
 });
 
 describe("LOCAL-18 hillclimb workflow", () => {
-	const text = read(HILLCLIMB);
+	const text = readDelivery("workflows/hillclimb.md");
 	const plain = flat(text);
 	const steps = text.split("## Steps")[1]?.split("## Error recovery")[0] ?? "";
 	const stepBody = (n: number) =>
@@ -174,33 +194,14 @@ describe("LOCAL-18 hillclimb workflow", () => {
 		expect(plain).toMatch(/never part of `?\/delivery auto`?/i);
 		expect(plain).toMatch(/Never add this workflow to \/delivery auto/);
 		expect(text).toContain("## Ledger writes");
-	});
-
-	test("has an Error recovery table that passes skill-quality", () => {
 		expect(text).toContain("## Error recovery");
 		expect(text).toMatch(/\| Failure \| Fix \|/);
-		const spec = SKILL_QUALITY_ALLOWLIST.find((e) => e.file === HILLCLIMB);
-		expect(spec).toBeDefined();
-		expect(workflowQualityIssues(spec as never, text)).toEqual([]);
-	});
-
-	test("has its own recorded ceiling and stays under it", () => {
-		const ceiling = readCeilings()[HILLCLIMB];
-		expect(ceiling).toBeDefined();
-		expect(bytes(text)).toBeLessThanOrEqual(ceiling as number);
 	});
 });
 
 describe("LOCAL-18 hillclimb stays out of the mandatory loop", () => {
 	test("auto.md does not mention hillclimb", () => {
-		expect(read(AUTO)).not.toMatch(/hillclimb/i);
-	});
-
-	test("no cold-start path includes hillclimb.md", () => {
-		const sizes = runSkillSizeCli(["check"]);
-		expect([sizes.exitCode, sizes.stderr]).toEqual([0, ""]);
-		for (const key of Object.keys(readCeilings()))
-			if (key.startsWith("cold-start:")) expect(key).not.toMatch(/hillclimb/);
+		expect(readDelivery("workflows/auto.md")).not.toMatch(/hillclimb/i);
 	});
 
 	test("other workflows do not reference hillclimb.md", () => {
@@ -211,14 +212,12 @@ describe("LOCAL-18 hillclimb stays out of the mandatory loop", () => {
 			"epic-to-backlog",
 			"discovery",
 		])
-			expect(read(`skills/delivery/workflows/${file}.md`)).not.toMatch(
-				/hillclimb/i,
-			);
+			expect(readDelivery(`workflows/${file}.md`)).not.toMatch(/hillclimb/i);
 	});
 });
 
-describe("LOCAL-18 entries registration", () => {
-	const entries = read(ENTRIES);
+describe("LOCAL-18 entries registration and dash-free prose", () => {
+	const entries = readDelivery("reference/entries.md");
 	const entry = flat(section(entries, "## Entry — Hillclimb"));
 
 	test("registers an optional hillclimb entry", () => {
@@ -229,47 +228,60 @@ describe("LOCAL-18 entries registration", () => {
 		expect(entry).toMatch(/never part of \/delivery auto/i);
 		expect(entry).toContain("reference/benchmark-checklist.md");
 	});
-});
 
-describe("LOCAL-18 pack-wide checks", () => {
-	test("skill-size check passes with the new ceiling recorded", () => {
-		const result = runSkillSizeCli(["check"]);
-		expect([result.exitCode, result.stderr]).toEqual([0, ""]);
-	});
-
-	for (const file of TOUCHED) {
-		test(`${file} has no host, forge, tracker, or product names`, () => {
-			expect(scanText(read(file), file)).toEqual([]);
-			expect(read(file)).not.toMatch(PRODUCT_NAMES);
+	for (const rel of DASH_FREE_FILES) {
+		test(`${rel} has no em or en dashes or product names`, () => {
+			const content = readDelivery(rel);
+			expect(content).not.toMatch(DASHES);
+			expect(content).not.toMatch(PRODUCT_NAMES);
 		});
 	}
-});
 
-describe("LOCAL-18 generic boundary for the hillclimb entry", () => {
-	test("the entry body names no host, forge, tracker, or product", () => {
-		const body = section(read(ENTRIES), "## Entry — Hillclimb");
+	test("discovery.md Step 4 and hillclimb entry have no em or en dashes", () => {
+		const step4 = section(
+			readDelivery("workflows/discovery.md"),
+			"### 4. Widen, then narrow",
+		);
+		expect(step4).not.toMatch(DASHES);
+		const body = section(entries, "## Entry — Hillclimb");
 		expect(body.length).toBeGreaterThan(0);
-		expect(scanText(body, ENTRIES)).toEqual([]);
+		expect(body).not.toMatch(DASHES);
 		expect(body).not.toMatch(PRODUCT_NAMES);
 	});
 });
 
-describe("LOCAL-18 dash-free prose", () => {
-	for (const file of DASH_FREE_FILES) {
-		test(`${file} has no em or en dashes`, () => {
-			expect(read(file)).not.toMatch(DASHES);
+checkoutOnly("LOCAL-18 checkout-only quality, ceiling, and boundary checks", () => {
+	test("discovery.md stays under its byte ceiling and the ceiling is unchanged", () => {
+		expect(readCeilings()[DISCOVERY]).toBe(8748);
+		expect(bytes(readPack(DISCOVERY))).toBeLessThanOrEqual(8748);
+	});
+
+	test("hillclimb.md passes skill-quality and stays under its recorded ceiling", () => {
+		const text = readPack(HILLCLIMB);
+		const spec = SKILL_QUALITY_ALLOWLIST.find((e) => e.file === HILLCLIMB);
+		expect(spec).toBeDefined();
+		expect(workflowQualityIssues(spec as never, text)).toEqual([]);
+		const ceiling = readCeilings()[HILLCLIMB];
+		expect(ceiling).toBeDefined();
+		expect(bytes(text)).toBeLessThanOrEqual(ceiling as number);
+	});
+
+	test("no cold-start path includes hillclimb.md and skill-size check passes", () => {
+		const sizes = runSkillSizeCli(["check"]);
+		expect([sizes.exitCode, sizes.stderr]).toEqual([0, ""]);
+		for (const key of Object.keys(readCeilings()))
+			if (key.startsWith("cold-start:")) expect(key).not.toMatch(/hillclimb/);
+	});
+
+	for (const file of TOUCHED) {
+		test(`${file} passes generic-boundary scanText`, () => {
+			expect(scanText(readPack(file), file)).toEqual([]);
+			expect(readPack(file)).not.toMatch(PRODUCT_NAMES);
 		});
 	}
 
-	test("discovery.md Step 4 has no em or en dashes", () => {
-		const step4 = section(read(DISCOVERY), "### 4. Widen, then narrow");
-		expect(step4.length).toBeGreaterThan(0);
-		expect(step4).not.toMatch(DASHES);
-	});
-
-	test("the hillclimb entry body has no em or en dashes", () => {
-		const body = section(read(ENTRIES), "## Entry — Hillclimb");
-		expect(body.length).toBeGreaterThan(0);
-		expect(body).not.toMatch(DASHES);
+	test("the hillclimb entry body passes generic-boundary scanText", () => {
+		const body = section(readPack(ENTRIES), "## Entry — Hillclimb");
+		expect(scanText(body, ENTRIES)).toEqual([]);
 	});
 });
