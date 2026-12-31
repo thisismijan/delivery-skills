@@ -234,12 +234,14 @@ function receipt(options: {
 	url?: string;
 	draft?: boolean;
 	mergedRevision?: string;
+	queued?: true;
 }): Record<string, unknown> {
 	return {
 		version: PROTOCOL_VERSION,
 		provider: PROVIDER_ID,
 		operation: options.operation,
 		ref: options.ref,
+		...(options.queued ? { queued: true } : {}),
 		...(options.noteId ? { noteId: options.noteId } : {}),
 		...(options.discussionId ? { discussionId: options.discussionId } : {}),
 		...(options.url ? { url: options.url } : {}),
@@ -854,6 +856,18 @@ async function handleLand(
 		repoUrl(target, `/pulls/${number}/merge`),
 		{ sha: headRevision, merge_method: "squash" },
 	);
+	if (
+		isRecord(merged) &&
+		merged.merged !== true &&
+		(merged.queued === true || merged.added_to_merge_queue === true)
+	) {
+		return receipt({
+			operation: "land",
+			ref,
+			url: asString(loaded.change.url),
+			queued: true,
+		});
+	}
 	if (!isRecord(merged) || merged.merged !== true) {
 		fail("GitHub did not merge the change.");
 	}

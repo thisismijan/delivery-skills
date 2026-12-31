@@ -81,7 +81,11 @@ function pipelineStatus(status: string) {
 
 async function setup(
 	root: string,
-	options: { permittedWrites?: string[]; pipeline?: string } = {},
+	options: {
+		permittedWrites?: string[];
+		pipeline?: string;
+		land?: Record<string, unknown>;
+	} = {},
 ): Promise<{ log: string; runtime: ReturnType<typeof parseRuntimeManifest> }> {
 	const frozen = freezeAgainstLiveConstitution(
 		draft(options.permittedWrites ?? ["change-land"]),
@@ -146,7 +150,7 @@ async function setup(
 				{ kind: "approved", actor: "reviewer", at: "2026-10-29T09:20:00.000Z" },
 			],
 		},
-		land: {
+		land: options.land ?? {
 			version: 1,
 			provider: "sample-forge",
 			ref: "12",
@@ -372,5 +376,114 @@ test("a raw merge stays refused", async () => {
 				input: landInput(),
 			}),
 		).rejects.toThrow(/stay with a human/);
+	});
+});
+
+test("land reports queued, not merged, when the forge only queued the change", async () => {
+	await withRoot(async (root) => {
+		const { log, runtime } = await setup(root, {
+			land: {
+				version: 1,
+				provider: "sample-forge",
+				ref: "12",
+				operation: "land",
+				url: "https://example.invalid/12",
+				queued: true,
+			},
+		});
+		const result = await runForgeOperation({
+			operation: "land",
+			repositoryRoot: root,
+			runtime,
+			input: landInput(),
+		});
+		expect(result).toMatchObject({
+			operation: "land",
+			decision: "queued",
+			merged: false,
+			queued: true,
+		});
+		expect(result).not.toHaveProperty("mergedRevision");
+		expect(JSON.stringify(result)).toMatch(/not merged yet/);
+		const landed = (await calls(log)).find((call) => call.operation === "land");
+		expect(JSON.parse(landed?.stdin ?? "{}").input).toEqual({
+			ref: "12",
+			headRevision: HEAD,
+			approved: true,
+		});
+	});
+});
+
+test("land refuses a queued receipt that also claims a merged revision", async () => {
+	await withRoot(async (root) => {
+		const { runtime } = await setup(root, {
+			land: {
+				version: 1,
+				provider: "sample-forge",
+				ref: "12",
+				operation: "land",
+				queued: true,
+				mergedRevision: MERGED,
+			},
+		});
+		await expect(
+			runForgeOperation({
+				operation: "land",
+				repositoryRoot: root,
+				runtime,
+				input: landInput(),
+			}),
+		).rejects.toThrow();
+	});
+});
+
+test("land stops on the rebase-loop cap and on a trunk move that needs re-review, never merging", async () => {
+	await withRoot(async (root) => {
+		const { log, runtime } = await setup(root);
+		const capped = await runForgeOperation({
+			operation: "land",
+			repositoryRoot: root,
+			runtime,
+			input: landInput({ rebaseAttempts: 3 }),
+		});
+		expect(capped).toMatchObject({ decision: "stop" });
+		expect(JSON.stringify(capped)).toMatch(/rebase-loop cap/);
+		const moved = await runForgeOperation({
+			operation: "land",
+			repositoryRoot: root,
+			runtime,
+			input: landInput({
+				trunkImpact: {
+					kind: "caller-or-dependency",
+					requiresReReview: true,
+					reason: "new caller",
+				},
+			}),
+		});
+		expect(moved).toMatchObject({ decision: "stop" });
+		expect(JSON.stringify(moved)).toMatch(/delta review/);
+		expect((await calls(log)).map((call) => call.operation)).not.toContain(
+			"land",
+		);
+	});
+});
+
+test("land with a harmless trunk move and attempts under the cap still lands", async () => {
+	await withRoot(async (root) => {
+		const { runtime } = await setup(root);
+		const result = await runForgeOperation({
+			operation: "land",
+			repositoryRoot: root,
+			runtime,
+			input: landInput({
+				rebaseAttempts: 1,
+				maxRebaseAttempts: 2,
+				trunkImpact: { kind: "lockfile-only", requiresReReview: false },
+			}),
+		});
+		expect(result).toMatchObject({
+			decision: "landed",
+			mergedRevision: MERGED,
+		});
 	});
 });

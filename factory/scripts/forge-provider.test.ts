@@ -18,6 +18,7 @@ import {
 	ForgeDiff,
 	ForgeDryRun,
 	ForgeFiles,
+	ForgeLandResult,
 	ForgePipeline,
 	ForgeReceipt,
 	ForgeRecentMergedResult,
@@ -1815,4 +1816,84 @@ process.stdout.write(JSON.stringify(responses[operation]));`,
 			}
 		});
 	});
+});
+
+test("a queued land result is distinct from a landed one and never carries a merged revision", () => {
+	const base = {
+		version: 1,
+		provider: "sample-forge",
+		ref: "12",
+		operation: "land",
+	};
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: false,
+			queued: true,
+		}),
+	).not.toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: true,
+			queued: true,
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "queued",
+			reasons: ["in the merge queue"],
+			merged: false,
+			queued: true,
+			mergedRevision: "c".repeat(40),
+		}),
+	).toThrow();
+	expect(() =>
+		ForgeLandResult.parse({
+			...base,
+			decision: "landed",
+			reasons: [],
+			mergedRevision: "c".repeat(40),
+		}),
+	).not.toThrow();
+});
+
+test("a queued land receipt needs no merged revision, a plain one still does", () => {
+	const base = {
+		version: 1,
+		provider: "sample-forge",
+		ref: "12",
+		operation: "land",
+	};
+	expect(() =>
+		parseForgeOperationResult("land", { ...base, queued: true }),
+	).not.toThrow();
+	expect(() => parseForgeOperationResult("land", base)).toThrow();
+	expect(() =>
+		parseForgeOperationResult("land", {
+			...base,
+			queued: true,
+			mergedRevision: "c".repeat(40),
+		}),
+	).toThrow();
+	expect(() =>
+		parseForgeOperationResult("note", {
+			...base,
+			operation: "note",
+			queued: true,
+			noteId: "n",
+		}),
+	).toThrow();
 });

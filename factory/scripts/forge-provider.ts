@@ -3,7 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { helpText, isHelpRequest } from "./cli-help";
 import { loadConfig } from "./config";
-import { decideLand } from "./land-gate";
+import { TRUNK_IMPACT_CLASSES, decideLand } from "./land-gate";
 import { loadMcpInventory, resolveHostId } from "./mcp-inventory";
 import { mapMcpForgeResult } from "./mcp-normalize";
 import {
@@ -552,6 +552,15 @@ export const LandForgeChangeInput = approvedMutation({
 	ledgerPath: z.string().trim().min(1),
 	runContractPath: z.string().trim().min(1),
 	readNoteIds: z.array(z.string().trim().min(1)),
+	trunkImpact: z
+		.object({
+			kind: z.enum(TRUNK_IMPACT_CLASSES),
+			requiresReReview: z.boolean(),
+			reason: z.string().optional(),
+		})
+		.optional(),
+	rebaseAttempts: z.number().int().nonnegative().optional(),
+	maxRebaseAttempts: z.number().int().positive().optional(),
 });
 export type LandForgeChangeInput = z.input<typeof LandForgeChangeInput>;
 
@@ -561,12 +570,32 @@ export const ForgeLandResult = z
 		provider: ProviderId,
 		ref: ChangeRef,
 		operation: z.literal("land"),
-		decision: z.enum(["landed", "wait", "stop"]),
+		decision: z.enum(["landed", "queued", "wait", "stop"]),
 		reasons: z.array(z.string().min(1)),
 		url: z.string().trim().min(1).optional(),
 		mergedRevision: Revision.optional(),
+		merged: z.boolean().optional(),
+		queued: z.boolean().optional(),
 	})
-	.strict();
+	.strict()
+	.superRefine((result, ctx) => {
+		if (result.decision === "queued") {
+			if (result.merged !== false || result.queued !== true) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["queued"],
+					message: "a queued land result is merged: false and queued: true",
+				});
+			}
+			if (result.mergedRevision !== undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["mergedRevision"],
+					message: "a queued land result has no merged revision yet",
+				});
+			}
+		}
+	});
 export type ForgeLandResult = z.infer<typeof ForgeLandResult>;
 
 export const RetryForgePipelineInput = approvedMutation({
@@ -676,9 +705,27 @@ export const ForgeReceipt = z
 		mergedRevision: Revision.optional(),
 		retriedJobIds: z.array(z.string().trim().min(1)).nonempty().optional(),
 		mergeTrain: z.literal(true).optional(),
+		queued: z.literal(true).optional(),
 	})
 	.strict()
 	.superRefine((receipt, ctx) => {
+		if (receipt.queued && receipt.operation !== "land") {
+			ctx.addIssue({
+				code: "custom",
+				path: ["queued"],
+				message: "only a land receipt can be queued",
+			});
+		}
+		if (receipt.operation === "land" && receipt.queued) {
+			if (receipt.mergedRevision !== undefined) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["mergedRevision"],
+					message: "a queued land receipt has no merged revision yet",
+				});
+			}
+			return;
+		}
 		if (receipt.operation === "retry") {
 			if (!receipt.retriedJobIds === !receipt.mergeTrain) {
 				ctx.addIssue({
@@ -1436,9 +1483,14 @@ async function runResolveThread(options: {
 function landOutcome(
 	provider: string,
 	ref: string,
-	decision: "landed" | "wait" | "stop",
+	decision: "landed" | "queued" | "wait" | "stop",
 	reasons: string[],
-	extra: { url?: string; mergedRevision?: string } = {},
+	extra: {
+		url?: string;
+		mergedRevision?: string;
+		merged?: boolean;
+		queued?: boolean;
+	} = {},
 ): ForgeLandResult {
 	return ForgeLandResult.parse({
 		version: 1,
@@ -1511,6 +1563,13 @@ async function runLand(options: {
 		contract,
 		contractHash,
 		settle,
+		...(input.trunkImpact ? { trunkImpact: input.trunkImpact } : {}),
+		...(input.rebaseAttempts !== undefined
+			? { rebaseAttempts: input.rebaseAttempts }
+			: {}),
+		...(input.maxRebaseAttempts !== undefined
+			? { maxRebaseAttempts: input.maxRebaseAttempts }
+			: {}),
 	});
 	if (gate.decision !== "land") {
 		return landOutcome(provider, input.ref, gate.decision, gate.reasons);
@@ -1529,6 +1588,21 @@ async function runLand(options: {
 		...request,
 		approved: true,
 	})) as ForgeReceipt;
+	if (receipt.queued === true) {
+		return landOutcome(
+			provider,
+			input.ref,
+			"queued",
+			[
+				"The forge accepted the change into its merge queue; it is not merged yet. Read the change until its state is merged before marking it merged or archiving.",
+			],
+			{
+				merged: false,
+				queued: true,
+				...(receipt.url ? { url: receipt.url } : {}),
+			},
+		);
+	}
 	return landOutcome(provider, input.ref, "landed", [], {
 		...(receipt.url ? { url: receipt.url } : {}),
 		...(receipt.mergedRevision
@@ -1930,7 +2004,11 @@ if (import.meta.main) {
 			console.log(JSON.stringify(result, null, 2));
 			if ("decision" in result && result.operation === "land") {
 				process.exit(
-					result.decision === "landed" ? 0 : result.decision === "wait" ? 3 : 1,
+					result.decision === "landed"
+						? 0
+						: result.decision === "wait" || result.decision === "queued"
+							? 3
+							: 1,
 				);
 			}
 			if ("decision" in result && result.operation === "retry") {

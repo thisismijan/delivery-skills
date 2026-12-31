@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
+	DEFAULT_MAX_REBASE_ATTEMPTS,
 	type LandGateInput,
+	TRUNK_IMPACT_CLASSES,
+	classifyTrunkImpact,
 	decideLand,
 	ledgerContinuousDelivery,
 	ledgerReadiness,
+	parseAddedLinesFromDiff,
+	sweepTrunkCallersForDeletedOrRenamedSymbols,
 } from "./land-gate";
 
 const HEAD = "a".repeat(40);
@@ -475,5 +480,321 @@ describe("reviewers must settle before a change lands", () => {
 				reasons: settle.reasons,
 			});
 		}
+	});
+});
+
+describe("TRUNK_IMPACT_CLASSES", () => {
+	test("names the four classes and the default rebase cap", () => {
+		expect([...TRUNK_IMPACT_CLASSES]).toEqual([
+			"disjoint",
+			"lockfile-only",
+			"overlapping-or-ci-config",
+			"caller-or-dependency",
+		]);
+		expect(DEFAULT_MAX_REBASE_ATTEMPTS).toBe(3);
+	});
+});
+
+const RENAME_DIFF = [
+	"diff --git a/src/new.ts b/src/new.ts",
+	"--- a/src/new.ts",
+	"+++ b/src/new.ts",
+	"@@ -1,2 +10,3 @@",
+	" const keep = 1;",
+	"+const total = legacySum(items);",
+	" const other = 2;",
+].join("\n");
+
+describe("classifyTrunkImpact", () => {
+	test("a trunk move on unrelated files is disjoint", () => {
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/panel.ts"],
+			trunkFiles: ["docs/readme.md", "src/other.ts"],
+		});
+		expect(impact).toMatchObject({
+			kind: "disjoint",
+			requiresReReview: false,
+			overlappingPaths: [],
+			ciConfigPaths: [],
+			lockfilePaths: [],
+			callerDriftHits: [],
+		});
+		expect(impact.reason.length).toBeGreaterThan(0);
+	});
+
+	test("a trunk that did not move is disjoint", () => {
+		expect(
+			classifyTrunkImpact({ branchFiles: ["a.ts"], trunkFiles: [] }),
+		).toMatchObject({ kind: "disjoint", requiresReReview: false });
+	});
+
+	test("a trunk that only changed lockfiles is lockfile-only", () => {
+		for (const lock of [
+			"bun.lock",
+			"bun.lockb",
+			"package-lock.json",
+			"yarn.lock",
+			"pnpm-lock.yaml",
+			"Cargo.lock",
+			"poetry.lock",
+			"go.sum",
+			"web/yarn.lock",
+		]) {
+			const impact = classifyTrunkImpact({
+				branchFiles: ["src/panel.ts"],
+				trunkFiles: [lock],
+			});
+			expect(impact).toMatchObject({
+				kind: "lockfile-only",
+				requiresReReview: false,
+				lockfilePaths: [lock],
+			});
+		}
+	});
+
+	test("a lockfile beside other unrelated files is disjoint, not lockfile-only", () => {
+		expect(
+			classifyTrunkImpact({
+				branchFiles: ["src/panel.ts"],
+				trunkFiles: ["bun.lock", "docs/readme.md"],
+			}),
+		).toMatchObject({ kind: "disjoint", lockfilePaths: ["bun.lock"] });
+	});
+
+	test("trunk edits to files the branch edits are overlapping and need re-review", () => {
+		expect(
+			classifyTrunkImpact({
+				branchFiles: ["src/panel.ts", "src/a.ts"],
+				trunkFiles: ["./src/panel.ts", "docs/x.md"],
+			}),
+		).toMatchObject({
+			kind: "overlapping-or-ci-config",
+			requiresReReview: true,
+			overlappingPaths: ["src/panel.ts"],
+		});
+	});
+
+	test("trunk edits to build or CI config need re-review even without overlap", () => {
+		for (const config of [
+			".github/workflows/ci.yml",
+			".gitlab-ci.yml",
+			"Makefile",
+			"Dockerfile",
+			"Dockerfile.dev",
+			"tsconfig.json",
+			"tsconfig.build.json",
+			"package.json",
+			"packages/app/package.json",
+			"biome.json",
+		]) {
+			const impact = classifyTrunkImpact({
+				branchFiles: ["src/panel.ts"],
+				trunkFiles: [config],
+			});
+			expect(impact).toMatchObject({
+				kind: "overlapping-or-ci-config",
+				requiresReReview: true,
+				ciConfigPaths: [config],
+			});
+		}
+	});
+
+	test("a new trunk caller of a symbol the branch deleted or renamed is caller-or-dependency", () => {
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/lib.ts"],
+			trunkFiles: ["src/new.ts"],
+			deletedOrRenamedSymbols: ["legacySum"],
+			trunkDiffText: RENAME_DIFF,
+		});
+		expect(impact).toMatchObject({
+			kind: "caller-or-dependency",
+			requiresReReview: true,
+			callerDriftHits: [{ symbol: "legacySum", path: "src/new.ts", line: 11 }],
+		});
+	});
+
+	test("caller drift outranks overlap and lockfile classes", () => {
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/new.ts"],
+			trunkFiles: ["src/new.ts", "bun.lock"],
+			deletedOrRenamedSymbols: ["legacySum"],
+			trunkDiffText: RENAME_DIFF,
+		});
+		expect(impact.kind).toBe("caller-or-dependency");
+		expect(impact.overlappingPaths).toEqual(["src/new.ts"]);
+		expect(impact.lockfilePaths).toEqual(["bun.lock"]);
+	});
+
+	test("a trunk import of a changed branch file is a dependency", () => {
+		const diff = [
+			"+++ b/src/consumer.ts",
+			"@@ -0,0 +1,2 @@",
+			'+import { panel } from "../ui/panel";',
+			'+import { z } from "zod";',
+		].join("\n");
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/ui/panel.ts"],
+			trunkFiles: ["src/consumer.ts"],
+			trunkDiffText: diff,
+		});
+		expect(impact).toMatchObject({
+			kind: "caller-or-dependency",
+			requiresReReview: true,
+			callerDriftHits: [
+				{ symbol: "../ui/panel", path: "src/consumer.ts", line: 1 },
+			],
+		});
+	});
+
+	test("an unchanged symbol name or a package import is not drift", () => {
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/ui/panel.ts"],
+			trunkFiles: ["src/consumer.ts"],
+			deletedOrRenamedSymbols: ["legacy"],
+			trunkDiffText: [
+				"+++ b/src/consumer.ts",
+				"@@ -0,0 +1,2 @@",
+				"+const legacySum = 1;",
+				'+import { panel } from "panel";',
+			].join("\n"),
+		});
+		expect(impact).toMatchObject({ kind: "disjoint", callerDriftHits: [] });
+	});
+
+	test("removed lines and unmatched hunks never count as new callers", () => {
+		const impact = classifyTrunkImpact({
+			branchFiles: ["src/lib.ts"],
+			trunkFiles: ["src/new.ts"],
+			deletedOrRenamedSymbols: ["legacySum"],
+			trunkDiffText: [
+				"+++ b/src/new.ts",
+				"@@ -1,1 +1,1 @@",
+				"-const total = legacySum(items);",
+				"+const total = sum(items);",
+			].join("\n"),
+		});
+		expect(impact.kind).toBe("disjoint");
+	});
+});
+
+describe("sweepTrunkCallersForDeletedOrRenamedSymbols", () => {
+	test("surfaces each trunk addition that references a deleted or renamed symbol", () => {
+		const hits = sweepTrunkCallersForDeletedOrRenamedSymbols({
+			branchDeletedOrRenamedSymbols: ["oldName", "Widget.render", "oldName"],
+			trunkAddedLinesByPath: {
+				"b.ts": [{ line: 4, text: "call(oldName)" }],
+				"a.ts": ["x = Widget.render(1)", "y = newName()", "oldNameExtra()"],
+			},
+		});
+		expect(hits).toEqual([
+			{ symbol: "Widget.render", path: "a.ts" },
+			{ symbol: "oldName", path: "b.ts", line: 4 },
+		]);
+	});
+
+	test("returns nothing without symbols or without additions", () => {
+		expect(
+			sweepTrunkCallersForDeletedOrRenamedSymbols({
+				branchDeletedOrRenamedSymbols: [],
+				trunkAddedLinesByPath: { "a.ts": ["oldName()"] },
+			}),
+		).toEqual([]);
+		expect(
+			sweepTrunkCallersForDeletedOrRenamedSymbols({
+				branchDeletedOrRenamedSymbols: ["oldName"],
+				trunkAddedLinesByPath: {},
+			}),
+		).toEqual([]);
+	});
+
+	test("treats regex characters in a symbol literally", () => {
+		expect(
+			sweepTrunkCallersForDeletedOrRenamedSymbols({
+				branchDeletedOrRenamedSymbols: ["$helper", "a.b"],
+				trunkAddedLinesByPath: { "x.ts": ["$helper()", "aXb()"] },
+			}),
+		).toEqual([{ symbol: "$helper", path: "x.ts" }]);
+	});
+
+	test("parses added lines and their numbers from a unified diff", () => {
+		expect(parseAddedLinesFromDiff(RENAME_DIFF)).toEqual({
+			"src/new.ts": [{ line: 11, text: "const total = legacySum(items);" }],
+		});
+	});
+});
+
+describe("decideLand trunk impact and rebase cap", () => {
+	const clean = (kind: "disjoint" | "lockfile-only") => ({
+		kind,
+		requiresReReview: false,
+	});
+
+	test("omitting every new field keeps today's behaviour", () => {
+		expect(decideLand(input())).toEqual({ decision: "land", reasons: [] });
+	});
+
+	test("a move that needs no re-review lands", () => {
+		for (const kind of ["disjoint", "lockfile-only"] as const) {
+			expect(decideLand(input({ trunkImpact: clean(kind) }))).toEqual({
+				decision: "land",
+				reasons: [],
+			});
+		}
+	});
+
+	test("a move that needs re-review never lands silently", () => {
+		for (const kind of [
+			"overlapping-or-ci-config",
+			"caller-or-dependency",
+		] as const) {
+			const result = decideLand(
+				input({
+					trunkImpact: { kind, requiresReReview: true, reason: "it moved" },
+				}),
+			);
+			expect(result.decision).toBe("stop");
+			expect(result.reasons.join(" ")).toMatch(/rebase and run a delta review/);
+			expect(result.reasons.join(" ")).toContain(kind);
+		}
+	});
+
+	test("stops at the default cap and below it still lands", () => {
+		expect(decideLand(input({ rebaseAttempts: 2 }))).toEqual({
+			decision: "land",
+			reasons: [],
+		});
+		const result = decideLand(
+			input({ rebaseAttempts: DEFAULT_MAX_REBASE_ATTEMPTS }),
+		);
+		expect(result.decision).toBe("stop");
+		expect(result.reasons.join(" ")).toMatch(/rebase-loop cap/);
+	});
+
+	test("honours an explicit cap and stops past it", () => {
+		expect(
+			decideLand(input({ rebaseAttempts: 1, maxRebaseAttempts: 2 })).decision,
+		).toBe("land");
+		for (const attempts of [2, 9]) {
+			const result = decideLand(
+				input({ rebaseAttempts: attempts, maxRebaseAttempts: 2 }),
+			);
+			expect(result.decision).toBe("stop");
+			expect(result.reasons.join(" ")).toMatch(/rebase-loop cap/);
+		}
+	});
+
+	test("a cap with no attempts recorded changes nothing", () => {
+		expect(decideLand(input({ maxRebaseAttempts: 1 })).decision).toBe("land");
+	});
+
+	test("the cap stop is added to, not replacing, other stops", () => {
+		const result = decideLand(
+			input({
+				rebaseAttempts: 3,
+				change: { ...input().change, draft: true },
+			}),
+		);
+		expect(result.decision).toBe("stop");
+		expect(result.reasons.length).toBe(2);
 	});
 });

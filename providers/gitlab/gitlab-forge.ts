@@ -480,12 +480,14 @@ function receipt(options: {
 	mergedRevision?: string;
 	retriedJobIds?: string[];
 	mergeTrain?: true;
+	queued?: true;
 }): Record<string, unknown> {
 	return {
 		version: PROTOCOL_VERSION,
 		provider: PROVIDER_ID,
 		operation: options.operation,
 		ref: options.ref,
+		...(options.queued ? { queued: true } : {}),
 		...(options.noteId ? { noteId: options.noteId } : {}),
 		...(options.discussionId ? { discussionId: options.discussionId } : {}),
 		...(options.url ? { url: options.url } : {}),
@@ -859,6 +861,22 @@ async function handleLand(
 		apiUrl(target, `/merge_requests/${iid}/merge`),
 		{ sha: headRevision, squash: true, should_remove_source_branch: true },
 	);
+	if (isRecord(merged) && asString(merged.state) !== "merged") {
+		const state = asString(merged.state);
+		if (
+			state === "queued" ||
+			merged.merge_when_pipeline_succeeds === true ||
+			merged.merge_train === true ||
+			(isRecord(merged.merge_train_car) && state !== "closed")
+		) {
+			return receipt({
+				operation: "land",
+				ref,
+				url: asString(merged.web_url),
+				queued: true,
+			});
+		}
+	}
 	if (!isRecord(merged) || asString(merged.state) !== "merged") {
 		fail("GitLab did not merge the change.");
 	}
