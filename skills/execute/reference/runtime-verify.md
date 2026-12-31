@@ -29,6 +29,49 @@ bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" record "<repoRoot>" \
 
   Then continue to step 10.
 
+## 1a. Generate and check a recipe (setup, or when none is found)
+
+`scaffold` interviews the repository instead of copying a static template. It
+reads `package.json` (scripts, bins, framework dependencies), `Makefile`,
+`pyproject.toml`, `Cargo.toml`, `go.mod`, `README.md`, and the `src/`, `app/`,
+`routes/`, and `commands/` entrypoints, then writes a recipe whose commands all
+come from what it found:
+
+```sh
+bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" scaffold "<repoRoot>" [--app-kind <cli|web|api|service>] [--force]
+bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" doctor "<repoRoot>"
+```
+
+- The recipe carries no placeholder tokens. The exported `findPlaceholders`
+  validator (angle-bracket tokens, `TODO`, `TBD`, `FIXME`, `REPLACE_ME`,
+  `CHANGE_ME`, `{{...}}`) runs on every generated file and `scaffold` refuses
+  to write when it finds one. When no launch command can be detected, the
+  recipe says so in plain words and `doctor` fails closed.
+- Launch to usable state: install step, launch command, and a readiness probe
+  that proves the app is usable (HTTP `200`, a live process with output, or a
+  help command that exits `0`), not merely started.
+- Feature map: `.delivery/verify/features/README.md` plus one file per
+  user-visible feature (beside the recipe as `<recipe-name>/features/`, or
+  `features/` next to a `SKILL.md` recipe). Each file covers Sub-features, How
+  to get to it (user POV), Driving it with the harness, Observable end state,
+  and Gotchas. A proof that drives one convenient entry point is incomplete
+  when the map lists others. Never weaken a journey to make it pass; put the
+  reason under Gotchas.
+- `scaffold` still refuses to overwrite any existing target (recipe or feature
+  file) without `--force`, refuses symlinked paths, path traversal, and the
+  filesystem root, and never changes the discovery priority order.
+
+`doctor` is strictly read-only (existence, content, path, and `PATH` lookups;
+it never runs the recipe, never executes a recipe command, and never writes or
+deletes anything, `.review/` evidence included). It prints JSON
+`{ ok, recipePath, appKind, checks, problems }` and exits `0` when healthy,
+`1` when any check fails. Checks: recipe found, app kind declared, required
+sections present (including Self-proof and Evidence survives cleanup), a
+concrete launch command, launch scripts and files that exist, each
+`Requires on PATH` command on `PATH`, a complete feature map with working
+links, and zero placeholders in the recipe and the map. Run it before step 2
+and whenever a run behaves oddly.
+
 ## 2. Run the discovered recipe
 
 Discovery checks recipes in strict host-neutral priority order:
@@ -70,3 +113,40 @@ bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" record "<repoRoot>" \
   as evidence, dispatch the `implementer` to fix the source, and re-run green
   gates (step 8) and runtime verification (step 9a). When the repair budget is
   exhausted, stop and escalate (NEEDS_HUMAN) before holdout review.
+
+## 4. Self-proof and evidence that survives cleanup
+
+A recipe that was never executed is a draft. Before relying on a generated
+recipe, run it end to end once: `doctor`, launch, drive at least one journey
+from the feature map, capture evidence under `<reviewDir>`, run Cleanup, then
+confirm the evidence is still there. Fix what fails and re-run Cleanup after
+every failed attempt so no process or port is stranded.
+
+Cleanup removes only what the run created (the process it started, by its own
+pid, and its scratch directory). Evidence lives under `<reviewDir>`, scratch
+state in a separate temporary directory, so deleting test data or stopping a
+server never deletes recorded evidence. After Cleanup, assert each evidence file
+is present and non-empty before claiming it survived.
+
+Record the proof with the optional fields below. Artifacts without them stay
+valid, so older recorded evidence keeps passing `check`:
+
+```sh
+bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" record "<repoRoot>" \
+  --change "<changeName>" --head "$(git rev-parse HEAD)" \
+  --recipe "<discovered-recipe-path>" --happy-path true --failure-case true \
+  --self-proof true --evidence-preserved true --features "<feature-slug>,<feature-slug>" \
+  --status passed --output-file "<reviewDir>/runtime-verify.raw.log"
+```
+
+- `selfProofPassed` needs both paths passing and at least one entry in
+  `featuresChecked`.
+- `evidencePreservedAfterCleanup=true` needs non-empty recorded output.
+- A `passed` artifact cannot record either flag as `false`.
+- `check --require-self-proof` exits `1` unless the artifact at the pinned head
+  records both flags as `true`.
+- The readiness snippet keeps its usual wording and appends the proof facts
+  only when the artifact carries them.
+
+`runtime-verify.ts` never executes the shell commands written in a recipe; the
+agent follows the recipe and records the outcome.

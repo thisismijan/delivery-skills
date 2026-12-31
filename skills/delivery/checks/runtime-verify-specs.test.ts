@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { scanText } from "../../../factory/scripts/generic-boundary";
+import {
+	findPlaceholders,
+	scaffoldVerifyContract,
+} from "../../../factory/scripts/runtime-verify";
 
 const PACK_ROOT = join(import.meta.dir, "..", "..", "..");
 
@@ -62,5 +68,112 @@ describe("LOCAL-10 pre-MR runtime app verification", () => {
 		expect(readinessDoc).not.toMatch(
 			/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
 		);
+	});
+
+	test("setup.md and the execute reference document the repo-interviewing generator, doctor, feature map, self-proof, and evidence survival", () => {
+		const setupDoc = spec("setup.md");
+		expect(setupDoc).toContain("repo-interviewing");
+		expect(setupDoc).toContain("feature map");
+		expect(setupDoc).toContain("`doctor`");
+		expect(setupDoc).toContain("read-only");
+		expect(setupDoc).toContain("runtime-verify.md");
+
+		const refDoc = executeRuntimeVerifyRef();
+		expect(refDoc).toContain('runtime-verify.ts" scaffold');
+		expect(refDoc).toContain('runtime-verify.ts" doctor');
+		expect(refDoc).toContain("findPlaceholders");
+		expect(refDoc).toMatch(/placeholder/i);
+		expect(refDoc).toContain("features/README.md");
+		expect(refDoc).toMatch(/user POV/);
+		expect(refDoc).toMatch(/strictly read-only/);
+		expect(refDoc).toMatch(/never executes the shell commands/i);
+		expect(refDoc).toMatch(/Self-proof/i);
+		expect(refDoc).toMatch(/survives cleanup|never deletes recorded evidence/i);
+		for (const field of [
+			"selfProofPassed",
+			"evidencePreservedAfterCleanup",
+			"featuresChecked",
+			"--self-proof",
+			"--evidence-preserved",
+			"--require-self-proof",
+		]) {
+			expect(refDoc).toContain(field);
+		}
+		for (const surface of [
+			"package.json",
+			"Makefile",
+			"pyproject.toml",
+			"Cargo.toml",
+			"go.mod",
+			"README.md",
+		]) {
+			expect(refDoc).toContain(surface);
+		}
+	});
+
+	test("runtime verification docs keep the generic boundary, avoid em and en dashes, and setup.md stays within its size ceiling", () => {
+		for (const doc of [spec("setup.md"), executeRuntimeVerifyRef()]) {
+			expect(doc).not.toMatch(/[\u2013\u2014]/);
+		}
+		for (const doc of [
+			spec("setup.md"),
+			executeRuntimeVerifyRef(),
+			spec("release-readiness.md"),
+		]) {
+			expect(doc).not.toMatch(
+				/\b(claude|cursor|codex|anthropic|gitlab|github|glab|jira|atlassian)\b/i,
+			);
+		}
+		const ceilings = JSON.parse(
+			readFileSync(
+				join(PACK_ROOT, "factory", "skill-size-ceilings.json"),
+				"utf8",
+			),
+		) as Record<string, number>;
+		const setupBytes = readFileSync(
+			join(PACK_ROOT, "skills", "delivery", "workflows", "setup.md"),
+		).byteLength;
+		expect(setupBytes).toBeLessThanOrEqual(
+			ceilings["skills/delivery/workflows/setup.md"] as number,
+		);
+	});
+
+	test("generated contracts satisfy the same boundary and dash rules the docs follow", async () => {
+		const root = mkdtempSync(join(tmpdir(), "runtime-verify-specs-"));
+		try {
+			writeFileSync(
+				join(root, "package.json"),
+				JSON.stringify({
+					name: "demo",
+					scripts: { dev: "vite" },
+					dependencies: { vite: "^5.0.0" },
+				}),
+			);
+			const result = await scaffoldVerifyContract(root);
+			for (const rel of [
+				result.path,
+				result.featureMapPath,
+				...result.featurePaths,
+			]) {
+				const text = readFileSync(join(root, rel), "utf8");
+				expect(findPlaceholders(text), rel).toEqual([]);
+				expect(text, rel).not.toMatch(/[\u2013\u2014]/);
+				expect(scanText(text, rel), rel).toEqual([]);
+			}
+			const recipe = readFileSync(join(root, result.path), "utf8");
+			for (const heading of [
+				"## Boot / Start",
+				"## Happy-Path Check",
+				"## Expected-Failure Check",
+				"## Cleanup",
+				"## Self-proof",
+				"## Evidence survives cleanup",
+				"## Feature map",
+			]) {
+				expect(recipe).toContain(heading);
+			}
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

@@ -1,7 +1,37 @@
-import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { constants } from "node:fs";
+import {
+	access,
+	lstat,
+	mkdir,
+	readFile,
+	rename,
+	stat,
+	writeFile,
+} from "node:fs/promises";
+import {
+	basename,
+	delimiter,
+	dirname,
+	isAbsolute,
+	join,
+	posix,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import { z } from "zod";
 import { scrubCommandOutput } from "./output-scrub";
+import {
+	findPlaceholders,
+	inferAppKind,
+	interviewRepo,
+	renderContract,
+} from "./runtime-verify-interview";
+
+export {
+	findPlaceholders,
+	type PlaceholderFinding,
+} from "./runtime-verify-interview";
 
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const RUNTIME_VERIFY_DISCOVER_INVOCATION = "scripts/runtime-verify.ts discover";
@@ -11,6 +41,8 @@ export const RUNTIME_VERIFY_SCAFFOLD_INVOCATION = "scripts/runtime-verify.ts sca
 export const RUNTIME_VERIFY_RECORD_INVOCATION = "scripts/runtime-verify.ts record";
 // biome-ignore format: workflow contracts read each invocation as one double-quoted literal
 export const RUNTIME_VERIFY_CHECK_INVOCATION = "scripts/runtime-verify.ts check";
+// biome-ignore format: workflow contracts read each invocation as one double-quoted literal
+export const RUNTIME_VERIFY_DOCTOR_INVOCATION = "scripts/runtime-verify.ts doctor";
 
 export const MAX_OUTPUT_BYTES = 8192;
 
@@ -53,6 +85,9 @@ export interface ScaffoldResult {
 	path: string;
 	appKind: AppKind;
 	overwritten: boolean;
+	featureMapPath: string;
+	featurePaths: string[];
+	launchDetected: boolean;
 }
 
 export type RelevantVerifySurface = "user-facing" | "contract";
@@ -68,6 +103,9 @@ export interface ShouldRunResult {
 	detectedSurfaces: string[];
 	reason: string;
 }
+
+const FEATURE_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const MAX_FEATURES_CHECKED = 50;
 
 const RevisionSchema = z.string().regex(/^[0-9a-f]{7,64}$/);
 
@@ -88,6 +126,15 @@ export const RuntimeVerifyArtifactSchema = z
 		status: z.enum(RUNTIME_VERIFY_STATUSES),
 		reason: z.string().optional(),
 		recordedAt: z.string().optional(),
+		selfProofPassed: z.boolean().optional(),
+		evidencePreservedAfterCleanup: z.boolean().optional(),
+		featuresChecked: z
+			.array(z.string().regex(FEATURE_SLUG_PATTERN))
+			.max(MAX_FEATURES_CHECKED)
+			.refine((items) => new Set(items).size === items.length, {
+				message: "featuresChecked entries must be unique",
+			})
+			.optional(),
 	})
 	.strict()
 	.superRefine((artifact, ctx) => {
@@ -107,6 +154,56 @@ export const RuntimeVerifyArtifactSchema = z
 					message: 'status "passed" requires a non-null recipePath',
 				});
 			}
+		}
+		if (artifact.status === "passed") {
+			if (artifact.selfProofPassed === false) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["selfProofPassed"],
+					message: 'status "passed" cannot record selfProofPassed=false',
+				});
+			}
+			if (artifact.evidencePreservedAfterCleanup === false) {
+				ctx.addIssue({
+					code: "custom",
+					path: ["evidencePreservedAfterCleanup"],
+					message:
+						'status "passed" cannot record evidencePreservedAfterCleanup=false',
+				});
+			}
+		}
+		if (
+			artifact.selfProofPassed === true &&
+			(!artifact.happyPathPassed || !artifact.failureCasePassed)
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["selfProofPassed"],
+				message:
+					"selfProofPassed=true requires both happyPathPassed and failureCasePassed to be true",
+			});
+		}
+		if (
+			artifact.selfProofPassed === true &&
+			(artifact.featuresChecked?.length ?? 0) === 0
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["featuresChecked"],
+				message:
+					"selfProofPassed=true requires at least one entry in featuresChecked",
+			});
+		}
+		if (
+			artifact.evidencePreservedAfterCleanup === true &&
+			!artifact.output.trim()
+		) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["evidencePreservedAfterCleanup"],
+				message:
+					"evidencePreservedAfterCleanup=true requires non-empty recorded output",
+			});
 		}
 		if (
 			artifact.status === "failed" &&
@@ -134,6 +231,9 @@ export interface RecordRuntimeVerifyInput {
 	output: string;
 	status: "passed" | "failed" | "skipped";
 	reason?: string;
+	selfProofPassed?: boolean;
+	evidencePreservedAfterCleanup?: boolean;
+	featuresChecked?: string[];
 	env?: Record<string, string | undefined>;
 }
 
@@ -215,6 +315,9 @@ async function assertSafeRepoRoot(repoRoot: string): Promise<string> {
 		throw new Error(`invalid repository root: "${repoRoot}"`);
 	}
 	const absRoot = resolve(repoRoot);
+	if (dirname(absRoot) === absRoot) {
+		throw new Error(`invalid repository root: "${repoRoot}"`);
+	}
 	try {
 		const info = await lstat(absRoot);
 		if (info.isSymbolicLink() || !info.isDirectory()) {
@@ -341,137 +444,50 @@ export async function discoverVerifyRecipe(
 	};
 }
 
-function renderVerifyTemplate(appKind: AppKind): string {
-	const presets: Record<
-		AppKind,
-		{
-			boot: string;
-			happyPath: string;
-			expectedFailure: string;
-			cleanup: string;
-		}
-	> = {
-		cli: {
-			boot: [
-				"- Confirm the CLI entrypoint builds and prints usage without errors:",
-				"  `./bin/app --help` (replace with this repository's real CLI command).",
-			].join("\n"),
-			happyPath: [
-				"- Run the primary user command with valid sample inputs against a temporary directory or fixture:",
-				"  `./bin/app <primary-subcommand> <valid-arg>`",
-				"- Assert exit code `0` and expected stdout/output artifact.",
-			].join("\n"),
-			expectedFailure: [
-				"- Invoke the command with an invalid flag or malformed input:",
-				"  `./bin/app <primary-subcommand> --invalid-flag`",
-				"- Assert a non-zero exit code and a clear, actionable error message on stderr.",
-			].join("\n"),
-			cleanup: [
-				"- Remove any temporary files or scratch directories created during verification.",
-				"- Confirm `git status` shows no untracked scratch files.",
-			].join("\n"),
-		},
-		web: {
-			boot: [
-				"- Start the web application locally on an ephemeral port (avoid colliding with existing services):",
-				"  `PORT=4173 <dev-or-preview-command>`",
-				"- Wait for the root page or health endpoint to return HTTP `200`.",
-			].join("\n"),
-			happyPath: [
-				"- Request the primary user-facing route and verify key rendered content or core flow succeeds:",
-				"  `curl -fsS http://127.0.0.1:4173/`",
-				"- Exercise the main interactive or form flow touched by the change.",
-			].join("\n"),
-			expectedFailure: [
-				"- Request an unknown route or submit invalid input to confirm graceful error handling:",
-				"  `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/does-not-exist`",
-				"- Assert the expected `4xx` response without a server crash or stack trace leak.",
-			].join("\n"),
-			cleanup: [
-				"- Stop the local web server process and confirm the port is released.",
-				"- Remove any temporary test state created during verification.",
-			].join("\n"),
-		},
-		api: {
-			boot: [
-				"- Start the API server locally on an ephemeral port with test-safe configuration:",
-				"  `PORT=4080 <start-api-command>`",
-				"- Wait until the health/readiness endpoint returns HTTP `200`.",
-			].join("\n"),
-			happyPath: [
-				"- Send a valid request to the changed contract endpoint and verify status code and response shape:",
-				"  `curl -fsS http://127.0.0.1:4080/health`",
-				"- Verify key response fields match the documented contract.",
-			].join("\n"),
-			expectedFailure: [
-				"- Send a request with invalid payload or missing required parameters:",
-				"  `curl -sS -w '\\n%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:4080/<endpoint>`",
-				"- Assert a deterministic `4xx` error status and structured error body.",
-			].join("\n"),
-			cleanup: [
-				"- Terminate the local API server process and verify the port is free.",
-				"- Clean up any local database rows, temp files, or fixtures created during the check.",
-			].join("\n"),
-		},
-		service: {
-			boot: [
-				"- Start the background service or worker with local test configuration:",
-				"  `<start-service-command>`",
-				"- Confirm startup logs or readiness probe report the service healthy.",
-			].join("\n"),
-			happyPath: [
-				"- Enqueue or trigger one representative job/event and observe successful processing.",
-				"- Verify expected state transition, emitted event, or output artifact.",
-			].join("\n"),
-			expectedFailure: [
-				"- Trigger a malformed message or invalid job payload.",
-				"- Confirm the service rejects or dead-letters it cleanly without crashing the process.",
-			].join("\n"),
-			cleanup: [
-				"- Stop the background service cleanly (`SIGTERM`) and wait for shutdown.",
-				"- Remove any local queue files, temp directories, or scratch state.",
-			].join("\n"),
-		},
-	};
+export const DEFAULT_RECIPE_PATH = ".delivery/verify.md";
 
-	const chosen = presets[appKind];
-	return [
-		"# Runtime Verification Contract",
-		"",
-		`App kind: \`${appKind}\``,
-		"",
-		"Host-neutral pre-MR verification recipe executed between green gates and",
-		"holdout review on changes touching `User-facing` or `Contract` surfaces.",
-		"Replace the placeholder commands below with this repository's real commands.",
-		"",
-		"## Boot / Start",
-		"",
-		chosen.boot,
-		"",
-		"## Happy-Path Check",
-		"",
-		chosen.happyPath,
-		"",
-		"## Expected-Failure Check",
-		"",
-		chosen.expectedFailure,
-		"",
-		"## Cleanup",
-		"",
-		chosen.cleanup,
-		"",
-		"## Recording Evidence",
-		"",
-		"Record bounded, scrubbed evidence (`<= 8 KiB`) for holdout review and release readiness:",
-		"",
-		"```sh",
-		'bun "${FACTORY_ROOT}/scripts/runtime-verify.ts" record "<repoRoot>" \\',
-		'  --change "<changeName>" --head "$(git rev-parse HEAD)" \\',
-		'  --recipe ".delivery/verify.md" --happy-path true --failure-case true \\',
-		'  --status passed --output-file "<raw-output-file>"',
-		"```",
-		"",
-	].join("\n");
+const REQUIRED_FEATURE_HEADINGS = [
+	"sub-features",
+	"how to get to it",
+	"driving it with",
+	"observable end state",
+	"gotchas",
+] as const;
+
+const REQUIRED_RECIPE_SECTIONS = [
+	"boot / start",
+	"happy-path check",
+	"expected-failure check",
+	"cleanup",
+	"self-proof",
+	"evidence survives cleanup",
+	"feature map",
+] as const;
+
+export function featureMapDirFor(recipeRel: string): string {
+	const dir = posix.dirname(recipeRel);
+	const base = posix.basename(recipeRel);
+	const stem = base.replace(/\.[^.]+$/, "");
+	const leaf = base === "SKILL.md" ? "features" : `${stem}/features`;
+	return dir === "." ? leaf : `${dir}/${leaf}`;
+}
+
+function featureLinks(recipeRel: string): {
+	recipeToFeatures: string;
+	featuresToRecipe: string;
+} {
+	const base = posix.basename(recipeRel);
+	if (base === "SKILL.md") {
+		return {
+			recipeToFeatures: "features/README.md",
+			featuresToRecipe: `../${base}`,
+		};
+	}
+	const stem = base.replace(/\.[^.]+$/, "");
+	return {
+		recipeToFeatures: `${stem}/features/README.md`,
+		featuresToRecipe: `../../${base}`,
+	};
 }
 
 export async function scaffoldVerifyContract(
@@ -479,44 +495,98 @@ export async function scaffoldVerifyContract(
 	options: ScaffoldOptions = {},
 ): Promise<ScaffoldResult> {
 	const absRoot = await assertSafeRepoRoot(repoRoot);
-	const appKind = options.appKind ?? "cli";
-	if (!(APP_KINDS as readonly string[]).includes(appKind)) {
+	if (
+		options.appKind !== undefined &&
+		!(APP_KINDS as readonly string[]).includes(options.appKind)
+	) {
 		throw new Error(
-			`invalid app kind "${String(appKind)}": expected one of ${APP_KINDS.join(", ")}`,
+			`invalid app kind "${String(options.appKind)}": expected one of ${APP_KINDS.join(", ")}`,
 		);
 	}
-	const targetRel = options.targetPath ?? ".delivery/verify.md";
-	const { absPath, relPosix } = assertRelativePathInsideRoot(
-		absRoot,
-		targetRel,
+	const targetRel = options.targetPath ?? DEFAULT_RECIPE_PATH;
+	const target = assertRelativePathInsideRoot(absRoot, targetRel);
+	await assertNoSymlinkAncestorsOrTarget(absRoot, target.relPosix);
+
+	const profile = await interviewRepo(absRoot);
+	const appKind: AppKind = options.appKind ?? inferAppKind(profile) ?? "cli";
+	const links = featureLinks(target.relPosix);
+	const rendered = renderContract({
+		appKind,
+		profile,
+		recipePath: target.relPosix,
+		recipeToFeaturesLink: links.recipeToFeatures,
+		featuresToRecipeLink: links.featuresToRecipe,
+		featureMapLabel: links.recipeToFeatures,
+	});
+
+	const featureDir = featureMapDirFor(target.relPosix);
+	const files: { rel: string; content: string }[] = [
+		{ rel: target.relPosix, content: rendered.recipe },
+		{ rel: `${featureDir}/README.md`, content: rendered.readme },
+		...rendered.features.map((feature) => ({
+			rel: `${featureDir}/${feature.slug}.md`,
+			content: feature.content,
+		})),
+	];
+
+	const leaks = files.flatMap((file) =>
+		findPlaceholders(file.content).map(
+			(finding) => `${file.rel}:${finding.line} ${finding.token}`,
+		),
 	);
-	await assertNoSymlinkAncestorsOrTarget(absRoot, relPosix);
+	if (leaks.length > 0) {
+		throw new Error(
+			`refusing to write a contract containing placeholder tokens: ${leaks.join(", ")}`,
+		);
+	}
 
-	let existed = false;
-	try {
-		const info = await lstat(absPath);
-		if (info.isSymbolicLink()) {
-			throw new Error(`refusing to write symlinked path: "${absPath}"`);
+	const resolved: {
+		abs: string;
+		rel: string;
+		content: string;
+		existed: boolean;
+	}[] = [];
+	for (const file of files) {
+		const safe = assertRelativePathInsideRoot(absRoot, file.rel);
+		await assertNoSymlinkAncestorsOrTarget(absRoot, safe.relPosix);
+		let existed = false;
+		try {
+			const info = await lstat(safe.absPath);
+			if (info.isSymbolicLink()) {
+				throw new Error(`refusing to write symlinked path: "${safe.absPath}"`);
+			}
+			existed = true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		}
-		existed = true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		if (existed && !options.force) {
+			throw new Error(
+				`${safe.relPosix} already exists; pass --force to overwrite it`,
+			);
+		}
+		resolved.push({
+			abs: safe.absPath,
+			rel: safe.relPosix,
+			content: file.content,
+			existed,
+		});
 	}
 
-	if (existed && !options.force) {
-		throw new Error(`${relPosix} already exists; pass --force to overwrite it`);
+	for (const file of [...resolved].reverse()) {
+		await mkdir(dirname(file.abs), { recursive: true });
+		const tmpPath = `${file.abs}.${process.pid}.tmp`;
+		await writeFile(tmpPath, file.content, "utf8");
+		await rename(tmpPath, file.abs);
 	}
-
-	await mkdir(dirname(absPath), { recursive: true });
-	const tmpPath = `${absPath}.${process.pid}.tmp`;
-	await writeFile(tmpPath, renderVerifyTemplate(appKind), "utf8");
-	await rename(tmpPath, absPath);
 
 	return {
 		ok: true,
-		path: relPosix,
+		path: target.relPosix,
 		appKind,
-		overwritten: existed,
+		overwritten: resolved[0]?.existed ?? false,
+		featureMapPath: `${featureDir}/README.md`,
+		featurePaths: resolved.slice(2).map((file) => file.rel),
+		launchDetected: rendered.launchDetected,
 	};
 }
 
@@ -725,6 +795,15 @@ export async function recordRuntimeVerify(
 		...(truncated ? { truncated: true } : {}),
 		status: input.status,
 		...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+		...(input.selfProofPassed !== undefined
+			? { selfProofPassed: input.selfProofPassed }
+			: {}),
+		...(input.evidencePreservedAfterCleanup !== undefined
+			? { evidencePreservedAfterCleanup: input.evidencePreservedAfterCleanup }
+			: {}),
+		...(input.featuresChecked !== undefined
+			? { featuresChecked: input.featuresChecked }
+			: {}),
 		recordedAt: new Date().toISOString(),
 	});
 
@@ -738,6 +817,27 @@ export async function recordRuntimeVerify(
 		path: relPosix,
 		artifact,
 	};
+}
+
+function describeProofClauses(artifact: RuntimeVerifyArtifact): string {
+	const parts: string[] = [];
+	if (artifact.selfProofPassed === true) parts.push("self-proof passed");
+	if (artifact.evidencePreservedAfterCleanup === true) {
+		parts.push("evidence preserved after cleanup");
+	}
+	if (artifact.featuresChecked && artifact.featuresChecked.length > 0) {
+		parts.push(`features checked: ${artifact.featuresChecked.join(", ")}`);
+	}
+	return parts.length > 0 ? `; ${parts.join("; ")}` : "";
+}
+
+function describeFailedProof(artifact: RuntimeVerifyArtifact): string {
+	const parts: string[] = [];
+	if (artifact.selfProofPassed === false) parts.push("self-proof failed");
+	if (artifact.evidencePreservedAfterCleanup === false) {
+		parts.push("evidence was not preserved after cleanup");
+	}
+	return parts.length > 0 ? `; ${parts.join("; ")}` : "";
 }
 
 export function formatReadinessSnippet(params: {
@@ -754,16 +854,17 @@ export function formatReadinessSnippet(params: {
 	const shortArtifact = params.artifact?.head.slice(0, 9);
 
 	if (params.status === "passed" && params.artifact && !params.stale) {
+		const proof = describeProofClauses(params.artifact);
 		return {
 			section: "Verified",
-			snippet: `Verified: pre-MR runtime verification passed at \`${shortArtifact}\` using \`${params.artifact.recipePath}\` (happy path and expected failure case; evidence: \`${params.artifactPath}\`).`,
+			snippet: `Verified: pre-MR runtime verification passed at \`${shortArtifact}\` using \`${params.artifact.recipePath}\` (happy path and expected failure case${proof}; evidence: \`${params.artifactPath}\`).`,
 		};
 	}
 
 	if (params.status === "failed" && params.artifact) {
 		const happy = params.artifact.happyPathPassed ? "passed" : "failed";
 		const failure = params.artifact.failureCasePassed ? "passed" : "failed";
-		const detail = params.artifact.reason ? `; ${params.artifact.reason}` : "";
+		const detail = `${params.artifact.reason ? `; ${params.artifact.reason}` : ""}${describeFailedProof(params.artifact)}`;
 		return {
 			section: "What the checks do not prove",
 			snippet: `Pre-MR runtime verification failed at \`${shortArtifact}\` using \`${params.artifact.recipePath ?? "unknown recipe"}\` (happy path: ${happy}, expected failure case: ${failure}${detail}; evidence: \`${params.artifactPath}\`).`,
@@ -888,11 +989,378 @@ export async function checkRuntimeVerify(
 	};
 }
 
+export interface DoctorCheck {
+	id: string;
+	ok: boolean;
+	detail: string;
+}
+
+export interface DoctorResult {
+	ok: boolean;
+	recipePath: string | null;
+	appKind: AppKind | null;
+	checks: DoctorCheck[];
+	problems: string[];
+}
+
+export interface DoctorOptions {
+	pathEnv?: string;
+}
+
+async function readSafeRegularFile(
+	absRoot: string,
+	relPosix: string,
+): Promise<string | null> {
+	if (!(await isRegularSafeFileInsideRoot(absRoot, relPosix))) return null;
+	return readFile(join(absRoot, ...relPosix.split("/")), "utf8");
+}
+
+async function findOnPath(name: string, pathEnv: string): Promise<boolean> {
+	for (const dir of pathEnv.split(delimiter)) {
+		if (!dir) continue;
+		const candidate = join(dir, name);
+		try {
+			const info = await stat(candidate);
+			if (!info.isFile()) continue;
+			await access(candidate, constants.X_OK);
+			return true;
+		} catch {
+			// keep looking
+		}
+	}
+	return false;
+}
+
+function sectionBody(content: string, heading: string): string | null {
+	const lines = content.split(/\r?\n/);
+	let capturing = false;
+	let found = false;
+	const body: string[] = [];
+	let inFence = false;
+	for (const line of lines) {
+		if (/^\s*```/.test(line)) inFence = !inFence;
+		const match = !inFence ? line.match(/^##\s+(.+?)\s*$/) : null;
+		if (match) {
+			if (capturing) break;
+			if ((match[1] as string).trim().toLowerCase() === heading) {
+				capturing = true;
+				found = true;
+			}
+			continue;
+		}
+		if (capturing) body.push(line);
+	}
+	return found ? body.join("\n") : null;
+}
+
+function fencedCommandLines(body: string): string[] {
+	const out: string[] = [];
+	let inFence = false;
+	for (const raw of body.split(/\r?\n/)) {
+		if (/^\s*```/.test(raw)) {
+			inFence = !inFence;
+			continue;
+		}
+		if (!inFence) continue;
+		const line = raw.trim();
+		if (!line || line.startsWith("#")) continue;
+		out.push(line);
+	}
+	return out;
+}
+
+const ENV_ASSIGNMENTS = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+/;
+
+function topLevelHeadings(content: string): Set<string> {
+	const headings = new Set<string>();
+	let inFence = false;
+	for (const line of content.split(/\r?\n/)) {
+		if (/^\s*```/.test(line)) inFence = !inFence;
+		if (inFence) continue;
+		const match = line.match(/^#{2,3}\s+(.+?)\s*$/);
+		if (match) headings.add((match[1] as string).trim().toLowerCase());
+	}
+	return headings;
+}
+
+export async function doctorVerifyContract(
+	repoRoot: string,
+	options: DoctorOptions = {},
+): Promise<DoctorResult> {
+	const absRoot = await assertSafeRepoRoot(repoRoot);
+	const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
+	const checks: DoctorCheck[] = [];
+	const add = (id: string, ok: boolean, detail: string) => {
+		checks.push({ id, ok, detail });
+	};
+	const finish = (
+		recipePath: string | null,
+		appKind: AppKind | null,
+	): DoctorResult => ({
+		ok: checks.every((check) => check.ok),
+		recipePath,
+		appKind,
+		checks,
+		problems: checks.filter((check) => !check.ok).map((check) => check.detail),
+	});
+
+	const discovery = await discoverVerifyRecipe(absRoot);
+	if (!discovery.found || !discovery.path) {
+		add(
+			"recipe-found",
+			false,
+			"no runtime verification recipe was found (run `runtime-verify.ts scaffold` to generate one)",
+		);
+		return finish(null, null);
+	}
+	const recipePath = discovery.path;
+	add("recipe-found", true, `recipe discovered at ${recipePath}`);
+
+	const content = await readSafeRegularFile(absRoot, recipePath);
+	if (content === null) {
+		add(
+			"recipe-readable",
+			false,
+			`recipe ${recipePath} is not a readable regular file`,
+		);
+		return finish(recipePath, null);
+	}
+
+	if (discovery.kind === "script") {
+		const leaks = findPlaceholders(content).map(
+			(finding) => `${recipePath}:${finding.line} ${finding.token}`,
+		);
+		add(
+			"placeholders",
+			leaks.length === 0,
+			leaks.length === 0
+				? "no placeholder tokens found"
+				: `placeholder tokens found: ${leaks.join(", ")}`,
+		);
+		add(
+			"feature-map",
+			true,
+			"not applicable: script recipes carry no feature map",
+		);
+		return finish(recipePath, null);
+	}
+
+	const kindMatch = content.match(/^App kind:\s*`(cli|web|api|service)`\s*$/m);
+	const appKind = (kindMatch?.[1] as AppKind | undefined) ?? null;
+	add(
+		"app-kind",
+		appKind !== null,
+		appKind !== null
+			? `app kind is ${appKind}`
+			: 'recipe does not declare "App kind: `cli|web|api|service`"',
+	);
+
+	const headings = topLevelHeadings(content);
+	const missingSections = REQUIRED_RECIPE_SECTIONS.filter(
+		(name) => !headings.has(name),
+	);
+	add(
+		"sections",
+		missingSections.length === 0,
+		missingSections.length === 0
+			? "all required sections are present"
+			: `recipe is missing required sections: ${missingSections.join(", ")}`,
+	);
+
+	const bootBody = sectionBody(content, "boot / start") ?? "";
+	const bootLines = fencedCommandLines(bootBody);
+	add(
+		"launch-command",
+		bootLines.length > 0,
+		bootLines.length > 0
+			? "Boot / Start declares concrete launch commands"
+			: "Boot / Start declares no concrete launch command",
+	);
+
+	const targetProblems: string[] = [];
+	let pkgScripts: Record<string, unknown> | null | undefined;
+	let makefile: string | null | undefined;
+	for (const raw of bootLines) {
+		const line = raw.replace(ENV_ASSIGNMENTS, "");
+		const scriptMatch = line.match(/^(?:bun|npm|pnpm)\s+run\s+([^\s]+)/);
+		const yarnMatch = line.match(/^yarn\s+(?:run\s+)?([^\s]+)/);
+		const yarnScript =
+			yarnMatch && !["install", "add", "run"].includes(yarnMatch[1] as string)
+				? (yarnMatch[1] as string)
+				: null;
+		const scriptName = scriptMatch?.[1] ?? yarnScript;
+		if (scriptName) {
+			if (pkgScripts === undefined) {
+				const text = await readSafeRegularFile(absRoot, "package.json");
+				try {
+					pkgScripts =
+						text === null
+							? null
+							: ((JSON.parse(text) as { scripts?: Record<string, unknown> })
+									.scripts ?? {});
+				} catch {
+					pkgScripts = null;
+				}
+			}
+			if (pkgScripts === null) {
+				targetProblems.push(
+					`launch command "${line}" needs a readable package.json`,
+				);
+			} else if (!(scriptName in pkgScripts)) {
+				targetProblems.push(
+					`package.json has no script "${scriptName}" used by "${line}"`,
+				);
+			}
+			continue;
+		}
+		const fileMatch = line.match(
+			/^(?:node|bun|python3?|npx tsx)\s+([^\s-][^\s]*\.(?:[cm]?[jt]sx?|py))\b/,
+		);
+		const relMatch = line.match(/^(\.\/[^\s]+)/);
+		const filePath = fileMatch?.[1] ?? relMatch?.[1];
+		if (filePath) {
+			const normalized = posix.normalize(filePath.replace(/^\.\//, ""));
+			if (
+				normalized.startsWith("..") ||
+				isAbsolute(normalized) ||
+				!(await isRegularSafeFileInsideRoot(absRoot, normalized))
+			) {
+				targetProblems.push(
+					`launch file "${filePath}" does not exist in the repository`,
+				);
+			}
+			continue;
+		}
+		const makeMatch = line.match(/^make\s+([A-Za-z0-9_-]+)/);
+		if (makeMatch) {
+			if (makefile === undefined) {
+				makefile =
+					(await readSafeRegularFile(absRoot, "Makefile")) ??
+					(await readSafeRegularFile(absRoot, "makefile"));
+			}
+			const target = makeMatch[1] as string;
+			if (
+				makefile === null ||
+				!new RegExp(`^${target}\\s*:(?!=)`, "m").test(makefile)
+			) {
+				targetProblems.push(`Makefile has no target "${target}"`);
+			}
+		}
+	}
+	add(
+		"launch-targets",
+		targetProblems.length === 0,
+		targetProblems.length === 0
+			? "launch commands point at scripts and files that exist"
+			: targetProblems.join("; "),
+	);
+
+	const required = [...content.matchAll(/Requires on PATH:\s*`([^`]+)`/g)].map(
+		(match) => (match[1] as string).trim(),
+	);
+	const missingBins: string[] = [];
+	const invalidBins: string[] = [];
+	for (const name of required) {
+		if (!/^[A-Za-z0-9._+-]+$/.test(name)) {
+			invalidBins.push(name);
+			continue;
+		}
+		if (!(await findOnPath(name, pathEnv))) missingBins.push(name);
+	}
+	const prereqProblems = [
+		...invalidBins.map((name) => `invalid prerequisite name "${name}"`),
+		...missingBins.map(
+			(name) => `required command "${name}" was not found on PATH`,
+		),
+	];
+	add(
+		"prerequisites",
+		prereqProblems.length === 0,
+		prereqProblems.length === 0
+			? required.length === 0
+				? "no prerequisite commands declared"
+				: `all ${required.length} prerequisite commands found on PATH`
+			: prereqProblems.join("; "),
+	);
+
+	const mapDir = featureMapDirFor(recipePath);
+	const links = featureLinks(recipePath);
+	const mapProblems: string[] = [];
+	const scanned: { rel: string; text: string }[] = [
+		{ rel: recipePath, text: content },
+	];
+	const featureSection = sectionBody(content, "feature map");
+	if (
+		featureSection === null ||
+		!featureSection.includes(links.recipeToFeatures)
+	) {
+		mapProblems.push(
+			`recipe Feature map section does not link ${links.recipeToFeatures}`,
+		);
+	}
+	const readmeRel = `${mapDir}/README.md`;
+	const readme = await readSafeRegularFile(absRoot, readmeRel);
+	if (readme === null) {
+		mapProblems.push(`feature map index ${readmeRel} is missing`);
+	} else {
+		scanned.push({ rel: readmeRel, text: readme });
+		const linked = [
+			...new Set(
+				[...readme.matchAll(/\]\(([A-Za-z0-9._-]+\.md)\)/g)]
+					.map((match) => match[1] as string)
+					.filter((name) => name !== "README.md"),
+			),
+		];
+		if (linked.length === 0) {
+			mapProblems.push(`${readmeRel} lists no feature files`);
+		}
+		for (const name of linked) {
+			const rel = `${mapDir}/${name}`;
+			const text = await readSafeRegularFile(absRoot, rel);
+			if (text === null) {
+				mapProblems.push(`feature file ${rel} is missing`);
+				continue;
+			}
+			scanned.push({ rel, text });
+			const have = topLevelHeadings(text);
+			const absent = REQUIRED_FEATURE_HEADINGS.filter(
+				(wanted) => ![...have].some((heading) => heading.startsWith(wanted)),
+			);
+			if (absent.length > 0) {
+				mapProblems.push(`${rel} is missing sections: ${absent.join(", ")}`);
+			}
+		}
+	}
+	add(
+		"feature-map",
+		mapProblems.length === 0,
+		mapProblems.length === 0
+			? `feature map present at ${mapDir}/`
+			: mapProblems.join("; "),
+	);
+
+	const leaks = scanned.flatMap((file) =>
+		findPlaceholders(file.text).map(
+			(finding) => `${file.rel}:${finding.line} ${finding.token}`,
+		),
+	);
+	add(
+		"placeholders",
+		leaks.length === 0,
+		leaks.length === 0
+			? "no placeholder tokens found"
+			: `placeholder tokens found: ${leaks.join(", ")}`,
+	);
+
+	return finish(recipePath, appKind);
+}
+
 const USAGE = [
 	"usage: runtime-verify.ts discover <repoRoot>",
+	"       runtime-verify.ts doctor <repoRoot>",
 	"       runtime-verify.ts scaffold <repoRoot> [--app-kind <cli|web|api|service>] [--force]",
-	"       runtime-verify.ts record <repoRoot> --change <name> --head <sha> --status <passed|failed|skipped> [--recipe <path>] [--happy-path <true|false>] [--failure-case <true|false>] [--output <text> | --output-file <path>] [--reason <text>] [--input <json>]",
-	"       runtime-verify.ts check <repoRoot> --change <name> [--head <sha>] [--change-dir <dir>] [--surfaces <csv>] [--format <json|brief>] [--require-passed]",
+	"       runtime-verify.ts record <repoRoot> --change <name> --head <sha> --status <passed|failed|skipped> [--recipe <path>] [--happy-path <true|false>] [--failure-case <true|false>] [--output <text> | --output-file <path>] [--reason <text>] [--self-proof <true|false>] [--evidence-preserved <true|false>] [--features <csv>] [--input <json>]",
+	"       runtime-verify.ts check <repoRoot> --change <name> [--head <sha>] [--change-dir <dir>] [--surfaces <csv>] [--format <json|brief>] [--require-passed] [--require-self-proof]",
 ].join("\n");
 
 function parseBooleanFlag(flag: string, value: string | undefined): boolean {
@@ -935,8 +1403,21 @@ export async function runRuntimeVerifyCli(
 			};
 		}
 
+		if (command === "doctor") {
+			if (args.length !== 2) {
+				return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
+			}
+			const result = await doctorVerifyContract(repoRoot);
+			return {
+				exitCode: result.ok ? 0 : 1,
+				stdout: `${JSON.stringify(result, null, 2)}\n`,
+				stderr:
+					result.problems.length > 0 ? `${result.problems.join("\n")}\n` : "",
+			};
+		}
+
 		if (command === "scaffold") {
-			let appKind: AppKind = "cli";
+			let appKind: AppKind | undefined;
 			let force = false;
 			for (let i = 2; i < args.length; i += 1) {
 				const token = args[i] ?? "";
@@ -982,6 +1463,9 @@ export async function runRuntimeVerifyCli(
 			let outputFile: string | undefined;
 			let reason: string | undefined;
 			let inputFile: string | undefined;
+			let selfProofPassed: boolean | undefined;
+			let evidencePreservedAfterCleanup: boolean | undefined;
+			let featuresChecked: string[] | undefined;
 
 			for (let i = 2; i < args.length; i += 1) {
 				const token = args[i] ?? "";
@@ -1024,6 +1508,21 @@ export async function runRuntimeVerifyCli(
 				} else if (token === "--reason") {
 					reason = takeValue(args, i, token);
 					i += 1;
+				} else if (token === "--self-proof") {
+					selfProofPassed = parseBooleanFlag(token, takeValue(args, i, token));
+					i += 1;
+				} else if (token === "--evidence-preserved") {
+					evidencePreservedAfterCleanup = parseBooleanFlag(
+						token,
+						takeValue(args, i, token),
+					);
+					i += 1;
+				} else if (token === "--features") {
+					featuresChecked = takeValue(args, i, token)
+						.split(",")
+						.map((entry) => entry.trim())
+						.filter(Boolean);
+					i += 1;
 				} else if (token === "--input") {
 					inputFile = takeValue(args, i, token);
 					i += 1;
@@ -1052,6 +1551,10 @@ export async function runRuntimeVerifyCli(
 				}
 				if (parsed.output !== undefined) output = parsed.output;
 				if (parsed.reason !== undefined) reason = parsed.reason;
+				selfProofPassed = selfProofPassed ?? parsed.selfProofPassed;
+				evidencePreservedAfterCleanup =
+					evidencePreservedAfterCleanup ?? parsed.evidencePreservedAfterCleanup;
+				featuresChecked = featuresChecked ?? parsed.featuresChecked;
 			}
 
 			if (outputFile) {
@@ -1070,6 +1573,9 @@ export async function runRuntimeVerifyCli(
 				output,
 				status,
 				reason,
+				selfProofPassed,
+				evidencePreservedAfterCleanup,
+				featuresChecked,
 			});
 			return {
 				exitCode: 0,
@@ -1085,6 +1591,7 @@ export async function runRuntimeVerifyCli(
 			let surfaces: string[] | undefined;
 			let format: "json" | "brief" = "json";
 			let requirePassed = false;
+			let requireSelfProof = false;
 
 			for (let i = 2; i < args.length; i += 1) {
 				const token = args[i] ?? "";
@@ -1117,6 +1624,8 @@ export async function runRuntimeVerifyCli(
 					i += 1;
 				} else if (token === "--require-passed") {
 					requirePassed = true;
+				} else if (token === "--require-self-proof") {
+					requireSelfProof = true;
 				} else {
 					return {
 						exitCode: 2,
@@ -1140,13 +1649,27 @@ export async function runRuntimeVerifyCli(
 
 			const failedRequirement =
 				requirePassed && result.shouldRun && result.status !== "passed";
-			const exitCode = !result.ok || failedRequirement ? 1 : 0;
+			const failedSelfProof =
+				requireSelfProof &&
+				result.shouldRun &&
+				!(
+					result.artifact?.selfProofPassed === true &&
+					result.artifact.evidencePreservedAfterCleanup === true
+				);
+			const exitCode =
+				!result.ok || failedRequirement || failedSelfProof ? 1 : 0;
 			const stdout =
 				format === "brief"
 					? `${result.briefSnippet}\n`
 					: `${JSON.stringify(result, null, 2)}\n`;
+			const stderrLines = [...result.errors];
+			if (failedSelfProof) {
+				stderrLines.push(
+					"self-proof required: artifact must record selfProofPassed=true and evidencePreservedAfterCleanup=true at this head",
+				);
+			}
 			const stderr =
-				result.errors.length > 0 ? `${result.errors.join("\n")}\n` : "";
+				stderrLines.length > 0 ? `${stderrLines.join("\n")}\n` : "";
 			return { exitCode, stdout, stderr };
 		}
 
