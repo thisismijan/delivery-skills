@@ -18,7 +18,7 @@ outranks this skill. Review the approved change only. Do not enlarge scope,
 merge, or treat reviewer prose as a reason to skip a failed gate.
 
 Finds bugs, security, regressions, reliability, and missing tests; `mr-review`
-judges approach next. Review subagents report here and publish nothing.
+judges approach next.
 
 ## Preconditions
 
@@ -142,6 +142,7 @@ and run:
 bun "${FACTORY_ROOT}/scripts/review-fanout.ts" ".review/mr-<iid>/<full-head-sha>/review-fanout-input.json"
 ```
 The returned `lenses` array is authoritative; persist it beside the input.
+For an operator-requested `proofByRunOptIn`, read `reference/proof-by-run.md`.
 Under `DELIVERY_LEVEL`, `max` adds every lens and `min` drops only lenses size
 alone added. Invalid input or a non-zero exit stops the review; never
 guess a reduced fan-out.
@@ -155,7 +156,7 @@ with the brief and pinned diff (for a small reversible or contained change,
 run lenses 1 and 2; full review: all four lenses). Lenses are read-only (read,
 search, read-only git; never edit, comment, post, commit, or push). The reduced pass never applies to
 auth, migrations, public contracts, configuration, infrastructure, one-way
-changes, or incomplete diffs. Bound every command's output (e.g. `| head -c 8000`).
+changes, or incomplete diffs. Bound every command's output (`| head -c 8000`).
 
 1. **Correctness and security**
 2. **Tests and specification**
